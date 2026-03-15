@@ -1,0 +1,9 @@
+[package]
+name = "forge-render-backend"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+wgpu = { workspace = true }
+tracing = { workspace = true }
+bytemuck = { workspace = true }

@@ -1,0 +1,127 @@
+[workspace]
+members = [
+    "crates/forge-core",
+    "crates/forge-math",
+    "crates/forge-ecs",
+    "crates/forge-app",
+    "crates/forge-window",
+    "crates/forge-input",
+    "crates/forge-asset",
+    "crates/forge-scene",
+    "crates/forge-render-backend",
+    "crates/forge-render-graph",
+    "crates/forge-shader",
+    "crates/forge-material",
+    "crates/forge-renderer",
+    "crates/forge-culling",
+    "crates/forge-terrain",
+    "crates/forge-raytracing",
+    "crates/forge-postprocess",
+    "crates/forge-atmosphere",
+    "crates/forge-physics",
+    "crates/forge-audio",
+    "crates/forge-scripting",
+    "crates/forge-network",
+    "crates/forge-ui",
+    "crates/forge-editor",
+    "crates/forge-mcp",
+    "crates/forge-cli",
+    "forge-editor-bin",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zachrizzo/forge-engine"
+
+[workspace.dependencies]
+# Internal crates
+forge-core = { path = "crates/forge-core" }
+forge-math = { path = "crates/forge-math" }
+forge-ecs = { path = "crates/forge-ecs" }
+forge-app = { path = "crates/forge-app" }
+forge-window = { path = "crates/forge-window" }
+forge-input = { path = "crates/forge-input" }
+forge-asset = { path = "crates/forge-asset" }
+forge-scene = { path = "crates/forge-scene" }
+forge-render-backend = { path = "crates/forge-render-backend" }
+forge-render-graph = { path = "crates/forge-render-graph" }
+forge-shader = { path = "crates/forge-shader" }
+forge-material = { path = "crates/forge-material" }
+forge-renderer = { path = "crates/forge-renderer" }
+forge-culling = { path = "crates/forge-culling" }
+forge-terrain = { path = "crates/forge-terrain" }
+forge-raytracing = { path = "crates/forge-raytracing" }
+forge-postprocess = { path = "crates/forge-postprocess" }
+forge-atmosphere = { path = "crates/forge-atmosphere" }
+forge-physics = { path = "crates/forge-physics" }
+forge-audio = { path = "crates/forge-audio" }
+forge-scripting = { path = "crates/forge-scripting" }
+forge-network = { path = "crates/forge-network" }
+forge-ui = { path = "crates/forge-ui" }
+forge-editor = { path = "crates/forge-editor" }
+forge-mcp = { path = "crates/forge-mcp" }
+forge-cli = { path = "crates/forge-cli" }
+
+# Rendering
+wgpu = "28"
+winit = "0.30"
+ash = "0.38"
+naga_oil = "0.21"
+
+# UI / Editor
+egui = "0.33"
+egui-wgpu = "0.33"
+egui-winit = "0.33"
+egui_dock = "0.18"
+
+# Math
+glam = { version = "0.29", features = ["serde"] }
+
+# Physics
+rapier3d = { version = "0.32", features = ["serde-serialize"] }
+
+# Audio
+kira = "0.12"
+
+# Scripting
+rhai = { version = "1.24", features = ["sync"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ron = "0.8"
+
+# MCP
+rmcp = { version = "1.2", features = ["server", "transport-io"] }
+
+# Networking
+quinn = "0.11"
+tokio = { version = "1", features = ["full"] }
+
+# Asset pipeline
+notify = "7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+gltf = "1.4"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Utilities
+bitflags = "2"
+bytemuck = { version = "1", features = ["derive"] }
+smallvec = "1"
+rustc-hash = "2"
+rayon = "1.10"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"

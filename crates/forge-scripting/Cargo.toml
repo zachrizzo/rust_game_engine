@@ -1,0 +1,13 @@
+[package]
+name = "forge-scripting"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+rhai = { workspace = true }
+notify = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+crossbeam-channel = { workspace = true }

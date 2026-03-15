@@ -1,0 +1,11 @@
+[package]
+name = "forge-editor-bin"
+version.workspace = true
+edition.workspace = true
+[[bin]]
+name = "forge-editor"
+path = "src/main.rs"
+[dependencies]
+forge-editor = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

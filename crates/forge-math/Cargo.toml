@@ -1,0 +1,8 @@
+[package]
+name = "forge-math"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }

@@ -1,0 +1,17 @@
+[package]
+name = "forge-renderer"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-render-backend = { workspace = true }
+forge-render-graph = { workspace = true }
+forge-shader = { workspace = true }
+forge-material = { workspace = true }
+wgpu = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+bytemuck = { workspace = true }

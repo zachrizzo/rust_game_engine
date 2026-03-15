@@ -1,0 +1,8 @@
+[package]
+name = "forge-app"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+tracing = { workspace = true }

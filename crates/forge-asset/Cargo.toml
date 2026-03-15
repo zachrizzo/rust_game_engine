@@ -1,0 +1,14 @@
+[package]
+name = "forge-asset"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+notify = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+rustc-hash = { workspace = true }

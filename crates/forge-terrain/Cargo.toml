@@ -1,0 +1,11 @@
+[package]
+name = "forge-terrain"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-math = { workspace = true }
+forge-ecs = { workspace = true }
+forge-renderer = { workspace = true }
+serde = { workspace = true }
+glam = { workspace = true }

@@ -1,0 +1,12 @@
+[package]
+name = "forge-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tracing = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+smallvec = { workspace = true }
+rustc-hash = { workspace = true }
+parking_lot = { workspace = true }

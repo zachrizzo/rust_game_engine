@@ -1,0 +1,10 @@
+[package]
+name = "forge-audio"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+kira = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }

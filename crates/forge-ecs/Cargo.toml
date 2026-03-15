@@ -1,0 +1,11 @@
+[package]
+name = "forge-ecs"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+serde = { workspace = true }
+bitflags = { workspace = true }
+rayon = { workspace = true }
+parking_lot = { workspace = true }
+rustc-hash = { workspace = true }

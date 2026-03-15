@@ -1,0 +1,9 @@
+[package]
+name = "forge-window"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-ecs = { workspace = true }
+winit = { workspace = true }
+tracing = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "forge-culling"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-math = { workspace = true }
+forge-render-backend = { workspace = true }
+glam = { workspace = true }
+bytemuck = { workspace = true }

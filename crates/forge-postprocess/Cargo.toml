@@ -1,0 +1,11 @@
+[package]
+name = "forge-postprocess"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+forge-core = { workspace = true }
+forge-render-backend = { workspace = true }
+forge-render-graph = { workspace = true }
+forge-shader = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
