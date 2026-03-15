@@ -11,3 +11,4 @@ notify = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 crossbeam-channel = { workspace = true }
+glam = { workspace = true }

@@ -2,24 +2,32 @@
 
 use rhai::Engine;
 
+use crate::api::CommandQueue;
+
 /// The script engine resource — wraps a configured Rhai engine.
 pub struct ScriptEngine {
     pub engine: Engine,
+    /// Shared command queue for deferred script commands.
+    pub command_queue: CommandQueue,
 }
 
 impl ScriptEngine {
     /// Creates a new ScriptEngine with all game API functions registered.
     pub fn new() -> Self {
         let mut engine = Engine::new();
+        let queue = crate::api::new_command_queue();
 
         // Limit script execution to prevent infinite loops.
         engine.set_max_operations(100_000);
         engine.set_max_call_levels(32);
 
-        // Register game API functions.
-        crate::api::register_api(&mut engine);
+        // Register game API functions with the shared command queue.
+        crate::api::register_api_with_queue(&mut engine, queue.clone());
 
-        Self { engine }
+        Self {
+            engine,
+            command_queue: queue,
+        }
     }
 
     /// Compiles a Rhai script from source, returning the AST.

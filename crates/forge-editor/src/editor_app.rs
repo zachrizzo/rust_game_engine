@@ -9,13 +9,14 @@ use crate::panels::{
     AssetBrowserPanel, ConsolePanel, InspectorPanel, ProfilerPanel, SceneHierarchyPanel,
     ViewportPanel,
 };
+use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 use crate::tab::EditorTab;
 
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_renderer::{Camera, DirectionalLight};
-use forge_scene::EntityName;
+use forge_scene::{EntityName, SceneSpawner};
 
 /// Deferred actions that need to happen outside the UI frame.
 #[derive(Default)]
@@ -52,6 +53,15 @@ pub struct EditorApp {
 
     /// The path of the currently loaded scene file, if any.
     pub current_scene_path: Option<PathBuf>,
+
+    /// Play/stop mode state.
+    pub play_mode: PlayModeState,
+
+    /// Scene spawner for play mode snapshot/restore.
+    pub spawner: SceneSpawner,
+
+    /// Frame time tracking for FPS display.
+    pub last_frame_time: std::time::Duration,
 }
 
 impl EditorApp {
@@ -69,6 +79,9 @@ impl EditorApp {
             profiler: ProfilerPanel::new(),
             pending: PendingActions::default(),
             current_scene_path: None,
+            play_mode: PlayModeState::new(),
+            spawner: SceneSpawner::new(),
+            last_frame_time: std::time::Duration::ZERO,
         }
     }
 
@@ -198,14 +211,33 @@ impl EditorApp {
         // Status bar.
         egui::TopBottomPanel::bottom("editor_status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("Selected: {}", self.selection.count()));
+                // Play mode state
+                let mode_label = match self.play_mode.mode {
+                    PlayMode::Editing => "Editing",
+                    PlayMode::Playing => "Playing",
+                    PlayMode::Paused => "Paused",
+                };
+                ui.label(mode_label);
                 ui.separator();
-                ui.label(format!(
-                    "Undo: {} | Redo: {}",
-                    self.undo_stack.undo_count(),
-                    self.undo_stack.redo_count()
-                ));
+
+                // FPS
+                let ft = self.last_frame_time.as_secs_f64();
+                let fps = if ft > 0.0 { 1.0 / ft } else { 0.0 };
+                ui.label(format!("{:.1} FPS ({:.1}ms)", fps, ft * 1000.0));
                 ui.separator();
+
+                // Selected entity name
+                if let Some(entity) = self.selection.primary() {
+                    let name = world
+                        .get::<EntityName>(entity)
+                        .map(|n| n.0.clone())
+                        .unwrap_or_else(|| format!("{:?}", entity));
+                    ui.label(format!("Selected: {}", name));
+                } else {
+                    ui.label("No selection");
+                }
+                ui.separator();
+
                 ui.label(format!("Entities: {}", world.entity_count()));
                 if let Some(ref path) = self.current_scene_path {
                     ui.separator();
@@ -238,6 +270,27 @@ impl EditorApp {
 
     /// Process deferred actions that need mutable world access outside the UI frame.
     pub fn process_deferred(&mut self, world: &mut World) {
+        // Handle play/stop/pause requests from the viewport toolbar.
+        if let Some(play) = self.viewport.play_requested.take() {
+            if play {
+                self.play_mode.enter_play(world, &self.spawner);
+                self.viewport.is_playing = self.play_mode.mode == PlayMode::Playing;
+                if self.viewport.is_playing {
+                    tracing::info!("Entered play mode");
+                }
+            } else {
+                self.play_mode.exit_play(world, &self.spawner);
+                self.viewport.is_playing = false;
+                self.selection.clear();
+                tracing::info!("Exited play mode");
+            }
+        }
+        if self.viewport.pause_requested {
+            self.viewport.pause_requested = false;
+            self.play_mode.toggle_pause();
+            tracing::info!("Play mode: {:?}", self.play_mode.mode);
+        }
+
         if self.pending.new_scene {
             self.pending.new_scene = false;
             Self::new_scene(world);

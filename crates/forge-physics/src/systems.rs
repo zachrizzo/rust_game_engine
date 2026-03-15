@@ -8,6 +8,32 @@ use tracing;
 use crate::components::{Collider, ExternalForce, ExternalImpulse, RigidBody, Velocity};
 use crate::physics_world::PhysicsWorld;
 
+/// Marker resource that gates physics execution.
+/// Insert this into the World to enable physics stepping (e.g., during play mode).
+pub struct PhysicsActive;
+
+/// Combined physics update system that only runs when `PhysicsActive` is present.
+///
+/// This gates all physics work behind a resource check so the editor can
+/// control when simulation runs (play mode vs editing mode).
+///
+/// Steps:
+/// 1. Insert new physics bodies for entities with RigidBody + Collider + Transform
+/// 2. Sync ECS transforms → Rapier bodies
+/// 3. Apply forces/impulses and step the simulation
+/// 4. Sync Rapier bodies → ECS transforms
+pub fn physics_update_system(world: &mut World) {
+    // Only run when physics is active (i.e., play mode).
+    if !world.has_resource::<PhysicsActive>() {
+        return;
+    }
+
+    insert_physics_bodies(world);
+    sync_transforms_to_physics(world);
+    step_physics(world);
+    sync_physics_to_transforms(world);
+}
+
 /// Inserts physics bodies for entities that have RigidBody + Collider components
 /// but are not yet registered in the PhysicsWorld.
 pub fn insert_physics_bodies(world: &mut World) {
@@ -139,5 +165,66 @@ pub fn sync_physics_to_transforms(world: &mut World) {
             vel.linear = linear;
             vel.angular = angular;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{Collider, ColliderShape, RigidBody};
+
+    #[test]
+    fn physics_update_system_skips_when_inactive() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld::with_default_gravity());
+
+        let entity = world.spawn((
+            RigidBody::default(),
+            Collider {
+                shape: ColliderShape::Ball { radius: 1.0 },
+                ..Default::default()
+            },
+            Transform {
+                translation: Vec3::new(0.0, 10.0, 0.0),
+                ..Default::default()
+            },
+        ));
+
+        // No PhysicsActive resource — system should be a no-op.
+        physics_update_system(&mut world);
+
+        let t = world.get::<Transform>(entity).unwrap();
+        assert_eq!(t.translation.y, 10.0, "Transform should be unchanged without PhysicsActive");
+    }
+
+    #[test]
+    fn physics_update_system_runs_when_active() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld::with_default_gravity());
+        world.insert_resource(PhysicsActive);
+
+        let entity = world.spawn((
+            RigidBody::default(),
+            Collider {
+                shape: ColliderShape::Ball { radius: 1.0 },
+                ..Default::default()
+            },
+            Transform {
+                translation: Vec3::new(0.0, 10.0, 0.0),
+                ..Default::default()
+            },
+        ));
+
+        // Run the combined system multiple times to let gravity take effect.
+        for _ in 0..60 {
+            physics_update_system(&mut world);
+        }
+
+        let t = world.get::<Transform>(entity).unwrap();
+        assert!(
+            t.translation.y < 10.0,
+            "Body should have fallen: y={}",
+            t.translation.y
+        );
     }
 }

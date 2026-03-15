@@ -16,6 +16,12 @@ pub struct ViewportPanel {
     pub viewport_rect: Option<egui::Rect>,
     /// Texture ID for the offscreen render target (registered via egui_wgpu).
     pub texture_id: Option<egui::TextureId>,
+    /// Play/stop request: Some(true) = start, Some(false) = stop.
+    pub play_requested: Option<bool>,
+    /// Pause request flag.
+    pub pause_requested: bool,
+    /// Whether the editor is currently in play mode.
+    pub is_playing: bool,
 }
 
 impl Default for ViewportPanel {
@@ -27,6 +33,9 @@ impl Default for ViewportPanel {
             is_hovered: false,
             viewport_rect: None,
             texture_id: None,
+            play_requested: None,
+            pause_requested: false,
+            is_playing: false,
         }
     }
 }
@@ -61,6 +70,18 @@ impl ViewportPanel {
             ui.separator();
             ui.checkbox(&mut self.show_gizmos, "Gizmos");
             ui.checkbox(&mut self.show_grid, "Grid");
+
+            ui.separator();
+            if self.is_playing {
+                if ui.button("Stop").clicked() {
+                    self.play_requested = Some(false);
+                }
+                if ui.button("Pause").clicked() {
+                    self.pause_requested = true;
+                }
+            } else if ui.button("Play").clicked() {
+                self.play_requested = Some(true);
+            }
         });
 
         ui.separator();
@@ -92,6 +113,15 @@ impl ViewportPanel {
                 "3D Viewport",
                 egui::FontId::proportional(18.0),
                 egui::Color32::GRAY,
+            );
+        }
+
+        // Tint viewport border green when in play mode.
+        if self.is_playing {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
             );
         }
     }

@@ -10,6 +10,7 @@
 
 pub mod command;
 pub mod editor_app;
+pub mod hot_reload;
 pub mod panels;
 pub mod play_mode;
 pub mod selection;
@@ -17,6 +18,7 @@ pub mod tab;
 
 pub use command::{EditorCommand, UndoStack};
 pub use editor_app::EditorApp;
+pub use hot_reload::{HotReloadEvent, HotReloadState};
 pub use play_mode::{PlayMode, PlayModeState};
 pub use selection::SelectionState;
 pub use tab::EditorTab;

@@ -13,3 +13,4 @@ pub use components::{
 };
 pub use physics_world::{PhysicsWorld, RaycastHit};
 pub use plugin::PhysicsPlugin;
+pub use systems::PhysicsActive;

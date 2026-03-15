@@ -5,11 +5,13 @@
 //! asset listing, play/stop controls, scripting, and diagnostics.
 
 pub mod bridge;
+pub mod executor;
 pub mod server;
 pub mod tools;
 
 pub use bridge::{
     create_bridge, EngineCommand, EngineBridgeHandle, EngineResponse, McpBridge,
 };
+pub use executor::execute_command;
 pub use server::{ForgeServer, ServerInfo};
 pub use tools::McpTool;

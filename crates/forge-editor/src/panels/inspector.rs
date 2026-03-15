@@ -3,8 +3,10 @@
 use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
+use forge_physics::RigidBody;
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, Projection};
 use forge_scene::EntityName;
+use forge_scripting::Script;
 
 /// State for the inspector panel.
 pub struct InspectorPanel {
@@ -229,6 +231,34 @@ impl InspectorPanel {
                             pl.range = range;
                         }
                     }
+                }
+
+                // RigidBody component (read-only)
+                if let Some(rb) = world.get::<RigidBody>(entity) {
+                    egui::CollapsingHeader::new("RigidBody")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Body Type:");
+                                ui.label(format!("{:?}", rb.body_type));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Mass:");
+                                ui.label(format!("{:.2}", rb.mass));
+                            });
+                        });
+                }
+
+                // Script component (read-only)
+                if let Some(script) = world.get::<Script>(entity) {
+                    egui::CollapsingHeader::new("Script")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Path:");
+                                ui.label(&script.path);
+                            });
+                        });
                 }
 
                 ui.separator();
