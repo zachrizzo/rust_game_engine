@@ -39,15 +39,21 @@ impl<T: Component + serde::de::DeserializeOwned> ComponentFactory for TypedFacto
         entity: Entity,
         comp: &crate::ComponentDescriptor,
     ) -> forge_core::ForgeResult<()> {
-        // Prefer raw RON string (preserves enum variant names).
-        // Fall back to ron::Value::into_rust() for simple types.
+        // Deserialize component from RON data.
+        // First try raw_ron (preserves enum variant names from the original file).
+        // Then try serializing the ron::Value back to string and re-parsing
+        // (handles enums that ron::Value::into_rust() can't).
+        // Finally fall back to into_rust() for simple scalar types.
         let component: T = if let Some(ref raw) = comp.raw_ron {
             ron::from_str(raw).map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?
         } else {
-            comp.data
-                .clone()
-                .into_rust()
-                .map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?
+            let ron_str = ron::ser::to_string(&comp.data)
+                .map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?;
+            ron::from_str(&ron_str).or_else(|_| {
+                comp.data.clone().into_rust()
+            }).map_err(|e| forge_core::ForgeError::Scene(
+                format!("Failed to deserialize component '{}': {}", std::any::type_name::<T>(), e)
+            ))?
         };
         world.insert(entity, component);
         Ok(())

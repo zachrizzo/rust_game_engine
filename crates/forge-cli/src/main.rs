@@ -218,16 +218,32 @@ Scene(
         (
             name: "Camera",
             components: [
-                (type_name: "Transform", data: (translation: (0.0, 5.0, -10.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))),
-                (type_name: "Camera", data: (fov: 60.0, near: 0.1, far: 1000.0)),
+                (type_name: "Transform", data: (translation: (0.0, 3.0, -8.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))),
+                (type_name: "Camera", data: (projection: Perspective(fov: 0.7854, near: 0.1, far: 1000.0), is_active: true, clear_color: (0.02, 0.02, 0.05, 1.0)), raw_ron: Some("(projection: Perspective(fov: 0.7854, near: 0.1, far: 1000.0), is_active: true, clear_color: (0.02, 0.02, 0.05, 1.0))")),
             ],
             children: [],
         ),
         (
-            name: "DirectionalLight",
+            name: "Cube",
             components: [
-                (type_name: "Transform", data: (translation: (0.0, 10.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))),
-                (type_name: "DirectionalLight", data: (color: (1.0, 1.0, 0.95), intensity: 1.0)),
+                (type_name: "Transform", data: (translation: (0.0, 0.5, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))),
+                (type_name: "MeshRenderer", data: (mesh: "cube", material: None)),
+            ],
+            children: [],
+        ),
+        (
+            name: "Floor",
+            components: [
+                (type_name: "Transform", data: (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (5.0, 1.0, 5.0))),
+                (type_name: "MeshRenderer", data: (mesh: "plane", material: None)),
+            ],
+            children: [],
+        ),
+        (
+            name: "Sun",
+            components: [
+                (type_name: "Transform", data: (translation: (0.0, 10.0, 0.0), rotation: (-0.383, 0.0, 0.0, 0.924), scale: (1.0, 1.0, 1.0))),
+                (type_name: "DirectionalLight", data: (color: (1.0, 1.0, 0.95), intensity: 1.0, shadows: false)),
             ],
             children: [],
         ),

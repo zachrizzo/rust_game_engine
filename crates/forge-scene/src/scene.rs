@@ -68,9 +68,9 @@ impl EntityDescriptor {
 pub struct ComponentDescriptor {
     pub type_name: String,
     pub data: ron::Value,
-    /// Optional raw RON text, used by the spawner for types with enums.
-    /// This is NOT serialized in the scene file — it is populated at runtime.
-    #[serde(skip)]
+    /// Raw RON text for the data field. Populated by the custom loader
+    /// to preserve enum variant names that ron::Value loses.
+    #[serde(default)]
     pub raw_ron: Option<String>,
 }
 
