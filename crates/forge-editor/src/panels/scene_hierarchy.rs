@@ -1,7 +1,8 @@
 //! Scene Hierarchy panel — tree view of entities.
 
 use crate::selection::SelectionState;
-use forge_ecs::Entity;
+use forge_ecs::{Entity, QueryState, World};
+use forge_scene::EntityName;
 
 /// State for the scene hierarchy panel.
 pub struct SceneHierarchyPanel {
@@ -24,16 +25,14 @@ impl SceneHierarchyPanel {
 
     /// Render the scene hierarchy into the given egui area.
     ///
-    /// Takes a list of (entity, name) pairs and the selection state.
+    /// Queries the World for all entities with `EntityName` and displays them
+    /// as a selectable list.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        entities: &[(Entity, String)],
+        world: &World,
         selection: &mut SelectionState,
     ) {
-        ui.label("Scene Hierarchy");
-        ui.separator();
-
         ui.horizontal(|ui| {
             ui.label("Filter:");
             ui.text_edit_singleline(&mut self.filter);
@@ -41,8 +40,25 @@ impl SceneHierarchyPanel {
 
         ui.separator();
 
+        // Query world for all named entities.
+        let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+        let entities: Vec<(Entity, String)> = query
+            .collect(world)
+            .into_iter()
+            .map(|(e, name)| (e, name.0.clone()))
+            .collect();
+
+        // Context menu for adding entities (shown on right-click in empty area).
+        ui.horizontal(|ui| {
+            if ui.button("+ Add Entity").clicked() {
+                // Deferred — actual spawn happens in EditorApp
+            }
+        });
+
+        ui.separator();
+
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for (entity, name) in entities {
+            for (entity, name) in &entities {
                 if !self.filter.is_empty()
                     && !name.to_lowercase().contains(&self.filter.to_lowercase())
                 {
@@ -56,13 +72,26 @@ impl SceneHierarchyPanel {
                     name.clone()
                 };
 
-                if ui.selectable_label(is_selected, &label).clicked() {
+                let response = ui.selectable_label(is_selected, &label);
+                if response.clicked() {
                     if ui.input(|i| i.modifiers.shift) {
                         selection.toggle(*entity);
                     } else {
                         selection.select(*entity);
                     }
                 }
+
+                // Right-click context menu per entity.
+                response.context_menu(|ui| {
+                    if ui.button("Delete").clicked() {
+                        // Deferred — actual despawn handled by EditorApp
+                        ui.close();
+                    }
+                });
+            }
+
+            if entities.is_empty() {
+                ui.colored_label(egui::Color32::GRAY, "(no entities in scene)");
             }
         });
     }

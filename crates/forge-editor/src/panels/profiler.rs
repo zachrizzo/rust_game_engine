@@ -1,20 +1,20 @@
-//! Profiler panel — frame times and performance stats.
+//! Profiler panel — frame time graph and performance stats.
 
 use std::collections::VecDeque;
 
 /// State for the profiler panel.
 pub struct ProfilerPanel {
     /// Rolling history of frame times in milliseconds.
-    frame_times: VecDeque<f32>,
+    pub frame_times: VecDeque<f32>,
     /// Maximum number of frame time samples to keep.
-    max_samples: usize,
+    pub max_history: usize,
 }
 
 impl Default for ProfilerPanel {
     fn default() -> Self {
         Self {
             frame_times: VecDeque::new(),
-            max_samples: 300,
+            max_history: 120,
         }
     }
 }
@@ -24,74 +24,124 @@ impl ProfilerPanel {
         Self::default()
     }
 
-    /// Record a frame time sample (in seconds).
-    pub fn record_frame_time(&mut self, dt_seconds: f32) {
-        let ms = dt_seconds * 1000.0;
+    /// Record a frame time sample (in seconds). Converts to milliseconds internally.
+    pub fn push_frame_time(&mut self, dt: f32) {
+        let ms = dt * 1000.0;
         self.frame_times.push_back(ms);
-        if self.frame_times.len() > self.max_samples {
+        if self.frame_times.len() > self.max_history {
             self.frame_times.pop_front();
+        }
+    }
+
+    /// Average frame time in ms over the recorded history.
+    fn avg_frame_time(&self) -> f32 {
+        if self.frame_times.is_empty() {
+            return 0.0;
+        }
+        self.frame_times.iter().sum::<f32>() / self.frame_times.len() as f32
+    }
+
+    /// Current FPS based on average frame time.
+    fn fps(&self) -> f32 {
+        let avg = self.avg_frame_time();
+        if avg > 0.0 {
+            1000.0 / avg
+        } else {
+            0.0
         }
     }
 
     /// Render the profiler panel into the given egui area.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Profiler");
+        let avg = self.avg_frame_time();
+        let fps = self.fps();
+
+        // FPS and frame time stats.
+        ui.horizontal(|ui| {
+            let fps_color = if fps >= 55.0 {
+                egui::Color32::from_rgb(100, 220, 100)
+            } else if fps >= 30.0 {
+                egui::Color32::YELLOW
+            } else {
+                egui::Color32::from_rgb(255, 100, 100)
+            };
+            ui.colored_label(fps_color, format!("FPS: {:.0}", fps));
+            ui.separator();
+            ui.label(format!("Frame: {:.2} ms", avg));
+            ui.separator();
+            ui.label(format!("Samples: {}", self.frame_times.len()));
+        });
+
         ui.separator();
 
-        let avg = if self.frame_times.is_empty() {
-            0.0
-        } else {
-            self.frame_times.iter().sum::<f32>() / self.frame_times.len() as f32
-        };
+        // Bar graph of recent frame times.
+        if self.frame_times.is_empty() {
+            ui.colored_label(egui::Color32::GRAY, "(no frame data)");
+            return;
+        }
 
-        let fps = if avg > 0.0 { 1000.0 / avg } else { 0.0 };
+        let points: Vec<f32> = self.frame_times.iter().copied().collect();
+        let max_ms = points.iter().cloned().fold(0.0f32, f32::max).max(16.67);
 
-        ui.label(format!("FPS: {:.1}", fps));
-        ui.label(format!("Frame time: {:.2} ms (avg)", avg));
-        ui.label(format!("Samples: {}", self.frame_times.len()));
+        let graph_height = 100.0f32;
+        let available_width = ui.available_width();
+        let (rect, _response) = ui.allocate_exact_size(
+            egui::vec2(available_width, graph_height),
+            egui::Sense::hover(),
+        );
 
-        ui.separator();
+        let painter = ui.painter_at(rect);
 
-        // Simple frame time graph.
-        if !self.frame_times.is_empty() {
-            let points: Vec<f32> = self.frame_times.iter().copied().collect();
-            let max_ms = points.iter().cloned().fold(0.0f32, f32::max).max(16.67);
+        // Background.
+        painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(20, 20, 20));
 
-            let (rect, _response) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 80.0),
-                egui::Sense::hover(),
+        let n = points.len();
+        let bar_width = (rect.width() / n as f32).max(1.0);
+
+        for (i, &ms) in points.iter().enumerate() {
+            let bar_height = (ms / max_ms) * rect.height();
+            let x = rect.left() + i as f32 * bar_width;
+            let bar_rect = egui::Rect::from_min_size(
+                egui::pos2(x, rect.bottom() - bar_height),
+                egui::vec2(bar_width.max(1.0), bar_height),
             );
 
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(20, 20, 20));
+            let color = if ms > 33.33 {
+                egui::Color32::from_rgb(255, 80, 80)
+            } else if ms > 16.67 {
+                egui::Color32::YELLOW
+            } else {
+                egui::Color32::from_rgb(80, 200, 80)
+            };
 
-            let n = points.len();
-            if n >= 2 {
-                let step = rect.width() / (n - 1) as f32;
-                let line_points: Vec<egui::Pos2> = points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &ms)| {
-                        let x = rect.left() + i as f32 * step;
-                        let y = rect.bottom() - (ms / max_ms) * rect.height();
-                        egui::pos2(x, y)
-                    })
-                    .collect();
+            painter.rect_filled(bar_rect, 0.0, color);
+        }
 
-                painter.add(egui::Shape::line(
-                    line_points,
-                    egui::Stroke::new(1.5, egui::Color32::GREEN),
-                ));
-            }
+        // 60 FPS reference line (16.67 ms).
+        let y_60fps = rect.bottom() - (16.67 / max_ms) * rect.height();
+        painter.line_segment(
+            [
+                egui::pos2(rect.left(), y_60fps),
+                egui::pos2(rect.right(), y_60fps),
+            ],
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_premultiplied(255, 255, 0, 120),
+            ),
+        );
 
-            // 16.67ms reference line (60 FPS).
-            let y_60fps = rect.bottom() - (16.67 / max_ms) * rect.height();
+        // 30 FPS reference line (33.33 ms).
+        if max_ms > 33.33 {
+            let y_30fps = rect.bottom() - (33.33 / max_ms) * rect.height();
             painter.line_segment(
                 [
-                    egui::pos2(rect.left(), y_60fps),
-                    egui::pos2(rect.right(), y_60fps),
+                    egui::pos2(rect.left(), y_30fps),
+                    egui::pos2(rect.right(), y_30fps),
                 ],
-                egui::Stroke::new(1.0, egui::Color32::from_rgba_premultiplied(255, 255, 0, 80)),
+                egui::Stroke::new(
+                    1.0,
+                    egui::Color32::from_rgba_premultiplied(255, 80, 80, 120),
+                ),
             );
         }
     }

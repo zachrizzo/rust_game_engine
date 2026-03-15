@@ -7,5 +7,13 @@ name = "forge-editor"
 path = "src/main.rs"
 [dependencies]
 forge-editor = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-scene = { workspace = true }
+winit = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+pollster = "0.4"

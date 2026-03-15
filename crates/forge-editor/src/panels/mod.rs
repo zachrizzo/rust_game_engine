@@ -8,7 +8,7 @@ pub mod scene_hierarchy;
 pub mod viewport;
 
 pub use asset_browser::AssetBrowserPanel;
-pub use console::ConsolePanel;
+pub use console::{ConsolePanel, LogEntry, LogLevel};
 pub use inspector::InspectorPanel;
 pub use profiler::ProfilerPanel;
 pub use scene_hierarchy::SceneHierarchyPanel;

@@ -27,12 +27,20 @@ trait ComponentFactory: Send + Sync {
         entity: Entity,
         comp: &crate::ComponentDescriptor,
     ) -> forge_core::ForgeResult<()>;
+
+    /// Extract a component from an entity as a ComponentDescriptor, if present.
+    fn extract(
+        &self,
+        world: &World,
+        entity: Entity,
+        type_name: &str,
+    ) -> Option<crate::ComponentDescriptor>;
 }
 
 /// Generic factory using serde.
 struct TypedFactory<T>(std::marker::PhantomData<T>);
 
-impl<T: Component + serde::de::DeserializeOwned> ComponentFactory for TypedFactory<T> {
+impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFactory for TypedFactory<T> {
     fn insert(
         &self,
         world: &mut World,
@@ -58,6 +66,22 @@ impl<T: Component + serde::de::DeserializeOwned> ComponentFactory for TypedFacto
         world.insert(entity, component);
         Ok(())
     }
+
+    fn extract(
+        &self,
+        world: &World,
+        entity: Entity,
+        type_name: &str,
+    ) -> Option<crate::ComponentDescriptor> {
+        let component = world.get::<T>(entity)?;
+        let raw_ron = ron::ser::to_string_pretty(component, ron::ser::PrettyConfig::default()).ok()?;
+        let data: ron::Value = ron::from_str(&raw_ron).ok()?;
+        Some(crate::ComponentDescriptor {
+            type_name: type_name.to_string(),
+            data,
+            raw_ron: Some(raw_ron),
+        })
+    }
 }
 
 /// Spawns scenes into an ECS World by mapping component type names to deserialization factories.
@@ -82,7 +106,7 @@ impl SceneSpawner {
     }
 
     /// Registers a custom component type with the spawner.
-    pub fn register<T: Component + serde::de::DeserializeOwned + 'static>(
+    pub fn register<T: Component + serde::Serialize + serde::de::DeserializeOwned + 'static>(
         &mut self,
         type_name: &str,
     ) {
@@ -104,6 +128,75 @@ impl SceneSpawner {
             roots.push(entity);
         }
         Ok(roots)
+    }
+
+    /// Serialize all named entities in the world back to a Scene.
+    /// Only entities with an `EntityName` component are included.
+    /// Hierarchy (Parent/Children) is reconstructed in the output.
+    pub fn save_world(&self, world: &World) -> forge_core::ForgeResult<crate::Scene> {
+        use forge_ecs::QueryState;
+
+        // Query all entities that have an EntityName.
+        let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+        let named: Vec<(Entity, String)> = query
+            .collect(world)
+            .into_iter()
+            .map(|(e, name)| (e, name.0.clone()))
+            .collect();
+
+        // Build entity descriptors, tracking which are children so we can identify roots.
+        let mut descriptors: HashMap<Entity, crate::EntityDescriptor> = HashMap::new();
+        for &(entity, ref name) in &named {
+            let mut components = Vec::new();
+            for (type_name, factory) in &self.factories {
+                if let Some(comp_desc) = factory.extract(world, entity, type_name) {
+                    components.push(comp_desc);
+                }
+            }
+            descriptors.insert(
+                entity,
+                crate::EntityDescriptor {
+                    name: name.clone(),
+                    components,
+                    children: Vec::new(),
+                },
+            );
+        }
+
+        // Build hierarchy: attach children to parents, collect root entities.
+        let mut child_set = std::collections::HashSet::new();
+        for &(entity, _) in &named {
+            if let Some(children) = world.get::<Children>(entity) {
+                for &child in &children.0 {
+                    if descriptors.contains_key(&child) {
+                        child_set.insert(child);
+                    }
+                }
+            }
+        }
+
+        // Extract child descriptors first, then attach to parents.
+        for &(entity, _) in &named {
+            if let Some(children) = world.get::<Children>(entity) {
+                let child_descs: Vec<crate::EntityDescriptor> = children
+                    .0
+                    .iter()
+                    .filter_map(|c| descriptors.remove(c))
+                    .collect();
+                if let Some(parent_desc) = descriptors.get_mut(&entity) {
+                    parent_desc.children = child_descs;
+                }
+            }
+        }
+
+        // Remaining descriptors are roots (not children of any entity).
+        let entities: Vec<crate::EntityDescriptor> = named
+            .iter()
+            .filter(|(e, _)| !child_set.contains(e))
+            .filter_map(|(e, _)| descriptors.remove(e))
+            .collect();
+
+        Ok(crate::Scene { entities })
     }
 
     fn spawn_entity(
