@@ -1,0 +1,76 @@
+//! Top-level post-processing pipeline configuration.
+
+use serde::{Deserialize, Serialize};
+
+use crate::bloom::BloomConfig;
+use crate::gtao::GtaoConfig;
+use crate::tonemap::ToneMapConfig;
+
+/// Master configuration for the entire post-processing stack.
+///
+/// When `enabled` is `false` the raw HDR framebuffer is presented without
+/// any post-processing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PostProcessConfig {
+    /// Ground Truth Ambient Occlusion settings.
+    pub gtao: GtaoConfig,
+    /// Bloom (glow) settings.
+    pub bloom: BloomConfig,
+    /// HDR → SDR tone mapping settings.
+    pub tonemap: ToneMapConfig,
+    /// Master switch – disables the entire post-processing stack.
+    pub enabled: bool,
+}
+
+impl Default for PostProcessConfig {
+    fn default() -> Self {
+        Self {
+            gtao: GtaoConfig::default(),
+            bloom: BloomConfig::default(),
+            tonemap: ToneMapConfig::default(),
+            enabled: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tonemap::ToneMapOperator;
+
+    #[test]
+    fn postprocess_config_default() {
+        let cfg = PostProcessConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.gtao, GtaoConfig::default());
+        assert_eq!(cfg.bloom, BloomConfig::default());
+        assert_eq!(cfg.tonemap, ToneMapConfig::default());
+    }
+
+    #[test]
+    fn postprocess_config_ron_roundtrip() {
+        let cfg = PostProcessConfig {
+            gtao: GtaoConfig {
+                radius: 3.0,
+                intensity: 0.5,
+                slices: 8,
+                steps: 8,
+                half_res: false,
+            },
+            bloom: BloomConfig {
+                threshold: 0.5,
+                intensity: 0.1,
+                passes: 4,
+            },
+            tonemap: crate::tonemap::ToneMapConfig {
+                operator: ToneMapOperator::Reinhard,
+                exposure: 2.0,
+                gamma: 2.4,
+            },
+            enabled: false,
+        };
+        let serialized = ron::to_string(&cfg).expect("serialize");
+        let deserialized: PostProcessConfig = ron::from_str(&serialized).expect("deserialize");
+        assert_eq!(cfg, deserialized);
+    }
+}

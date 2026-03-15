@@ -1,2 +1,18 @@
 //! Forge Engine post-processing stack.
-pub fn _placeholder() {}
+//!
+//! This crate provides configuration types and shader assets for the HDR
+//! post-processing pipeline:
+//!
+//! - **GTAO** – Ground Truth Ambient Occlusion (horizon-based)
+//! - **Bloom** – Bright-pass extraction with dual-Kawase blur
+//! - **Tone mapping** – ACES Filmic, Reinhard, AgX, or identity
+
+pub mod bloom;
+pub mod config;
+pub mod gtao;
+pub mod tonemap;
+
+pub use bloom::BloomConfig;
+pub use config::PostProcessConfig;
+pub use gtao::GtaoConfig;
+pub use tonemap::{ToneMapConfig, ToneMapOperator};

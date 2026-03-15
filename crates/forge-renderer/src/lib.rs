@@ -15,6 +15,7 @@ pub mod picking;
 pub mod plugin;
 pub mod render_system;
 pub mod renderer;
+pub mod shadows;
 
 pub use camera::{Camera, Projection, projection_matrix, view_matrix};
 pub use editor_camera::{EditorCamera, Ray};
@@ -28,3 +29,4 @@ pub use picking::pick_entity;
 pub use plugin::RenderPlugin;
 pub use render_system::RenderPipelineState;
 pub use renderer::{RenderConfig, Renderer};
+pub use shadows::{CascadedShadowMap, ShadowConfig, SHADOW_SHADER_SRC};

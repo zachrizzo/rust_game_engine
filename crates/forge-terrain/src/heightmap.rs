@@ -1,0 +1,261 @@
+use forge_ecs::Component;
+use serde::{Deserialize, Serialize};
+
+/// Configuration for terrain dimensions and LOD.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerrainConfig {
+    /// World units per side.
+    pub size: f32,
+    /// Maximum height in world units.
+    pub height_scale: f32,
+    /// Vertices per patch side.
+    pub patch_size: u32,
+    /// Number of LOD levels.
+    pub lod_levels: u32,
+}
+
+impl Default for TerrainConfig {
+    fn default() -> Self {
+        Self {
+            size: 4096.0,
+            height_scale: 500.0,
+            patch_size: 128,
+            lod_levels: 5,
+        }
+    }
+}
+
+/// ECS component holding a heightmap-based terrain.
+#[derive(Debug, Clone)]
+pub struct TerrainComponent {
+    pub config: TerrainConfig,
+    /// Row-major height values in [0..1].
+    pub heightmap: Vec<f32>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Component for TerrainComponent {}
+
+impl TerrainComponent {
+    pub fn new(config: TerrainConfig, width: u32, height: u32) -> Self {
+        Self {
+            config,
+            heightmap: vec![0.0; (width * height) as usize],
+            width,
+            height,
+        }
+    }
+
+    /// Get the raw height at integer coordinates.
+    pub fn get_height(&self, x: u32, y: u32) -> f32 {
+        if x >= self.width || y >= self.height {
+            return 0.0;
+        }
+        self.heightmap[(y * self.width + x) as usize]
+    }
+
+    /// Set the raw height at integer coordinates.
+    pub fn set_height(&mut self, x: u32, y: u32, value: f32) {
+        if x < self.width && y < self.height {
+            self.heightmap[(y * self.width + x) as usize] = value;
+        }
+    }
+
+    /// Bilinear interpolation of height at a world-space position.
+    pub fn get_height_interpolated(&self, world_x: f32, world_z: f32) -> f32 {
+        let size = self.config.size;
+        // Map world coords to heightmap coords. World origin is at center.
+        let u = (world_x / size + 0.5) * (self.width - 1) as f32;
+        let v = (world_z / size + 0.5) * (self.height - 1) as f32;
+
+        let x0 = (u.floor() as u32).min(self.width - 2);
+        let y0 = (v.floor() as u32).min(self.height - 2);
+        let x1 = x0 + 1;
+        let y1 = y0 + 1;
+
+        let fx = u - x0 as f32;
+        let fy = v - y0 as f32;
+
+        let h00 = self.get_height(x0, y0);
+        let h10 = self.get_height(x1, y0);
+        let h01 = self.get_height(x0, y1);
+        let h11 = self.get_height(x1, y1);
+
+        let h = h00 * (1.0 - fx) * (1.0 - fy)
+            + h10 * fx * (1.0 - fy)
+            + h01 * (1.0 - fx) * fy
+            + h11 * fx * fy;
+
+        h * self.config.height_scale
+    }
+
+    /// Compute the surface normal at integer coordinates using central differences.
+    pub fn compute_normal(&self, x: u32, y: u32) -> glam::Vec3 {
+        let scale = self.config.height_scale;
+        let cell_size = self.config.size / self.width as f32;
+
+        let hx0 = if x > 0 { self.get_height(x - 1, y) } else { self.get_height(x, y) };
+        let hx1 = if x < self.width - 1 { self.get_height(x + 1, y) } else { self.get_height(x, y) };
+        let hy0 = if y > 0 { self.get_height(x, y - 1) } else { self.get_height(x, y) };
+        let hy1 = if y < self.height - 1 { self.get_height(x, y + 1) } else { self.get_height(x, y) };
+
+        let dx = (hx1 - hx0) * scale / (2.0 * cell_size);
+        let dz = (hy1 - hy0) * scale / (2.0 * cell_size);
+
+        glam::Vec3::new(-dx, 1.0, -dz).normalize()
+    }
+
+    /// Generate a mesh patch for the given patch coordinates and LOD level.
+    /// Higher LOD values produce coarser meshes (fewer vertices).
+    pub fn generate_patch_mesh(&self, patch_x: u32, patch_y: u32, lod: u32) -> TerrainPatchMesh {
+        let patch_size = self.config.patch_size;
+        let step = 1u32 << lod; // 1, 2, 4, 8, ...
+        let verts_per_side = patch_size / step + 1;
+        let cell_size = self.config.size / self.width as f32;
+
+        let base_x = patch_x * (patch_size - 1);
+        let base_y = patch_y * (patch_size - 1);
+
+        let mut vertices = Vec::with_capacity((verts_per_side * verts_per_side) as usize);
+        let mut indices = Vec::new();
+
+        for vy in 0..verts_per_side {
+            for vx in 0..verts_per_side {
+                let hx = (base_x + vx * step).min(self.width - 1);
+                let hy = (base_y + vy * step).min(self.height - 1);
+
+                let h = self.get_height(hx, hy);
+                let normal = self.compute_normal(hx, hy);
+
+                let world_x = hx as f32 * cell_size - self.config.size * 0.5;
+                let world_y = h * self.config.height_scale;
+                let world_z = hy as f32 * cell_size - self.config.size * 0.5;
+
+                let u = hx as f32 / (self.width - 1) as f32;
+                let v = hy as f32 / (self.height - 1) as f32;
+
+                vertices.push(TerrainVertex {
+                    position: [world_x, world_y, world_z],
+                    normal: [normal.x, normal.y, normal.z],
+                    uv: [u, v],
+                });
+            }
+        }
+
+        // Generate triangle indices
+        for vy in 0..(verts_per_side - 1) {
+            for vx in 0..(verts_per_side - 1) {
+                let tl = vy * verts_per_side + vx;
+                let tr = tl + 1;
+                let bl = (vy + 1) * verts_per_side + vx;
+                let br = bl + 1;
+
+                indices.push(tl);
+                indices.push(bl);
+                indices.push(tr);
+
+                indices.push(tr);
+                indices.push(bl);
+                indices.push(br);
+            }
+        }
+
+        TerrainPatchMesh { vertices, indices }
+    }
+}
+
+/// Mesh data for a single terrain patch.
+pub struct TerrainPatchMesh {
+    pub vertices: Vec<TerrainVertex>,
+    pub indices: Vec<u32>,
+}
+
+/// Vertex format for terrain rendering.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TerrainVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_get_set_height() {
+        let mut terrain = TerrainComponent::new(TerrainConfig::default(), 64, 64);
+        terrain.set_height(10, 20, 0.5);
+        assert!((terrain.get_height(10, 20) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_out_of_bounds_returns_zero() {
+        let terrain = TerrainComponent::new(TerrainConfig::default(), 64, 64);
+        assert_eq!(terrain.get_height(100, 100), 0.0);
+    }
+
+    #[test]
+    fn test_normal_flat_terrain() {
+        let terrain = TerrainComponent::new(TerrainConfig::default(), 64, 64);
+        let n = terrain.compute_normal(32, 32);
+        // Flat terrain: normal should point straight up
+        assert!((n.y - 1.0).abs() < 1e-4);
+        assert!(n.x.abs() < 1e-4);
+        assert!(n.z.abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_interpolated_height_center() {
+        let mut terrain = TerrainComponent::new(
+            TerrainConfig {
+                size: 64.0,
+                height_scale: 100.0,
+                ..Default::default()
+            },
+            64,
+            64,
+        );
+        // Set all heights to 0.5
+        for i in 0..terrain.heightmap.len() {
+            terrain.heightmap[i] = 0.5;
+        }
+        let h = terrain.get_height_interpolated(0.0, 0.0);
+        assert!((h - 50.0).abs() < 1.0); // 0.5 * 100.0
+    }
+
+    #[test]
+    fn test_generate_patch_mesh() {
+        let config = TerrainConfig {
+            size: 128.0,
+            height_scale: 100.0,
+            patch_size: 16,
+            lod_levels: 3,
+        };
+        let terrain = TerrainComponent::new(config, 128, 128);
+        let mesh = terrain.generate_patch_mesh(0, 0, 0);
+
+        // At LOD 0 with patch_size=16, we get 17 verts per side = 289 total
+        assert_eq!(mesh.vertices.len(), 17 * 17);
+        // And 16*16*2 triangles = 512 triangles = 1536 indices
+        assert_eq!(mesh.indices.len(), 16 * 16 * 6);
+    }
+
+    #[test]
+    fn test_generate_patch_mesh_lod1() {
+        let config = TerrainConfig {
+            size: 128.0,
+            height_scale: 100.0,
+            patch_size: 16,
+            lod_levels: 3,
+        };
+        let terrain = TerrainComponent::new(config, 128, 128);
+        let mesh = terrain.generate_patch_mesh(0, 0, 1);
+
+        // LOD 1: step=2, verts_per_side = 16/2 + 1 = 9
+        assert_eq!(mesh.vertices.len(), 9 * 9);
+        assert_eq!(mesh.indices.len(), 8 * 8 * 6);
+    }
+}

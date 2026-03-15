@@ -30,6 +30,8 @@ struct ObjectUniforms {
     model: [[f32; 4]; 4],
     normal_matrix: [[f32; 4]; 4],
     base_color: [f32; 4],
+    /// x = metallic, y = roughness, z = unused, w = unused
+    material_params: [f32; 4],
 }
 
 /// Holds the render pipeline and associated GPU resources.
@@ -328,6 +330,7 @@ pub fn render_system(world: &mut World) {
                 model: model.to_cols_array_2d(),
                 normal_matrix: normal_matrix.to_cols_array_2d(),
                 base_color: *base_color,
+                material_params: [0.0, 0.5, 0.0, 0.0], // default: non-metallic, mid roughness
             };
 
             let obj_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
