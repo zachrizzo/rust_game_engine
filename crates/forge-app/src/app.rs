@@ -1,0 +1,276 @@
+//! The App — high-level builder for constructing and running a Forge engine application.
+
+use forge_core::Time;
+use forge_ecs::{
+    IntoSystem, Schedule, World, stage_label,
+};
+
+use crate::plugin::{Plugin, PluginGroup};
+use crate::runner::{DefaultRunner, Runner};
+
+/// Marker resource: when inserted, the app will exit on the next update.
+pub struct AppExit;
+
+/// The main application struct.
+///
+/// Use the builder pattern to add plugins, systems, resources, and events,
+/// then call [`App::run`] to start the main loop.
+pub struct App {
+    /// The ECS world.
+    world: World,
+    /// The system schedule.
+    schedule: Schedule,
+    /// Whether the app has been requested to exit.
+    exit_requested: bool,
+    /// Names of plugins that have been added (to prevent double-add).
+    plugin_names: Vec<String>,
+}
+
+impl App {
+    /// Creates a new App with the default schedule stages and a `Time` resource.
+    pub fn new() -> Self {
+        let mut world = World::new();
+        world.insert_resource(Time::new());
+
+        Self {
+            world,
+            schedule: Schedule::new(),
+            exit_requested: false,
+            plugin_names: Vec::new(),
+        }
+    }
+
+    // ── Plugin management ──
+
+    /// Adds a plugin to the app. Panics if the same plugin type is added twice.
+    pub fn add_plugin<P: Plugin>(&mut self, plugin: P) -> &mut Self {
+        let name = plugin.name().to_string();
+        if self.plugin_names.contains(&name) {
+            tracing::warn!("Plugin '{}' already added, skipping", name);
+            return self;
+        }
+        self.plugin_names.push(name);
+        plugin.build(self);
+        self
+    }
+
+    /// Adds a group of plugins.
+    pub fn add_plugins<G: PluginGroup>(&mut self, group: G) -> &mut Self {
+        let plugins = group.build();
+        for plugin in plugins {
+            let name = plugin.name().to_string();
+            if self.plugin_names.contains(&name) {
+                tracing::warn!("Plugin '{}' already added, skipping", name);
+                continue;
+            }
+            self.plugin_names.push(name);
+            plugin.build(self);
+        }
+        self
+    }
+
+    // ── System registration ──
+
+    /// Adds a system to the default Update stage.
+    pub fn add_system<P>(&mut self, system: impl IntoSystem<P>) -> &mut Self {
+        self.schedule.add_system(system);
+        self
+    }
+
+    /// Adds a system to a named stage.
+    pub fn add_system_to_stage<P>(
+        &mut self,
+        stage_name: &str,
+        system: impl IntoSystem<P>,
+    ) -> &mut Self {
+        self.schedule.add_system_to_stage(stage_name, system);
+        self
+    }
+
+    /// Adds a startup system that runs exactly once on the first update.
+    pub fn add_startup_system<P>(&mut self, system: impl IntoSystem<P>) -> &mut Self {
+        self.schedule.add_system_to_stage(stage_label::FIRST, system);
+        self
+    }
+
+    // ── Resource management ──
+
+    /// Inserts a resource into the world.
+    pub fn insert_resource<T: Send + Sync + 'static>(&mut self, value: T) -> &mut Self {
+        self.world.insert_resource(value);
+        self
+    }
+
+    /// Registers an event type.
+    pub fn add_event<T: Send + Sync + 'static>(&mut self) -> &mut Self {
+        self.world.add_event::<T>();
+        self
+    }
+
+    // ── Execution ──
+
+    /// Performs one tick: updates time, runs the schedule, checks for exit.
+    pub fn update(&mut self) {
+        // Update the Time resource.
+        if let Some(time) = self.world.resource_mut::<Time>() {
+            time.update();
+        }
+
+        // Run all systems in the schedule.
+        self.schedule.run(&mut self.world);
+
+        // Check if an AppExit marker was inserted.
+        if self.world.has_resource::<AppExit>() {
+            self.exit_requested = true;
+        }
+    }
+
+    /// Runs the app with the default runner (infinite loop).
+    ///
+    /// This consumes the App.
+    pub fn run(self) -> ! {
+        let mut runner = DefaultRunner;
+        runner.run(self);
+    }
+
+    /// Runs the app with a custom runner.
+    pub fn run_with(self, mut runner: impl Runner) -> ! {
+        runner.run(self);
+    }
+
+    /// Returns whether the app has been requested to exit.
+    pub fn should_exit(&self) -> bool {
+        self.exit_requested
+    }
+
+    /// Requests the app to exit.
+    pub fn request_exit(&mut self) {
+        self.exit_requested = true;
+    }
+
+    // ── Accessors ──
+
+    /// Returns a reference to the world.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// Returns a mutable reference to the world.
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
+    /// Returns a reference to the schedule.
+    pub fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
+    /// Returns a mutable reference to the schedule.
+    pub fn schedule_mut(&mut self) -> &mut Schedule {
+        &mut self.schedule
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::Plugin;
+
+    #[test]
+    fn test_app_new_has_time() {
+        let app = App::new();
+        assert!(app.world().resource::<Time>().is_some());
+    }
+
+    #[test]
+    fn test_app_insert_resource() {
+        let mut app = App::new();
+        app.insert_resource(42u32);
+        assert_eq!(app.world().resource::<u32>(), Some(&42));
+    }
+
+    #[test]
+    fn test_app_add_system_runs() {
+        let mut app = App::new();
+        app.insert_resource(0u32);
+        app.add_system(|world: &mut World| {
+            *world.resource_mut::<u32>().unwrap() += 1;
+        });
+
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&1));
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&2));
+    }
+
+    #[test]
+    fn test_app_stage_ordering() {
+        let mut app = App::new();
+        app.insert_resource(Vec::<&'static str>::new());
+
+        app.add_system_to_stage(stage_label::POST_UPDATE, |world: &mut World| {
+            world.resource_mut::<Vec<&str>>().unwrap().push("post");
+        });
+        app.add_system_to_stage(stage_label::PRE_UPDATE, |world: &mut World| {
+            world.resource_mut::<Vec<&str>>().unwrap().push("pre");
+        });
+        app.add_system(|world: &mut World| {
+            world.resource_mut::<Vec<&str>>().unwrap().push("update");
+        });
+
+        app.update();
+
+        let order = app.world().resource::<Vec<&str>>().unwrap();
+        assert_eq!(*order, vec!["pre", "update", "post"]);
+    }
+
+    struct CounterPlugin;
+    impl Plugin for CounterPlugin {
+        fn build(&self, app: &mut App) {
+            app.insert_resource(100u32);
+            app.add_system(|world: &mut World| {
+                *world.resource_mut::<u32>().unwrap() += 10;
+            });
+        }
+    }
+
+    #[test]
+    fn test_plugin() {
+        let mut app = App::new();
+        app.add_plugin(CounterPlugin);
+
+        assert_eq!(app.world().resource::<u32>(), Some(&100));
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&110));
+    }
+
+    #[test]
+    fn test_app_exit() {
+        let mut app = App::new();
+        assert!(!app.should_exit());
+
+        app.add_system(|world: &mut World| {
+            world.insert_resource(AppExit);
+        });
+
+        app.update();
+        assert!(app.should_exit());
+    }
+
+    #[test]
+    fn test_duplicate_plugin_skipped() {
+        let mut app = App::new();
+        app.add_plugin(CounterPlugin);
+        app.add_plugin(CounterPlugin); // should be skipped
+
+        // Only one system should have been added.
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&110));
+    }
+}

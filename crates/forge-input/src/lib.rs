@@ -1,2 +1,24 @@
 //! Forge Engine input system.
-pub fn _placeholder() {}
+//!
+//! Provides a unified input abstraction with:
+//! - **KeyCode** / **MouseButton** / **GamepadButton** enumerations
+//! - **ButtonState** tracking: just_pressed, pressed, just_released
+//! - **InputState** resource holding the current state of all buttons and axes
+//! - **InputAction** (bool) and **InputAxis** (f32) for action mapping
+//! - **InputMap** resource mapping action names to physical inputs
+
+pub mod action;
+pub mod axis;
+pub mod gamepad;
+pub mod keyboard;
+pub mod map;
+pub mod mouse;
+pub mod state;
+
+pub use action::InputAction;
+pub use axis::InputAxis;
+pub use gamepad::{GamepadAxis, GamepadButton};
+pub use keyboard::KeyCode;
+pub use map::InputMap;
+pub use mouse::MouseButton;
+pub use state::{ButtonState, InputState};
