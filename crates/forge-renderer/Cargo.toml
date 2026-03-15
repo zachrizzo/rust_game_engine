@@ -6,6 +6,7 @@ edition.workspace = true
 forge-core = { workspace = true }
 forge-ecs = { workspace = true }
 forge-math = { workspace = true }
+forge-app = { workspace = true }
 forge-render-backend = { workspace = true }
 forge-render-graph = { workspace = true }
 forge-shader = { workspace = true }

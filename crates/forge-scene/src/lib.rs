@@ -5,7 +5,9 @@
 pub mod loader;
 pub mod prefab;
 pub mod scene;
+pub mod spawner;
 
 pub use loader::{load_scene, load_scene_from_str, save_scene, scene_to_string};
 pub use prefab::{load_prefab, load_prefab_from_str, save_prefab, Prefab};
 pub use scene::{ComponentDescriptor, EntityDescriptor, Scene};
+pub use spawner::{Children, EntityName, Parent, SceneSpawner};

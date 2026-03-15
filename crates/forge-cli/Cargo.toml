@@ -7,7 +7,10 @@ name = "forge"
 path = "src/main.rs"
 [dependencies]
 forge-core = { workspace = true }
+forge-app = { workspace = true }
 forge-scene = { workspace = true }
+forge-renderer = { workspace = true }
+forge-window = { workspace = true }
 forge-asset = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }

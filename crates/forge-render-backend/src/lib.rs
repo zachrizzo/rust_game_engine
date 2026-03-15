@@ -4,10 +4,12 @@
 //! programs against, with a wgpu implementation as the primary backend.
 
 pub mod backend;
+pub mod gpu_context;
 pub mod types;
 pub mod wgpu_backend;
 
 pub use backend::RenderBackend;
+pub use gpu_context::GpuContext;
 pub use types::*;
 pub use wgpu_backend::WgpuBackend;
 

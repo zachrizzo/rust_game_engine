@@ -78,6 +78,10 @@ impl ApplicationHandler for WinitAppHandler {
         self.app.world_mut().add_event::<WindowCloseRequested>();
         self.app.world_mut().add_event::<WindowFocused>();
 
+        // Create GPU context from the window and insert as a world resource.
+        let gpu = forge_render_backend::GpuContext::from_window(Arc::clone(&window));
+        self.app.world_mut().insert_resource(gpu);
+
         self.window = Some(window);
     }
 
@@ -96,6 +100,9 @@ impl ApplicationHandler for WinitAppHandler {
             WindowEvent::Resized(size) => {
                 if let Some(state) = self.app.world_mut().resource_mut::<WindowState>() {
                     state.update_size(size.width, size.height);
+                }
+                if let Some(gpu) = self.app.world_mut().resource_mut::<forge_render_backend::GpuContext>() {
+                    gpu.resize(size.width, size.height);
                 }
                 self.app.world_mut().send_event(WindowResized {
                     width: size.width,

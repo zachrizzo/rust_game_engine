@@ -60,19 +60,39 @@ impl EntityDescriptor {
 }
 
 /// Describes a component by type name and serialized data.
+///
+/// Component data is stored as a `ron::Value`. For types that include enums
+/// (where `ron::Value` loses variant names), the spawner falls back to the
+/// `raw_ron` field if present, which preserves the original RON text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComponentDescriptor {
     pub type_name: String,
     pub data: ron::Value,
+    /// Optional raw RON text, used by the spawner for types with enums.
+    /// This is NOT serialized in the scene file — it is populated at runtime.
+    #[serde(skip)]
+    pub raw_ron: Option<String>,
 }
 
 impl ComponentDescriptor {
-    /// Create a new component descriptor.
+    /// Create a new component descriptor from a ron::Value.
     pub fn new(type_name: impl Into<String>, data: ron::Value) -> Self {
         Self {
             type_name: type_name.into(),
             data,
+            raw_ron: None,
         }
+    }
+
+    /// Create a component descriptor from a raw RON string.
+    /// Stores both the parsed Value and the original string (for enum support).
+    pub fn from_ron_str(type_name: impl Into<String>, ron_str: &str) -> Result<Self, ron::Error> {
+        let data: ron::Value = ron::from_str(ron_str)?;
+        Ok(Self {
+            type_name: type_name.into(),
+            data,
+            raw_ron: Some(ron_str.to_string()),
+        })
     }
 }
 

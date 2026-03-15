@@ -5,5 +5,7 @@ edition.workspace = true
 [dependencies]
 forge-core = { workspace = true }
 wgpu = { workspace = true }
+winit = { workspace = true }
+pollster = "0.4"
 tracing = { workspace = true }
 bytemuck = { workspace = true }

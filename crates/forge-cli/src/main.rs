@@ -275,16 +275,31 @@ fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
     println!("Loading scene: {}", scene_path);
 
     let full_path = project.join(scene_path);
+
+    let mut app = forge_app::App::new();
+
+    // Add the render plugin (registers mesh upload + render systems).
+    app.add_plugin(forge_renderer::RenderPlugin);
+
+    // Insert a window descriptor resource.
+    app.insert_resource(forge_window::WindowDescriptor::new().with_title("Forge Engine"));
+
+    // Load and spawn the scene if the file exists.
     if full_path.exists() {
         let scene =
             forge_scene::load_scene(&full_path).context("Failed to load scene")?;
         println!("Scene loaded: {} entities", scene.entities.len());
+
+        let spawner = forge_scene::SceneSpawner::new();
+        spawner
+            .spawn_scene(app.world_mut(), &scene)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
     } else {
         println!("Warning: Scene file not found: {}", full_path.display());
     }
 
-    println!("(Engine runtime not yet integrated — scene validated successfully)");
-    Ok(())
+    // Run with the winit event loop (this never returns).
+    app.run_with(forge_window::WinitRunner);
 }
 
 fn cmd_editor(project: &Path) -> Result<()> {
