@@ -122,6 +122,7 @@ impl ViewportPanel {
                 rect,
                 0.0,
                 egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
+                egui::StrokeKind::Outside,
             );
         }
     }

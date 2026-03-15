@@ -3,7 +3,7 @@
 use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
-use forge_physics::RigidBody;
+use forge_physics::{Collider, ColliderShape, RigidBody};
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, Projection};
 use forge_scene::EntityName;
 use forge_scripting::Script;
@@ -249,6 +249,41 @@ impl InspectorPanel {
                         });
                 }
 
+                // Collider component (read-only)
+                if let Some(col) = world.get::<Collider>(entity) {
+                    egui::CollapsingHeader::new("Collider")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Shape:");
+                                let shape_str = match &col.shape {
+                                    ColliderShape::Ball { radius } => format!("Ball (r={:.2})", radius),
+                                    ColliderShape::Box { half_extents } => {
+                                        format!("Box ({:.2}, {:.2}, {:.2})", half_extents.x, half_extents.y, half_extents.z)
+                                    }
+                                    ColliderShape::Capsule { half_height, radius } => {
+                                        format!("Capsule (h={:.2}, r={:.2})", half_height, radius)
+                                    }
+                                    ColliderShape::Cylinder { half_height, radius } => {
+                                        format!("Cylinder (h={:.2}, r={:.2})", half_height, radius)
+                                    }
+                                };
+                                ui.label(shape_str);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Friction:");
+                                ui.label(format!("{:.2}", col.friction));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Restitution:");
+                                ui.label(format!("{:.2}", col.restitution));
+                            });
+                            if col.is_sensor {
+                                ui.label("Sensor: true");
+                            }
+                        });
+                }
+
                 // Script component (read-only)
                 if let Some(script) = world.get::<Script>(entity) {
                     egui::CollapsingHeader::new("Script")
@@ -262,9 +297,38 @@ impl InspectorPanel {
                 }
 
                 ui.separator();
-                if ui.button("Add Component").clicked() {
-                    // TODO: open component picker popup
-                }
+                ui.menu_button("Add Component", |ui| {
+                    if !world.has::<RigidBody>(entity) {
+                        if ui.button("RigidBody").clicked() {
+                            world.insert(entity, RigidBody::default());
+                            ui.close();
+                        }
+                    }
+                    if !world.has::<Collider>(entity) {
+                        if ui.button("Collider").clicked() {
+                            world.insert(entity, Collider::default());
+                            ui.close();
+                        }
+                    }
+                    if !world.has::<Script>(entity) {
+                        if ui.button("Script").clicked() {
+                            world.insert(entity, Script { path: "scripts/new_script.rhai".to_string() });
+                            ui.close();
+                        }
+                    }
+                    if !world.has::<PointLight>(entity) {
+                        if ui.button("PointLight").clicked() {
+                            world.insert(entity, PointLight::default());
+                            ui.close();
+                        }
+                    }
+                    if !world.has::<MeshRenderer>(entity) {
+                        if ui.button("MeshRenderer").clicked() {
+                            world.insert(entity, MeshRenderer::new("cube"));
+                            ui.close();
+                        }
+                    }
+                });
             }
             None => {
                 ui.centered_and_justified(|ui| {
