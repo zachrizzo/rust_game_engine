@@ -31,8 +31,7 @@ pub fn script_update_system(world: &mut World, dt: f64) {
     // Step 1: Find entities that have Script but no ScriptState and need compilation.
     let mut needs_compile: Vec<(forge_ecs::Entity, String)> = Vec::new();
     {
-        let mut query =
-            forge_ecs::QueryState::<(forge_ecs::Entity, &Script)>::new(world);
+        let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &Script)>::new(world);
         query.for_each(world, |(entity, script)| {
             if !world.has::<ScriptState>(entity) {
                 needs_compile.push((entity, script.path.clone()));
@@ -70,8 +69,7 @@ pub fn script_update_system(world: &mut World, dt: f64) {
     let mut to_init: Vec<forge_ecs::Entity> = Vec::new();
     let mut to_update: Vec<forge_ecs::Entity> = Vec::new();
     {
-        let mut query =
-            forge_ecs::QueryState::<(forge_ecs::Entity, &ScriptState)>::new(world);
+        let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &ScriptState)>::new(world);
         query.for_each(world, |(entity, state)| {
             if state.ast.is_some() {
                 if !state.initialized {
@@ -153,7 +151,10 @@ pub fn script_update_system(world: &mut World, dt: f64) {
             Some(e) => e,
             None => return,
         };
-        let mut queue = engine.command_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = engine
+            .command_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
     };
 
@@ -164,12 +165,7 @@ pub fn script_update_system(world: &mut World, dt: f64) {
 fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
     for cmd in commands {
         match cmd {
-            ScriptCommand::SetTranslation {
-                entity_id,
-                x,
-                y,
-                z,
-            } => {
+            ScriptCommand::SetTranslation { entity_id, x, y, z } => {
                 let entity = forge_ecs::Entity::from_raw_parts(*entity_id as u32, 0);
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
                     transform.translation = Vec3::new(*x as f32, *y as f32, *z as f32);
@@ -188,12 +184,7 @@ fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
                         glam::Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32);
                 }
             }
-            ScriptCommand::ApplyImpulse {
-                entity_id,
-                x,
-                y,
-                z,
-            } => {
+            ScriptCommand::ApplyImpulse { entity_id, x, y, z } => {
                 tracing::debug!(
                     entity_id,
                     x,
@@ -202,12 +193,7 @@ fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
                     "Script requested apply_impulse (requires physics integration)"
                 );
             }
-            ScriptCommand::ApplyForce {
-                entity_id,
-                x,
-                y,
-                z,
-            } => {
+            ScriptCommand::ApplyForce { entity_id, x, y, z } => {
                 tracing::debug!(
                     entity_id,
                     x,

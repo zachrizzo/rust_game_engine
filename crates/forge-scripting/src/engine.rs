@@ -42,12 +42,12 @@ impl ScriptEngine {
     ) -> Result<rhai::AST, Box<rhai::EvalAltResult>> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read script file {:?}: {}", path, e))?;
-        self.engine
-            .compile(&source)
-            .map_err(|e| Box::new(rhai::EvalAltResult::ErrorParsing(
+        self.engine.compile(&source).map_err(|e| {
+            Box::new(rhai::EvalAltResult::ErrorParsing(
                 e.err_type().clone(),
                 e.position(),
-            )))
+            ))
+        })
     }
 
     /// Evaluates a script with the given scope.
@@ -86,10 +86,7 @@ mod tests {
         let engine = ScriptEngine::new();
         let ast = engine.compile("40 + 2").unwrap();
         let mut scope = rhai::Scope::new();
-        let result: i64 = engine
-            .engine
-            .eval_ast_with_scope(&mut scope, &ast)
-            .unwrap();
+        let result: i64 = engine.engine.eval_ast_with_scope(&mut scope, &ast).unwrap();
         assert_eq!(result, 42);
     }
 

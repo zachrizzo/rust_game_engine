@@ -89,13 +89,14 @@ impl ShaderRegistry {
             .map_err(|e| ForgeError::Render(format!("Failed to read shader dir: {e}")))?;
 
         for entry in entries {
-            let entry = entry
-                .map_err(|e| ForgeError::Render(format!("Failed to read dir entry: {e}")))?;
+            let entry =
+                entry.map_err(|e| ForgeError::Render(format!("Failed to read dir entry: {e}")))?;
             let path = entry.path();
 
             if path.extension().is_some_and(|ext| ext == "wgsl") {
-                let source_text = std::fs::read_to_string(&path)
-                    .map_err(|e| ForgeError::Render(format!("Failed to read {}: {e}", path.display())))?;
+                let source_text = std::fs::read_to_string(&path).map_err(|e| {
+                    ForgeError::Render(format!("Failed to read {}: {e}", path.display()))
+                })?;
 
                 let name = path
                     .file_stem()
@@ -164,7 +165,10 @@ impl ShaderRegistry {
                 source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(full_source)),
             });
 
-        debug!("Compiled shader '{}' (permutation: {:?})", source.label, permutation);
+        debug!(
+            "Compiled shader '{}' (permutation: {:?})",
+            source.label, permutation
+        );
 
         Ok(CompiledShader {
             source: source.clone(),
@@ -179,13 +183,10 @@ impl ShaderRegistry {
         let dir_path = dir.to_path_buf();
         let tx_clone = tx.clone();
 
-        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            match res {
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<Event, notify::Error>| match res {
                 Ok(event) => {
-                    if matches!(
-                        event.kind,
-                        EventKind::Modify(_) | EventKind::Create(_)
-                    ) {
+                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
                         for path in event.paths {
                             if path.extension().is_some_and(|ext| ext == "wgsl") {
                                 let _ = tx_clone.send(path);
@@ -196,9 +197,8 @@ impl ShaderRegistry {
                 Err(e) => {
                     warn!("File watcher error: {e}");
                 }
-            }
-        })
-        .map_err(|e| ForgeError::Render(format!("Failed to create file watcher: {e}")))?;
+            })
+            .map_err(|e| ForgeError::Render(format!("Failed to create file watcher: {e}")))?;
 
         watcher
             .watch(dir, RecursiveMode::Recursive)

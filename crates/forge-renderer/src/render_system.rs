@@ -5,8 +5,8 @@ use wgpu::util::DeviceExt;
 use crate::camera::{Camera, projection_matrix, view_matrix};
 use crate::gpu_mesh::GpuMeshStorage;
 use crate::light::DirectionalLight;
-use crate::mesh::Vertex;
 use crate::mesh::MeshRenderer;
+use crate::mesh::Vertex;
 use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 use forge_render_backend::GpuContext;
@@ -46,41 +46,46 @@ pub struct RenderPipelineState {
 const SHADER_SRC: &str = include_str!("../../../assets/shaders/forward_pbr.wgsl");
 
 /// Initialize the render pipeline, bind group layouts, and frame uniform buffer.
-pub fn init_render_pipeline(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> RenderPipelineState {
+pub fn init_render_pipeline(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> RenderPipelineState {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("forward_pbr_shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
     });
 
     // Frame uniforms bind group layout (group 0).
-    let frame_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("frame_bind_group_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
+    let frame_bind_group_layout =
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame_bind_group_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
 
     // Object uniforms bind group layout (group 1).
-    let object_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("object_bind_group_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    });
+    let object_bind_group_layout =
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("object_bind_group_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
 
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("forward_pbr_pipeline_layout"),
@@ -350,7 +355,8 @@ pub fn render_system(world: &mut World) {
 
             render_pass.set_bind_group(1, &obj_bind_group, &[]);
             render_pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(gpu_mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            render_pass
+                .set_index_buffer(gpu_mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             render_pass.draw_indexed(0..gpu_mesh.num_indices, 0, 0..1);
         }
     }

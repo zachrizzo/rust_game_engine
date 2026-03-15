@@ -66,9 +66,7 @@ pub fn view_matrix(transform: &Transform) -> Mat4 {
 /// Build the projection matrix from a projection mode and viewport aspect ratio.
 pub fn projection_matrix(projection: &Projection, aspect: f32) -> Mat4 {
     match *projection {
-        Projection::Perspective { fov, near, far } => {
-            Mat4::perspective_rh(fov, aspect, near, far)
-        }
+        Projection::Perspective { fov, near, far } => Mat4::perspective_rh(fov, aspect, near, far),
         Projection::Orthographic {
             left,
             right,
@@ -130,11 +128,19 @@ mod tests {
     #[test]
     fn perspective_fov_affects_matrix() {
         let narrow = projection_matrix(
-            &Projection::Perspective { fov: 0.5, near: 0.1, far: 100.0 },
+            &Projection::Perspective {
+                fov: 0.5,
+                near: 0.1,
+                far: 100.0,
+            },
             1.0,
         );
         let wide = projection_matrix(
-            &Projection::Perspective { fov: 1.5, near: 0.1, far: 100.0 },
+            &Projection::Perspective {
+                fov: 1.5,
+                near: 0.1,
+                far: 100.0,
+            },
             1.0,
         );
         assert_ne!(narrow, wide);
@@ -143,7 +149,11 @@ mod tests {
     #[test]
     fn camera_serde_roundtrip() {
         let cam = Camera {
-            projection: Projection::Perspective { fov: 1.0, near: 0.5, far: 500.0 },
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.5,
+                far: 500.0,
+            },
             is_active: true,
             clear_color: [0.2, 0.3, 0.4, 1.0],
         };

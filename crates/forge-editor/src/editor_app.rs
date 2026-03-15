@@ -1,5 +1,6 @@
 //! EditorApp — main editor state with egui dock integration.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use egui_dock::DockState;
@@ -101,16 +102,22 @@ impl EditorApp {
 
         let surface = dock_state.main_surface_mut();
 
-        let [_left, center] =
-            surface.split_left(egui_dock::NodeIndex::root(), 0.2, vec![EditorTab::SceneHierarchy]);
+        let [_left, center] = surface.split_left(
+            egui_dock::NodeIndex::root(),
+            0.2,
+            vec![EditorTab::SceneHierarchy],
+        );
 
-        let [center, _right] =
-            surface.split_right(center, 0.75, vec![EditorTab::Inspector]);
+        let [center, _right] = surface.split_right(center, 0.75, vec![EditorTab::Inspector]);
 
         let [_center_top, _bottom] = surface.split_below(
             center,
             0.7,
-            vec![EditorTab::AssetBrowser, EditorTab::Console, EditorTab::Profiler],
+            vec![
+                EditorTab::AssetBrowser,
+                EditorTab::Console,
+                EditorTab::Profiler,
+            ],
         );
 
         dock_state
@@ -137,6 +144,31 @@ impl EditorApp {
         world.insert(light_entity, DirectionalLight::default());
     }
 
+    fn next_entity_name(world: &World) -> String {
+        let mut query = forge_ecs::QueryState::<&EntityName>::new(world);
+        let existing_names: HashSet<String> = query
+            .collect(world)
+            .into_iter()
+            .map(|name| name.0.clone())
+            .collect();
+
+        let mut index = 1;
+        loop {
+            let candidate = format!("Entity {}", index);
+            if !existing_names.contains(&candidate) {
+                return candidate;
+            }
+            index += 1;
+        }
+    }
+
+    fn spawn_empty_entity(world: &mut World) -> forge_ecs::Entity {
+        let name = Self::next_entity_name(world);
+        let entity = world.spawn(EntityName(name));
+        world.insert(entity, Transform::default());
+        entity
+    }
+
     /// Get the viewport panel size (for offscreen render target sizing).
     pub fn viewport_size(&self) -> (f32, f32) {
         self.viewport
@@ -152,6 +184,8 @@ impl EditorApp {
 
     /// Render the editor UI using egui_dock. Call this from your egui frame.
     pub fn ui(&mut self, ctx: &egui::Context, world: &mut World) {
+        self.viewport.sync_play_state(self.play_mode.mode);
+
         // Top menu bar.
         egui::TopBottomPanel::top("editor_menu_bar").show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
@@ -274,20 +308,23 @@ impl EditorApp {
         if let Some(play) = self.viewport.play_requested.take() {
             if play {
                 self.play_mode.enter_play(world, &self.spawner);
-                self.viewport.is_playing = self.play_mode.mode == PlayMode::Playing;
-                if self.viewport.is_playing {
+                self.viewport.sync_play_state(self.play_mode.mode);
+                if self.play_mode.mode == PlayMode::Playing {
+                    world.insert_resource(forge_physics::PhysicsActive);
                     tracing::info!("Entered play mode");
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
-                self.viewport.is_playing = false;
+                self.viewport.sync_play_state(self.play_mode.mode);
                 self.selection.clear();
+                world.remove_resource::<forge_physics::PhysicsActive>();
                 tracing::info!("Exited play mode");
             }
         }
         if self.viewport.pause_requested {
             self.viewport.pause_requested = false;
             self.play_mode.toggle_pause();
+            self.viewport.sync_play_state(self.play_mode.mode);
             tracing::info!("Play mode: {:?}", self.play_mode.mode);
         }
 
@@ -298,6 +335,13 @@ impl EditorApp {
             self.undo_stack.clear();
             self.current_scene_path = None;
             tracing::info!("Created new scene");
+        }
+
+        if self.scene_hierarchy.add_entity_requested {
+            self.scene_hierarchy.add_entity_requested = false;
+            let entity = Self::spawn_empty_entity(world);
+            self.selection.select(entity);
+            tracing::info!("Created entity {:?}", entity);
         }
 
         if self.pending.open_scene {
@@ -390,8 +434,7 @@ impl EditorApp {
                 // Serialize DirectionalLight if present.
                 if let Some(dl) = world.get::<DirectionalLight>(*entity) {
                     if let Ok(data) = ron::to_string(dl) {
-                        if let Ok(cd) =
-                            ComponentDescriptor::from_ron_str("DirectionalLight", &data)
+                        if let Ok(cd) = ComponentDescriptor::from_ron_str("DirectionalLight", &data)
                         {
                             desc = desc.with_component(cd);
                         }
@@ -508,5 +551,38 @@ mod tests {
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
         assert_eq!(world.entity_count(), 2);
+    }
+
+    #[test]
+    fn test_add_entity_request_spawns_and_selects_entity() {
+        let mut editor = EditorApp::new();
+        let mut world = World::new();
+        EditorApp::new_scene(&mut world);
+
+        editor.scene_hierarchy.add_entity_requested = true;
+        editor.process_deferred(&mut world);
+
+        let entity = editor
+            .selection
+            .primary()
+            .expect("new entity should be selected");
+        let name = world
+            .get::<EntityName>(entity)
+            .expect("new entity should have a name");
+
+        assert_eq!(world.entity_count(), 3);
+        assert_eq!(name.0, "Entity 1");
+        assert!(world.has::<Transform>(entity));
+        assert!(!editor.scene_hierarchy.add_entity_requested);
+    }
+
+    #[test]
+    fn test_next_entity_name_skips_existing_names() {
+        let mut world = World::new();
+        world.spawn(EntityName("Entity 1".to_string()));
+        world.spawn(EntityName("Entity 2".to_string()));
+        world.spawn(EntityName("Camera".to_string()));
+
+        assert_eq!(EditorApp::next_entity_name(&world), "Entity 3");
     }
 }

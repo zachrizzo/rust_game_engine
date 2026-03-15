@@ -11,7 +11,10 @@ impl CompiledRenderGraph {
     /// Each pass's execute closure is called with a `PassContext` providing
     /// the pass index and label. Passes are consumed (execute closures are `FnOnce`).
     pub fn execute(&mut self) {
-        debug!("Executing render graph ({} passes)", self.execution_order.len());
+        debug!(
+            "Executing render graph ({} passes)",
+            self.execution_order.len()
+        );
 
         for (exec_idx, &pass_idx) in self.execution_order.iter().enumerate() {
             let pass = &mut self.passes[pass_idx];

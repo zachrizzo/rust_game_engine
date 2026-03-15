@@ -400,7 +400,10 @@ impl World {
         let new_components = self.archetypes.get(new_archetype_id).components().clone();
 
         // For each component in the old archetype that also exists in the new one, move data.
-        let shared: Vec<ComponentId> = old_components.intersection(&new_components).copied().collect();
+        let shared: Vec<ComponentId> = old_components
+            .intersection(&new_components)
+            .copied()
+            .collect();
 
         // Allocate a row in the new table.
         let new_table = &mut self.tables[new_table_id.0];
@@ -425,7 +428,10 @@ impl World {
         }
 
         // Drop components that exist in old but not in new.
-        let removed: Vec<ComponentId> = old_components.difference(&new_components).copied().collect();
+        let removed: Vec<ComponentId> = old_components
+            .difference(&new_components)
+            .copied()
+            .collect();
         for comp_id in &removed {
             let old_table = &mut self.tables[old_table_id.0];
             if let Some(column) = old_table.get_column_mut(*comp_id) {

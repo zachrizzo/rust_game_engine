@@ -674,7 +674,10 @@ mod tests {
         let result = compile(builder);
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("cycle"), "Error should mention cycle: {err_msg}");
+        assert!(
+            err_msg.contains("cycle"),
+            "Error should mention cycle: {err_msg}"
+        );
     }
 
     /// Test that execute() runs pass closures in the correct order.

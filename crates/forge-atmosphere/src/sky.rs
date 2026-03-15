@@ -54,8 +54,7 @@ impl TimeOfDay {
     /// The sun traces an arc: 6h = east horizon, 12h = zenith, 18h = west horizon.
     /// Below-horizon hours yield a downward-pointing direction.
     pub fn sun_direction(&self) -> Vec3 {
-        let angle =
-            (self.hour / 24.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let angle = (self.hour / 24.0) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         Vec3::new(angle.cos(), angle.sin(), 0.3).normalize()
     }
 
@@ -157,7 +156,10 @@ mod tests {
         let deserialized: SkyConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(config.sun_intensity, deserialized.sun_intensity);
         assert_eq!(config.sun_color, deserialized.sun_color);
-        assert_eq!(config.rayleigh_coefficient, deserialized.rayleigh_coefficient);
+        assert_eq!(
+            config.rayleigh_coefficient,
+            deserialized.rayleigh_coefficient
+        );
     }
 
     #[test]

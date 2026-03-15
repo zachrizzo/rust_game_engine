@@ -143,52 +143,55 @@ impl CascadedShadowMap {
         let shadow_uniforms = ShadowUniforms {
             cascade_view_proj: [Mat4::IDENTITY.to_cols_array_2d(); 4],
             cascade_splits: [0.0; 4],
-            shadow_params: [cascade_count as f32, config.depth_bias, config.normal_bias, 1.0],
+            shadow_params: [
+                cascade_count as f32,
+                config.depth_bias,
+                config.normal_bias,
+                1.0,
+            ],
         };
 
-        let shadow_uniform_buffer =
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("csm_uniform_buffer"),
-                contents: bytemuck::cast_slice(&[shadow_uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
+        let shadow_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("csm_uniform_buffer"),
+            contents: bytemuck::cast_slice(&[shadow_uniforms]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
 
         // Bind group layout matching group 2 in forward_pbr.wgsl.
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("csm_bind_group_layout"),
-                entries: &[
-                    // binding 0: ShadowUniforms
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("csm_bind_group_layout"),
+            entries: &[
+                // binding 0: ShadowUniforms
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    // binding 1: shadow depth texture array
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2Array,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                // binding 1: shadow depth texture array
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
                     },
-                    // binding 2: comparison sampler
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+                // binding 2: comparison sampler
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("csm_bind_group"),
@@ -227,7 +230,12 @@ impl CascadedShadowMap {
     ///
     /// `near` and `far` are the camera frustum planes; `lambda` blends between
     /// linear (0) and logarithmic (1) partitioning.
-    pub fn compute_cascade_splits(near: f32, far: f32, cascade_count: u32, lambda: f32) -> Vec<f32> {
+    pub fn compute_cascade_splits(
+        near: f32,
+        far: f32,
+        cascade_count: u32,
+        lambda: f32,
+    ) -> Vec<f32> {
         let count = cascade_count as usize;
         let mut splits = Vec::with_capacity(count);
         for i in 1..=count {
@@ -263,14 +271,14 @@ impl CascadedShadowMap {
         let ndc_corners: [Vec4; 8] = [
             // Near plane
             Vec4::new(-1.0, -1.0, ndc_near_z, 1.0),
-            Vec4::new( 1.0, -1.0, ndc_near_z, 1.0),
-            Vec4::new(-1.0,  1.0, ndc_near_z, 1.0),
-            Vec4::new( 1.0,  1.0, ndc_near_z, 1.0),
+            Vec4::new(1.0, -1.0, ndc_near_z, 1.0),
+            Vec4::new(-1.0, 1.0, ndc_near_z, 1.0),
+            Vec4::new(1.0, 1.0, ndc_near_z, 1.0),
             // Far plane
             Vec4::new(-1.0, -1.0, ndc_far_z, 1.0),
-            Vec4::new( 1.0, -1.0, ndc_far_z, 1.0),
-            Vec4::new(-1.0,  1.0, ndc_far_z, 1.0),
-            Vec4::new( 1.0,  1.0, ndc_far_z, 1.0),
+            Vec4::new(1.0, -1.0, ndc_far_z, 1.0),
+            Vec4::new(-1.0, 1.0, ndc_far_z, 1.0),
+            Vec4::new(1.0, 1.0, ndc_far_z, 1.0),
         ];
 
         // Transform NDC corners to world space.
@@ -303,11 +311,8 @@ impl CascadedShadowMap {
         min_ls.z -= z_pad;
 
         // Orthographic projection enclosing the AABB.
-        let light_proj = Mat4::orthographic_rh(
-            min_ls.x, max_ls.x,
-            min_ls.y, max_ls.y,
-            min_ls.z, max_ls.z,
-        );
+        let light_proj =
+            Mat4::orthographic_rh(min_ls.x, max_ls.x, min_ls.y, max_ls.y, min_ls.z, max_ls.z);
 
         light_proj * light_view
     }
@@ -390,9 +395,15 @@ mod tests {
         let splits = CascadedShadowMap::compute_cascade_splits(0.1, 200.0, 4, 0.75);
         assert_eq!(splits.len(), 4);
         for i in 1..splits.len() {
-            assert!(splits[i] > splits[i - 1], "splits must be monotonically increasing");
+            assert!(
+                splits[i] > splits[i - 1],
+                "splits must be monotonically increasing"
+            );
         }
-        assert!((splits[3] - 200.0).abs() < 1e-4, "last split must equal far distance");
+        assert!(
+            (splits[3] - 200.0).abs() < 1e-4,
+            "last split must equal far distance"
+        );
     }
 
     #[test]
@@ -425,7 +436,10 @@ mod tests {
         // The matrix should be finite and non-zero.
         let cols = matrix.to_cols_array();
         assert!(cols.iter().all(|v| v.is_finite()), "matrix must be finite");
-        assert!(cols.iter().any(|v| *v != 0.0), "matrix must not be all zeros");
+        assert!(
+            cols.iter().any(|v| *v != 0.0),
+            "matrix must not be all zeros"
+        );
     }
 
     #[test]

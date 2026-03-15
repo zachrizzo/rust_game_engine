@@ -40,7 +40,9 @@ trait ComponentFactory: Send + Sync {
 /// Generic factory using serde.
 struct TypedFactory<T>(std::marker::PhantomData<T>);
 
-impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFactory for TypedFactory<T> {
+impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFactory
+    for TypedFactory<T>
+{
     fn insert(
         &self,
         world: &mut World,
@@ -57,11 +59,15 @@ impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFac
         } else {
             let ron_str = ron::ser::to_string(&comp.data)
                 .map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?;
-            ron::from_str(&ron_str).or_else(|_| {
-                comp.data.clone().into_rust()
-            }).map_err(|e| forge_core::ForgeError::Scene(
-                format!("Failed to deserialize component '{}': {}", std::any::type_name::<T>(), e)
-            ))?
+            ron::from_str(&ron_str)
+                .or_else(|_| comp.data.clone().into_rust())
+                .map_err(|e| {
+                    forge_core::ForgeError::Scene(format!(
+                        "Failed to deserialize component '{}': {}",
+                        std::any::type_name::<T>(),
+                        e
+                    ))
+                })?
         };
         world.insert(entity, component);
         Ok(())
@@ -74,7 +80,8 @@ impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFac
         type_name: &str,
     ) -> Option<crate::ComponentDescriptor> {
         let component = world.get::<T>(entity)?;
-        let raw_ron = ron::ser::to_string_pretty(component, ron::ser::PrettyConfig::default()).ok()?;
+        let raw_ron =
+            ron::ser::to_string_pretty(component, ron::ser::PrettyConfig::default()).ok()?;
         let data: ron::Value = ron::from_str(&raw_ron).ok()?;
         Some(crate::ComponentDescriptor {
             type_name: type_name.to_string(),
@@ -277,9 +284,11 @@ mod tests {
 
     #[test]
     fn spawn_camera_entity() {
-        let scene = Scene::with_entities(vec![EntityDescriptor::new("MainCamera")
-            .with_component(transform_desc())
-            .with_component(camera_desc())]);
+        let scene = Scene::with_entities(vec![
+            EntityDescriptor::new("MainCamera")
+                .with_component(transform_desc())
+                .with_component(camera_desc()),
+        ]);
 
         let spawner = SceneSpawner::new();
         let mut world = World::new();
@@ -300,9 +309,11 @@ mod tests {
 
     #[test]
     fn spawn_cube_entity() {
-        let scene = Scene::with_entities(vec![EntityDescriptor::new("Cube")
-            .with_component(transform_desc())
-            .with_component(mesh_renderer_desc())]);
+        let scene = Scene::with_entities(vec![
+            EntityDescriptor::new("Cube")
+                .with_component(transform_desc())
+                .with_component(mesh_renderer_desc()),
+        ]);
 
         let spawner = SceneSpawner::new();
         let mut world = World::new();
@@ -318,10 +329,8 @@ mod tests {
 
     #[test]
     fn spawn_hierarchy_sets_parent_and_children() {
-        let child_a =
-            EntityDescriptor::new("ChildA").with_component(transform_desc());
-        let child_b =
-            EntityDescriptor::new("ChildB").with_component(transform_desc());
+        let child_a = EntityDescriptor::new("ChildA").with_component(transform_desc());
+        let child_b = EntityDescriptor::new("ChildB").with_component(transform_desc());
 
         let parent = EntityDescriptor::new("Parent")
             .with_component(transform_desc())
@@ -358,12 +367,14 @@ mod tests {
 
     #[test]
     fn unknown_component_type_is_skipped_without_error() {
-        let scene = Scene::with_entities(vec![EntityDescriptor::new("Entity")
-            .with_component(ComponentDescriptor::new(
-                "NonExistentComponent",
-                ron::Value::Map(Default::default()),
-            ))
-            .with_component(transform_desc())]);
+        let scene = Scene::with_entities(vec![
+            EntityDescriptor::new("Entity")
+                .with_component(ComponentDescriptor::new(
+                    "NonExistentComponent",
+                    ron::Value::Map(Default::default()),
+                ))
+                .with_component(transform_desc()),
+        ]);
 
         let spawner = SceneSpawner::new();
         let mut world = World::new();

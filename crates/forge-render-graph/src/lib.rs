@@ -10,5 +10,5 @@ pub mod execute;
 pub mod resource;
 
 pub use builder::{PassBuilder, PassContext, RenderGraphBuilder};
-pub use compile::{compile, CompiledRenderGraph};
+pub use compile::{CompiledRenderGraph, compile};
 pub use resource::{BufferDesc, ResourceAccess, ResourceHandle, TextureDesc};

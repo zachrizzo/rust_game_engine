@@ -71,7 +71,9 @@ fn build_perm_table(seed: u64) -> [u8; 512] {
     // Fisher-Yates shuffle with simple LCG
     let mut rng = seed;
     for i in (1..256).rev() {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let j = (rng >> 33) as usize % (i + 1);
         perm.swap(i, j);
     }
@@ -112,7 +114,7 @@ fn perlin2d(perm: &[u8; 512], x: f32, y: f32) -> f32 {
     let xi = xi as usize;
     let yi = yi as usize;
 
-    let aa = perm[perm[xi] as usize + yi] ;
+    let aa = perm[perm[xi] as usize + yi];
     let ab = perm[perm[xi] as usize + yi + 1];
     let ba = perm[perm[xi + 1] as usize + yi];
     let bb = perm[perm[xi + 1] as usize + yi + 1];
@@ -125,7 +127,15 @@ fn perlin2d(perm: &[u8; 512], x: f32, y: f32) -> f32 {
 }
 
 /// Fractional Brownian motion: sum of noise octaves.
-fn fbm(perm: &[u8; 512], x: f32, y: f32, octaves: u32, frequency: f32, lacunarity: f32, persistence: f32) -> f32 {
+fn fbm(
+    perm: &[u8; 512],
+    x: f32,
+    y: f32,
+    octaves: u32,
+    frequency: f32,
+    lacunarity: f32,
+    persistence: f32,
+) -> f32 {
     let mut value = 0.0f32;
     let mut freq = frequency;
     let mut amp = 1.0f32;
@@ -142,7 +152,15 @@ fn fbm(perm: &[u8; 512], x: f32, y: f32, octaves: u32, frequency: f32, lacunarit
 }
 
 /// Ridged noise: absolute value gives sharp ridges.
-fn ridged_fbm(perm: &[u8; 512], x: f32, y: f32, octaves: u32, frequency: f32, lacunarity: f32, persistence: f32) -> f32 {
+fn ridged_fbm(
+    perm: &[u8; 512],
+    x: f32,
+    y: f32,
+    octaves: u32,
+    frequency: f32,
+    lacunarity: f32,
+    persistence: f32,
+) -> f32 {
     let mut value = 0.0f32;
     let mut freq = frequency;
     let mut amp = 1.0f32;
@@ -171,8 +189,24 @@ pub fn generate_heightmap(config: &TerrainGenConfig, width: u32, height: u32) ->
             let fx = x as f32;
             let fy = y as f32;
 
-            let smooth = fbm(&perm, fx, fy, config.octaves, config.frequency, config.lacunarity, config.persistence);
-            let ridged = ridged_fbm(&perm, fx, fy, config.octaves, config.frequency, config.lacunarity, config.persistence);
+            let smooth = fbm(
+                &perm,
+                fx,
+                fy,
+                config.octaves,
+                config.frequency,
+                config.lacunarity,
+                config.persistence,
+            );
+            let ridged = ridged_fbm(
+                &perm,
+                fx,
+                fy,
+                config.octaves,
+                config.frequency,
+                config.lacunarity,
+                config.persistence,
+            );
 
             let h = lerp(smooth, ridged, config.ridge_weight);
             heightmap[(y * width + x) as usize] = h.clamp(0.0, 1.0);
@@ -199,9 +233,13 @@ pub fn apply_hydraulic_erosion(
 
     for _ in 0..config.iterations {
         // Random starting position
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut pos_x = (rng >> 33) as f32 % (width - 2) as f32 + 1.0;
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut pos_y = (rng >> 33) as f32 % (height - 2) as f32 + 1.0;
 
         let mut dir_x = 0.0f32;

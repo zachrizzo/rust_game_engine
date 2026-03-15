@@ -105,10 +105,7 @@ mod tests {
 
         let prefab = Prefab {
             name: "TestPrefab".to_string(),
-            components: vec![ComponentDescriptor::new(
-                "Marker",
-                ron::Value::Unit,
-            )],
+            components: vec![ComponentDescriptor::new("Marker", ron::Value::Unit)],
             children: vec![],
         };
 

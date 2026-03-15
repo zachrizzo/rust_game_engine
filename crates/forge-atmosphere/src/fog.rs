@@ -102,7 +102,12 @@ mod tests {
         let fog = FogConfig::default();
         let f1 = fog.fog_factor(100.0, 0.0);
         let f2 = fog.fog_factor(200.0, 0.0);
-        assert!(f2 > f1, "Fog should increase with distance: {} > {}", f2, f1);
+        assert!(
+            f2 > f1,
+            "Fog should increase with distance: {} > {}",
+            f2,
+            f1
+        );
     }
 
     #[test]
@@ -135,6 +140,10 @@ mod tests {
             ..Default::default()
         };
         let f = fog.fog_factor(10000.0, 0.0);
-        assert!((f - 1.0).abs() < 0.001, "Far distance should fully fog: {}", f);
+        assert!(
+            (f - 1.0).abs() < 0.001,
+            "Far distance should fully fog: {}",
+            f
+        );
     }
 }

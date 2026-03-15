@@ -78,17 +78,16 @@ mod tests {
 
     #[test]
     fn test_roundtrip_scene() {
-        let scene = Scene::with_entities(vec![
-            EntityDescriptor::new("Camera")
-                .with_component(ComponentDescriptor::new(
-                    "Transform",
-                    ron::Value::Seq(vec![
-                        ron::Value::Number(ron::value::Number::new(0.0)),
-                        ron::Value::Number(ron::value::Number::new(5.0)),
-                        ron::Value::Number(ron::value::Number::new(-10.0)),
-                    ]),
-                )),
-        ]);
+        let scene = Scene::with_entities(vec![EntityDescriptor::new("Camera").with_component(
+            ComponentDescriptor::new(
+                "Transform",
+                ron::Value::Seq(vec![
+                    ron::Value::Number(ron::value::Number::new(0.0)),
+                    ron::Value::Number(ron::value::Number::new(5.0)),
+                    ron::Value::Number(ron::value::Number::new(-10.0)),
+                ]),
+            ),
+        )]);
 
         let ron_str = scene_to_string(&scene).unwrap();
         let loaded = load_scene_from_str(&ron_str).unwrap();
@@ -105,9 +104,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("test.scene.ron");
 
-        let scene = Scene::with_entities(vec![
-            EntityDescriptor::new("TestEntity"),
-        ]);
+        let scene = Scene::with_entities(vec![EntityDescriptor::new("TestEntity")]);
 
         save_scene(&scene, &path).unwrap();
         let loaded = load_scene(&path).unwrap();

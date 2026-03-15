@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher, Event, EventKind};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tracing;
 
 /// A message indicating a script file has changed.
@@ -28,13 +28,10 @@ impl ScriptWatcher {
         let tx = Arc::new(tx);
         let tx_clone = tx.clone();
 
-        let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            match res {
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<Event, notify::Error>| match res {
                 Ok(event) => {
-                    if matches!(
-                        event.kind,
-                        EventKind::Modify(_) | EventKind::Create(_)
-                    ) {
+                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
                         for path in event.paths {
                             if path.extension().is_some_and(|ext| ext == "rhai") {
                                 tracing::info!(?path, "Script file changed");
@@ -46,8 +43,7 @@ impl ScriptWatcher {
                 Err(e) => {
                     tracing::error!("File watcher error: {}", e);
                 }
-            }
-        })?;
+            })?;
 
         watcher.watch(watch_dir, RecursiveMode::Recursive)?;
 

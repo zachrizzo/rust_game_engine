@@ -44,11 +44,7 @@ impl ProfilerPanel {
     /// Current FPS based on average frame time.
     fn fps(&self) -> f32 {
         let avg = self.avg_frame_time();
-        if avg > 0.0 {
-            1000.0 / avg
-        } else {
-            0.0
-        }
+        if avg > 0.0 { 1000.0 / avg } else { 0.0 }
     }
 
     /// Render the profiler panel into the given egui area.

@@ -197,11 +197,7 @@ impl ConsolePanel {
             let cmd = std::mem::take(&mut self.input_text);
             self.add_log_with_source(LogLevel::Info, format!("> {}", cmd), "repl");
             // Rhai evaluation would go here — for now echo the command.
-            self.add_log_with_source(
-                LogLevel::Debug,
-                "(Rhai eval not yet connected)",
-                "repl",
-            );
+            self.add_log_with_source(LogLevel::Debug, "(Rhai eval not yet connected)", "repl");
         }
     }
 }

@@ -134,7 +134,10 @@ impl RenderBackend for WgpuBackend {
         let texture = self.device.create_texture(&wgpu_desc);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        debug!("Created texture '{}' ({}x{})", desc.label, desc.width, desc.height);
+        debug!(
+            "Created texture '{}' ({}x{})",
+            desc.label, desc.width, desc.height
+        );
 
         Ok(GpuTexture {
             id: next_id(),
@@ -163,11 +166,16 @@ impl RenderBackend for WgpuBackend {
         })
     }
 
-    fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor) -> ForgeResult<GpuRenderPipeline> {
-        let shader_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(&desc.label),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&desc.shader_source)),
-        });
+    fn create_render_pipeline(
+        &self,
+        desc: &RenderPipelineDescriptor,
+    ) -> ForgeResult<GpuRenderPipeline> {
+        let shader_module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(&desc.label),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&desc.shader_source)),
+            });
 
         let color_targets: Vec<Option<wgpu::ColorTargetState>> = desc
             .color_target_formats
@@ -217,35 +225,37 @@ impl RenderBackend for WgpuBackend {
             bias: wgpu::DepthBiasState::default(),
         });
 
-        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&desc.label),
-            layout: None, // Auto layout
-            vertex: wgpu::VertexState {
-                module: &shader_module,
-                entry_point: Some(&desc.vertex_entry),
-                buffers: &vertex_buffer_layouts,
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: desc.primitive_topology.to_wgpu(),
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: desc.cull_mode.map(|c| c.to_wgpu()),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_module,
-                entry_point: Some(&desc.fragment_entry),
-                targets: &color_targets,
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&desc.label),
+                layout: None, // Auto layout
+                vertex: wgpu::VertexState {
+                    module: &shader_module,
+                    entry_point: Some(&desc.vertex_entry),
+                    buffers: &vertex_buffer_layouts,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: desc.primitive_topology.to_wgpu(),
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: desc.cull_mode.map(|c| c.to_wgpu()),
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader_module,
+                    entry_point: Some(&desc.fragment_entry),
+                    targets: &color_targets,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
 
         debug!("Created render pipeline '{}'", desc.label);
 
@@ -255,20 +265,27 @@ impl RenderBackend for WgpuBackend {
         })
     }
 
-    fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ForgeResult<GpuComputePipeline> {
-        let shader_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(&desc.label),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&desc.shader_source)),
-        });
+    fn create_compute_pipeline(
+        &self,
+        desc: &ComputePipelineDescriptor,
+    ) -> ForgeResult<GpuComputePipeline> {
+        let shader_module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(&desc.label),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&desc.shader_source)),
+            });
 
-        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(&desc.label),
-            layout: None,
-            module: &shader_module,
-            entry_point: Some(&desc.entry_point),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
+        let pipeline = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&desc.label),
+                layout: None,
+                module: &shader_module,
+                entry_point: Some(&desc.entry_point),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            });
 
         debug!("Created compute pipeline '{}'", desc.label);
 
@@ -289,7 +306,8 @@ impl RenderBackend for WgpuBackend {
     }
 
     fn submit(&self, commands: Vec<CommandBuffer>) {
-        let wgpu_commands: Vec<wgpu::CommandBuffer> = commands.into_iter().map(|c| c.inner).collect();
+        let wgpu_commands: Vec<wgpu::CommandBuffer> =
+            commands.into_iter().map(|c| c.inner).collect();
         self.queue.submit(wgpu_commands);
     }
 
@@ -299,9 +317,8 @@ impl RenderBackend for WgpuBackend {
     }
 
     fn create_command_encoder(&self, label: &str) -> wgpu::CommandEncoder {
-        self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some(label),
-        })
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
     }
 
     fn device(&self) -> &wgpu::Device {

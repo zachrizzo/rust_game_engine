@@ -24,7 +24,10 @@ pub enum AxisBinding {
     /// A gamepad axis maps directly.
     GamepadAxis(GamepadAxis),
     /// Two keys form a 1D axis: negative key pushes towards -1, positive towards +1.
-    Keys { negative: KeyCode, positive: KeyCode },
+    Keys {
+        negative: KeyCode,
+        positive: KeyCode,
+    },
 }
 
 /// Maps named actions and axes to physical input bindings.
@@ -81,12 +84,7 @@ impl InputMap {
     }
 
     /// Convenience: bind two keys to an axis (negative/positive).
-    pub fn bind_key_axis(
-        &mut self,
-        axis: &str,
-        negative: KeyCode,
-        positive: KeyCode,
-    ) -> &mut Self {
+    pub fn bind_key_axis(&mut self, axis: &str, negative: KeyCode, positive: KeyCode) -> &mut Self {
         self.bind_axis(axis, AxisBinding::Keys { negative, positive })
     }
 

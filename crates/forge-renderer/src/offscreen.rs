@@ -41,7 +41,11 @@ impl OffscreenTarget {
         &self.color_view
     }
 
-    fn create_color(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    fn create_color(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_color"),
             size: wgpu::Extent3d {
@@ -60,7 +64,11 @@ impl OffscreenTarget {
         (texture, view)
     }
 
-    fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    fn create_depth(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen_depth"),
             size: wgpu::Extent3d {

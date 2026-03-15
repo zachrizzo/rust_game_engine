@@ -34,8 +34,7 @@ impl Commands {
 
     /// Queues inserting a component on an entity.
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) -> &mut Self {
-        self.queue
-            .push(Box::new(InsertCommand(entity, component)));
+        self.queue.push(Box::new(InsertCommand(entity, component)));
         self
     }
 

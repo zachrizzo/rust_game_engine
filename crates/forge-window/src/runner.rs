@@ -28,10 +28,7 @@ pub struct WinitRunner;
 impl forge_app::Runner for WinitRunner {
     fn run(&mut self, app: forge_app::App) -> ! {
         let event_loop = EventLoop::new().expect("Failed to create winit event loop");
-        let mut handler = WinitAppHandler {
-            app,
-            window: None,
-        };
+        let mut handler = WinitAppHandler { app, window: None };
         event_loop.run_app(&mut handler).expect("Event loop failed");
         std::process::exit(0);
     }
@@ -101,7 +98,11 @@ impl ApplicationHandler for WinitAppHandler {
                 if let Some(state) = self.app.world_mut().resource_mut::<WindowState>() {
                     state.update_size(size.width, size.height);
                 }
-                if let Some(gpu) = self.app.world_mut().resource_mut::<forge_render_backend::GpuContext>() {
+                if let Some(gpu) = self
+                    .app
+                    .world_mut()
+                    .resource_mut::<forge_render_backend::GpuContext>()
+                {
                     gpu.resize(size.width, size.height);
                 }
                 self.app.world_mut().send_event(WindowResized {
@@ -110,9 +111,7 @@ impl ApplicationHandler for WinitAppHandler {
                 });
             }
             WindowEvent::Focused(focused) => {
-                self.app
-                    .world_mut()
-                    .send_event(WindowFocused { focused });
+                self.app.world_mut().send_event(WindowFocused { focused });
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(state) = self.app.world_mut().resource_mut::<WindowState>() {

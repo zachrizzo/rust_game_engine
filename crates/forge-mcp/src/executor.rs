@@ -10,7 +10,10 @@ use crate::bridge::{EngineCommand, EngineResponse};
 pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse {
     match cmd {
         EngineCommand::ListEntities => execute_list_entities(world),
-        EngineCommand::SpawnEntity { name, components: _ } => execute_spawn_entity(world, name),
+        EngineCommand::SpawnEntity {
+            name,
+            components: _,
+        } => execute_spawn_entity(world, name),
         EngineCommand::DespawnEntity { name } => execute_despawn_entity(world, &name),
         EngineCommand::LoadScene { path } => execute_load_scene(world, &path),
         EngineCommand::SaveScene { path } => execute_save_scene(world, &path),
@@ -22,20 +25,20 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
                 "component": component,
             }))
         }
-        EngineCommand::SetComponent { entity, component, .. } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "entity": entity,
-                "component": component,
-            }))
-        }
-        EngineCommand::AddComponent { entity, component, .. } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "entity": entity,
-                "component": component,
-            }))
-        }
+        EngineCommand::SetComponent {
+            entity, component, ..
+        } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "entity": entity,
+            "component": component,
+        })),
+        EngineCommand::AddComponent {
+            entity, component, ..
+        } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "entity": entity,
+            "component": component,
+        })),
         EngineCommand::RemoveComponent { entity, component } => {
             EngineResponse::success(serde_json::json!({
                 "status": "not_implemented",
@@ -46,36 +49,28 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::ListComponentTypes => {
             EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
         }
-        EngineCommand::ListAssets { asset_type } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "asset_type": asset_type,
-            }))
-        }
+        EngineCommand::ListAssets { asset_type } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "asset_type": asset_type,
+        })),
         EngineCommand::Play => {
             EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
         }
         EngineCommand::Stop => {
             EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
         }
-        EngineCommand::Screenshot { output_path } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "output_path": output_path,
-            }))
-        }
-        EngineCommand::GetLogs { count } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "count": count,
-            }))
-        }
-        EngineCommand::RunRhai { code } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "code_len": code.len(),
-            }))
-        }
+        EngineCommand::Screenshot { output_path } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "output_path": output_path,
+        })),
+        EngineCommand::GetLogs { count } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "count": count,
+        })),
+        EngineCommand::RunRhai { code } => EngineResponse::success(serde_json::json!({
+            "status": "not_implemented",
+            "code_len": code.len(),
+        })),
     }
 }
 
@@ -181,7 +176,8 @@ fn execute_save_scene(world: &World, path: &str) -> EngineResponse {
 fn execute_get_scene_tree(world: &World) -> EngineResponse {
     use forge_scene::spawner::{Children, Parent};
 
-    let mut query = QueryState::<(Entity, &EntityName, Option<&Parent>, Option<&Children>)>::new(world);
+    let mut query =
+        QueryState::<(Entity, &EntityName, Option<&Parent>, Option<&Children>)>::new(world);
     let all: Vec<_> = query.collect(world);
 
     let tree: Vec<serde_json::Value> = all
@@ -197,15 +193,20 @@ fn build_tree_node(
     entity: Entity,
     name: &str,
     children: Option<&forge_scene::Children>,
-    all: &[(Entity, &EntityName, Option<&forge_scene::spawner::Parent>, Option<&forge_scene::Children>)],
+    all: &[(
+        Entity,
+        &EntityName,
+        Option<&forge_scene::spawner::Parent>,
+        Option<&forge_scene::Children>,
+    )],
 ) -> serde_json::Value {
     let child_nodes: Vec<serde_json::Value> = children
         .map(|c| {
             c.0.iter()
                 .filter_map(|child_entity| {
-                    all.iter().find(|(e, _, _, _)| *e == *child_entity).map(
-                        |(e, n, _, ch)| build_tree_node(*e, &n.0, *ch, all),
-                    )
+                    all.iter()
+                        .find(|(e, _, _, _)| *e == *child_entity)
+                        .map(|(e, n, _, ch)| build_tree_node(*e, &n.0, *ch, all))
                 })
                 .collect()
         })

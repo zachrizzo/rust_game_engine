@@ -252,12 +252,7 @@ impl GizmoState {
 
     /// Compute translation delta from a drag on an axis.
     /// Projects the ray onto the active axis line and returns the displacement vector.
-    pub fn compute_drag_delta(
-        &self,
-        axis: GizmoAxis,
-        ray: &Ray,
-        transform: &Transform,
-    ) -> Vec3 {
+    pub fn compute_drag_delta(&self, axis: GizmoAxis, ray: &Ray, transform: &Transform) -> Vec3 {
         let axis_dir = axis.direction();
         let current = closest_point_on_axis(ray, transform.translation, axis_dir);
         let delta = current - self.drag_start;

@@ -8,12 +8,15 @@ use forge_scene::EntityName;
 pub struct SceneHierarchyPanel {
     /// Search filter text.
     pub filter: String,
+    /// Whether the user requested a new entity from the hierarchy UI.
+    pub add_entity_requested: bool,
 }
 
 impl Default for SceneHierarchyPanel {
     fn default() -> Self {
         Self {
             filter: String::new(),
+            add_entity_requested: false,
         }
     }
 }
@@ -27,12 +30,7 @@ impl SceneHierarchyPanel {
     ///
     /// Queries the World for all entities with `EntityName` and displays them
     /// as a selectable list.
-    pub fn ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        world: &World,
-        selection: &mut SelectionState,
-    ) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, world: &World, selection: &mut SelectionState) {
         ui.horizontal(|ui| {
             ui.label("Filter:");
             ui.text_edit_singleline(&mut self.filter);
@@ -51,7 +49,7 @@ impl SceneHierarchyPanel {
         // Context menu for adding entities (shown on right-click in empty area).
         ui.horizontal(|ui| {
             if ui.button("+ Add Entity").clicked() {
-                // Deferred — actual spawn happens in EditorApp
+                self.add_entity_requested = true;
             }
         });
 

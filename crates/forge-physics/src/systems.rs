@@ -194,7 +194,10 @@ mod tests {
         physics_update_system(&mut world);
 
         let t = world.get::<Transform>(entity).unwrap();
-        assert_eq!(t.translation.y, 10.0, "Transform should be unchanged without PhysicsActive");
+        assert_eq!(
+            t.translation.y, 10.0,
+            "Transform should be unchanged without PhysicsActive"
+        );
     }
 
     #[test]

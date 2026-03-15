@@ -97,7 +97,10 @@ impl Components {
     }
 
     /// Registers a component type with a specific storage type.
-    pub fn register_with_storage<T: Component>(&mut self, storage_type: StorageType) -> ComponentId {
+    pub fn register_with_storage<T: Component>(
+        &mut self,
+        storage_type: StorageType,
+    ) -> ComponentId {
         let type_id = TypeId::of::<T>();
         if let Some(&id) = self.type_id_to_component_id.get(&type_id) {
             return id;

@@ -29,17 +29,15 @@ impl PlayModeState {
             return;
         }
         match spawner.save_world(world) {
-            Ok(scene) => {
-                match forge_scene::scene_to_string(&scene) {
-                    Ok(ron_str) => {
-                        self.saved_scene_ron = Some(ron_str);
-                        self.mode = PlayMode::Playing;
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to serialize scene snapshot: {}", e);
-                    }
+            Ok(scene) => match forge_scene::scene_to_string(&scene) {
+                Ok(ron_str) => {
+                    self.saved_scene_ron = Some(ron_str);
+                    self.mode = PlayMode::Playing;
                 }
-            }
+                Err(e) => {
+                    tracing::error!("Failed to serialize scene snapshot: {}", e);
+                }
+            },
             Err(e) => {
                 tracing::error!("Failed to save world for play mode: {}", e);
             }
@@ -101,8 +99,8 @@ mod tests {
     use super::*;
     use forge_ecs::World;
     use forge_math::Transform;
-    use forge_scene::{ComponentDescriptor, EntityDescriptor, Scene, SceneSpawner};
     use forge_scene::EntityName;
+    use forge_scene::{ComponentDescriptor, EntityDescriptor, Scene, SceneSpawner};
 
     fn make_test_scene() -> Scene {
         let transform_ron = r#"(
@@ -111,10 +109,9 @@ mod tests {
             scale: (1.0, 1.0, 1.0),
         )"#;
 
-        Scene::with_entities(vec![
-            EntityDescriptor::new("TestEntity")
-                .with_component(ComponentDescriptor::from_ron_str("Transform", transform_ron).unwrap()),
-        ])
+        Scene::with_entities(vec![EntityDescriptor::new("TestEntity").with_component(
+            ComponentDescriptor::from_ron_str("Transform", transform_ron).unwrap(),
+        )])
     }
 
     #[test]
@@ -151,7 +148,7 @@ mod tests {
         let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &EntityName)>::new(&world);
         let results = query.collect(&world);
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].1 .0, "TestEntity");
+        assert_eq!(results[0].1.0, "TestEntity");
 
         let restored_transform = world.get::<Transform>(results[0].0).unwrap();
         assert!((restored_transform.translation.x - original_transform.translation.x).abs() < 1e-5);

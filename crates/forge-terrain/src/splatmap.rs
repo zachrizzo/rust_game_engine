@@ -263,7 +263,11 @@ mod tests {
         // All weights should sum to 1.0
         for w in &sm.weights {
             let total: f32 = w.iter().sum();
-            assert!((total - 1.0).abs() < 1e-4, "Weights don't sum to 1.0: {:?}", w);
+            assert!(
+                (total - 1.0).abs() < 1e-4,
+                "Weights don't sum to 1.0: {:?}",
+                w
+            );
         }
     }
 }

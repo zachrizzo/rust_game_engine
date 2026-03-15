@@ -99,9 +99,11 @@ impl PhysicsWorld {
         let body_handle = self.rigid_body_set.insert(rapier_body);
 
         let rapier_collider = build_rapier_collider(collider);
-        let collider_handle =
-            self.collider_set
-                .insert_with_parent(rapier_collider, body_handle, &mut self.rigid_body_set);
+        let collider_handle = self.collider_set.insert_with_parent(
+            rapier_collider,
+            body_handle,
+            &mut self.rigid_body_set,
+        );
 
         self.entity_to_body.insert(entity, body_handle);
         self.body_to_entity.insert(body_handle, entity);
@@ -164,12 +166,7 @@ impl PhysicsWorld {
                 let default_normal = to_rapier_vec(Vec3::Y);
                 let hit_normal = collider
                     .shape()
-                    .cast_ray_and_get_normal(
-                        collider.position(),
-                        &ray,
-                        max_distance,
-                        true,
-                    )
+                    .cast_ray_and_get_normal(collider.position(), &ray, max_distance, true)
                     .map(|hit| hit.normal)
                     .unwrap_or(default_normal);
 

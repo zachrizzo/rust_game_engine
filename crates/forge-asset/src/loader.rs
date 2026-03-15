@@ -1,9 +1,9 @@
 //! Asset loading traits and the asset server.
 
+use parking_lot::RwLock;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use parking_lot::RwLock;
 
 use forge_core::{ForgeError, ForgeResult};
 
@@ -35,7 +35,9 @@ enum AssetEntry {
 /// Registered loader — type-erased.
 struct LoaderEntry {
     loader: Box<dyn Any + Send + Sync>,
-    load_fn: Box<dyn Fn(&dyn Any, &[u8]) -> Result<Box<dyn Any + Send + Sync>, ForgeError> + Send + Sync>,
+    load_fn: Box<
+        dyn Fn(&dyn Any, &[u8]) -> Result<Box<dyn Any + Send + Sync>, ForgeError> + Send + Sync,
+    >,
 }
 
 /// The central asset server that loads, caches, and serves assets.
@@ -66,7 +68,11 @@ impl AssetServer {
 
     /// Register an asset loader.
     pub fn add_loader<L: AssetLoader>(&self, loader: L) {
-        let extensions: Vec<String> = loader.extensions().iter().map(|s| s.to_lowercase()).collect();
+        let extensions: Vec<String> = loader
+            .extensions()
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect();
 
         let entry = LoaderEntry {
             load_fn: Box::new(|any_loader: &dyn Any, bytes: &[u8]| {
@@ -124,10 +130,11 @@ impl AssetServer {
         // Load via the registered loader
         let loaders = self.loaders.read();
         let entry = &loaders[loader_idx];
-        let data = (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
-            path: path.to_string(),
-            source: Box::new(e),
-        })?;
+        let data =
+            (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
+                path: path.to_string(),
+                source: Box::new(e),
+            })?;
 
         let id = AssetId::new();
 
@@ -217,19 +224,14 @@ impl AssetServer {
 
         let loaders = self.loaders.read();
         let entry = &loaders[loader_idx];
-        let data = (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
-            path: path.to_string(),
-            source: Box::new(e),
-        })?;
+        let data =
+            (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
+                path: path.to_string(),
+                source: Box::new(e),
+            })?;
 
         let mut assets = self.assets.write();
-        assets.insert(
-            id,
-            AssetEntry::Loaded(StoredAsset {
-                data,
-                type_id,
-            }),
-        );
+        assets.insert(id, AssetEntry::Loaded(StoredAsset { data, type_id }));
 
         tracing::debug!("Reloaded asset: {} (id: {:?})", path, id);
         Ok(())
@@ -280,11 +282,10 @@ mod tests {
         }
 
         fn load(&self, bytes: &[u8]) -> ForgeResult<String> {
-            String::from_utf8(bytes.to_vec())
-                .map_err(|e| ForgeError::AssetLoadFailed {
-                    path: String::new(),
-                    source: Box::new(e),
-                })
+            String::from_utf8(bytes.to_vec()).map_err(|e| ForgeError::AssetLoadFailed {
+                path: String::new(),
+                source: Box::new(e),
+            })
         }
     }
 

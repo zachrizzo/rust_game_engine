@@ -37,34 +37,35 @@ impl FileWatcher {
             crossbeam_channel::unbounded();
 
         let watch_root = root.clone();
-        let mut watcher = notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-            match res {
-                Ok(event) => {
-                    let kind = match event.kind {
-                        notify::EventKind::Create(_) => FileChangeKind::Created,
-                        notify::EventKind::Modify(_) => FileChangeKind::Modified,
-                        notify::EventKind::Remove(_) => FileChangeKind::Removed,
-                        _ => FileChangeKind::Other,
-                    };
+        let mut watcher =
+            notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
+                match res {
+                    Ok(event) => {
+                        let kind = match event.kind {
+                            notify::EventKind::Create(_) => FileChangeKind::Created,
+                            notify::EventKind::Modify(_) => FileChangeKind::Modified,
+                            notify::EventKind::Remove(_) => FileChangeKind::Removed,
+                            _ => FileChangeKind::Other,
+                        };
 
-                    for path in event.paths {
-                        // Try to make the path relative to the watch root
-                        let rel_path = path
-                            .strip_prefix(&watch_root)
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(|_| path.clone());
+                        for path in event.paths {
+                            // Try to make the path relative to the watch root
+                            let rel_path = path
+                                .strip_prefix(&watch_root)
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(|_| path.clone());
 
-                        let _ = tx.send(FileChangeEvent {
-                            path: rel_path,
-                            kind,
-                        });
+                            let _ = tx.send(FileChangeEvent {
+                                path: rel_path,
+                                kind,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("File watcher error: {}", e);
                     }
                 }
-                Err(e) => {
-                    tracing::warn!("File watcher error: {}", e);
-                }
-            }
-        })?;
+            })?;
 
         watcher.watch(&root, RecursiveMode::Recursive)?;
 
@@ -114,7 +115,10 @@ mod tests {
         let events = watcher.poll_events();
         // We should get at least one event (create or modify)
         // Note: exact event count varies by OS
-        assert!(!events.is_empty(), "Expected at least one file change event");
+        assert!(
+            !events.is_empty(),
+            "Expected at least one file change event"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

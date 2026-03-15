@@ -43,7 +43,10 @@ impl HotReloadState {
             for event in watcher.poll_events() {
                 // Only care about creates and modifications – removals are not
                 // actionable for hot-reload.
-                if matches!(event.kind, FileChangeKind::Created | FileChangeKind::Modified) {
+                if matches!(
+                    event.kind,
+                    FileChangeKind::Created | FileChangeKind::Modified
+                ) {
                     if let Some(reload) = classify(&event) {
                         self.pending_reloads.push(reload);
                     }

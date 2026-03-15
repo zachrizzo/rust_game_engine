@@ -19,8 +19,8 @@ pub fn load_material(path: &Path) -> ForgeResult<MaterialDefinition> {
 
 /// Parse a material definition from a RON string.
 pub fn load_material_from_str(ron_str: &str) -> ForgeResult<MaterialDefinition> {
-    let material: MaterialDefinition =
-        ron::from_str(ron_str).map_err(|e| ForgeError::Serialization(format!("RON parse error: {e}")))?;
+    let material: MaterialDefinition = ron::from_str(ron_str)
+        .map_err(|e| ForgeError::Serialization(format!("RON parse error: {e}")))?;
 
     debug!("Loaded material '{}'", material.name);
     Ok(material)

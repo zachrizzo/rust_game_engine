@@ -102,12 +102,7 @@ pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue) {
             "set_translation",
             move |entity_id: i64, x: f64, y: f64, z: f64| {
                 if let Ok(mut cmds) = q.lock() {
-                    cmds.push(ScriptCommand::SetTranslation {
-                        entity_id,
-                        x,
-                        y,
-                        z,
-                    });
+                    cmds.push(ScriptCommand::SetTranslation { entity_id, x, y, z });
                 }
             },
         );
@@ -139,12 +134,7 @@ pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue) {
             "apply_impulse",
             move |entity_id: i64, x: f64, y: f64, z: f64| {
                 if let Ok(mut cmds) = q.lock() {
-                    cmds.push(ScriptCommand::ApplyImpulse {
-                        entity_id,
-                        x,
-                        y,
-                        z,
-                    });
+                    cmds.push(ScriptCommand::ApplyImpulse { entity_id, x, y, z });
                 }
             },
         );
@@ -157,12 +147,7 @@ pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue) {
             "apply_force",
             move |entity_id: i64, x: f64, y: f64, z: f64| {
                 if let Ok(mut cmds) = q.lock() {
-                    cmds.push(ScriptCommand::ApplyForce {
-                        entity_id,
-                        x,
-                        y,
-                        z,
-                    });
+                    cmds.push(ScriptCommand::ApplyForce { entity_id, x, y, z });
                 }
             },
         );

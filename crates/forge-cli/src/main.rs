@@ -302,8 +302,7 @@ fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
 
     // Load and spawn the scene if the file exists.
     if full_path.exists() {
-        let scene =
-            forge_scene::load_scene(&full_path).context("Failed to load scene")?;
+        let scene = forge_scene::load_scene(&full_path).context("Failed to load scene")?;
         println!("Scene loaded: {} entities", scene.entities.len());
 
         let spawner = forge_scene::SceneSpawner::new();
@@ -392,7 +391,11 @@ fn cmd_scene_inspect(path: &Path) -> Result<()> {
     let scene = forge_scene::load_scene(path)
         .context(format!("Failed to parse scene: {}", path.display()))?;
 
-    println!("Scene: {} ({} top-level entities)", path.display(), scene.entities.len());
+    println!(
+        "Scene: {} ({} top-level entities)",
+        path.display(),
+        scene.entities.len()
+    );
     println!();
     for entity in &scene.entities {
         print_entity(entity, 0);
@@ -445,9 +448,7 @@ fn cmd_asset_list(path: &Path) -> Result<()> {
 
 fn list_assets_recursive(dir: &Path, depth: usize) -> Result<()> {
     let indent = "  ".repeat(depth);
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .collect();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
 
     for entry in entries {

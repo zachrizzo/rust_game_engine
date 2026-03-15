@@ -2,172 +2,671 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+
+use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
+use egui_wgpu::wgpu;
 use forge_ecs::{QueryState, World};
 use forge_editor::EditorApp;
 use forge_math::Transform;
-use forge_renderer::{DirectionalLight, EditorCamera, MeshRenderer};
+use forge_renderer::{
+    DirectionalLight, EditorCamera, GizmoMode, GizmoState, GridConfig, MeshRenderer,
+};
 use forge_scene::spawner::EntityName;
+use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
-use egui_wgpu::wgpu;
-use wgpu::util::DeviceExt;
 
-// Simple cube shader embedded directly
+// Cook-Torrance PBR shader (inline, no shadow bindings — matches forward_pbr.wgsl BRDF)
 const SHADER: &str = r#"
-struct U { mvp: mat4x4<f32>, color: vec4<f32> };
-@group(0) @binding(0) var<uniform> u: U;
-struct VI { @location(0) pos: vec3<f32>, @location(1) norm: vec3<f32> };
-struct VO { @builtin(position) p: vec4<f32>, @location(0) n: vec3<f32>, @location(1) light_dir: vec3<f32> };
-@vertex fn vs(i: VI) -> VO { var o: VO; o.p = u.mvp * vec4(i.pos, 1.0); o.n = i.norm; o.light_dir = vec3(0.5, 1.0, 0.3); return o; }
-@fragment fn fs(i: VO) -> @location(0) vec4<f32> {
-    let light = normalize(i.light_dir);
-    let d = max(dot(normalize(i.n), light), 0.15);
-    return vec4(u.color.rgb * d, 1.0);
+const PI: f32 = 3.14159265359;
+
+struct FrameUniforms {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    light_dir: vec4<f32>,
+    light_color: vec4<f32>,
+    ambient: vec4<f32>,
+};
+
+struct ObjectUniforms {
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+    base_color: vec4<f32>,
+    // x = metallic, y = roughness, z = unused, w = unused
+    material_params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(1) @binding(0) var<uniform> object: ObjectUniforms;
+
+struct VertexInput {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+// GGX/Trowbridge-Reitz Normal Distribution Function
+fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    return a2 / (PI * denom * denom);
+}
+
+// Schlick Fresnel approximation
+fn F_Schlick(cosTheta: f32, F0: vec3<f32>) -> vec3<f32> {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// Smith GGX Geometry function (direct lighting)
+fn G_SmithGGX(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    let ggx1 = NdotV / (NdotV * (1.0 - k) + k);
+    let ggx2 = NdotL / (NdotL * (1.0 - k) + k);
+    return ggx1 * ggx2;
+}
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
+    let world_normal = normalize((object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz);
+
+    var out: VertexOutput;
+    out.clip_position = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.world_pos = world_pos;
+    out.world_normal = world_normal;
+    out.uv = in.uv;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let N = normalize(in.world_normal);
+    let V = normalize(frame.camera_pos.xyz - in.world_pos);
+    let L = normalize(-frame.light_dir.xyz);
+    let H = normalize(L + V);
+
+    let metallic = object.material_params.x;
+    let roughness = clamp(object.material_params.y, 0.04, 1.0);
+    let albedo = object.base_color.rgb;
+
+    let NdotL = max(dot(N, L), 0.0);
+    let NdotV = max(dot(N, V), 0.001);
+    let NdotH = max(dot(N, H), 0.0);
+    let HdotV = max(dot(H, V), 0.0);
+
+    // F0: dielectric = 0.04, metallic = albedo
+    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+    // Cook-Torrance specular BRDF
+    let D = D_GGX(NdotH, roughness);
+    let F = F_Schlick(HdotV, F0);
+    let G = G_SmithGGX(NdotV, NdotL, roughness);
+
+    let numerator = D * G;
+    let denominator = max(4.0 * NdotV * NdotL, 0.001);
+    let specular_brdf = vec3<f32>(numerator / denominator) * F;
+
+    // Diffuse: energy conservation — metals have no diffuse
+    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+    let diffuse_brdf = kD * albedo / PI;
+
+    // Direct lighting
+    let radiance = frame.light_color.rgb * frame.light_color.a;
+    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL;
+
+    // Ambient
+    let ambient = frame.ambient.rgb * frame.ambient.a * albedo;
+
+    let color = direct + ambient;
+    return vec4<f32>(color, object.base_color.a);
 }
 "#;
 
+// FrameUniforms: 128 bytes — matches WGSL layout exactly
+// view_proj:    64 bytes (mat4x4)
+// camera_pos:   16 bytes (vec4)
+// light_dir:    16 bytes (vec4)
+// light_color:  16 bytes (vec4)
+// ambient:      16 bytes (vec4)
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Uniforms { mvp: [[f32;4];4], color: [f32;4] }
+struct FrameUniforms {
+    view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    light_dir: [f32; 4],
+    light_color: [f32; 4],
+    ambient: [f32; 4],
+}
+
+// ObjectUniforms: 160 bytes — matches WGSL layout exactly
+// model:           64 bytes (mat4x4)
+// normal_matrix:   64 bytes (mat4x4)
+// base_color:      16 bytes (vec4)
+// material_params: 16 bytes (vec4) — x=metallic, y=roughness, z=unused, w=unused
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct ObjectUniforms {
+    model: [[f32; 4]; 4],
+    normal_matrix: [[f32; 4]; 4],
+    base_color: [f32; 4],
+    material_params: [f32; 4],
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vert { pos: [f32;3], norm: [f32;3] }
+struct Vert {
+    pos: [f32; 3],
+    norm: [f32; 3],
+    uv: [f32; 2],
+}
 
 struct Gpu {
-    dev: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>,
-    surf: wgpu::Surface<'static>, scfg: wgpu::SurfaceConfiguration,
+    dev: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    surf: wgpu::Surface<'static>,
+    scfg: wgpu::SurfaceConfiguration,
 }
 
 struct Scene3D {
-    pipe: wgpu::RenderPipeline, bgl: wgpu::BindGroupLayout,
-    cube_vb: wgpu::Buffer, cube_ib: wgpu::Buffer, cube_cnt: u32,
-    plane_vb: wgpu::Buffer, plane_ib: wgpu::Buffer, plane_cnt: u32,
-    color_tex: wgpu::Texture, color_view: wgpu::TextureView,
-    depth_view: wgpu::TextureView, vw: u32, vh: u32,
+    pipe: wgpu::RenderPipeline,
+    frame_bgl: wgpu::BindGroupLayout,
+    object_bgl: wgpu::BindGroupLayout,
+    frame_ub: wgpu::Buffer,
+    cube_vb: wgpu::Buffer,
+    cube_ib: wgpu::Buffer,
+    cube_cnt: u32,
+    plane_vb: wgpu::Buffer,
+    plane_ib: wgpu::Buffer,
+    plane_cnt: u32,
+    color_tex: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    vw: u32,
+    vh: u32,
 }
 
 impl Scene3D {
     fn new(dev: &wgpu::Device) -> Self {
-        let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None, entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }]
+        let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl], ..Default::default() });
+
+        // Group 0: FrameUniforms
+        let frame_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("frame_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        // Group 1: ObjectUniforms
+        let object_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("object_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[&frame_bgl, &object_bgl],
+            ..Default::default()
+        });
         let pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None, layout: Some(&pl),
-            vertex: wgpu::VertexState { module: &sh, entry_point: Some("vs"),
-                buffers: &[wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3] }], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &sh, entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Bgra8UnormSrgb, blend: Some(wgpu::BlendState::REPLACE), write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default() }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false }, cache: None, multiview: None
+            label: None,
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &sh,
+                entry_point: Some("vs_main"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 32, // 3+3+2 floats * 4 bytes = 32
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2],
+                }],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sh,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            cache: None,
+            multiview: None,
         });
+
+        // Create frame uniform buffer (written each frame)
+        let frame_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame_ub"),
+            size: std::mem::size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
         let (ct, cv, dv) = Self::make_rt(dev, 800, 600);
-        Self { pipe, bgl, cube_vb, cube_ib, cube_cnt, plane_vb, plane_ib, plane_cnt, color_tex: ct, color_view: cv, depth_view: dv, vw: 800, vh: 600 }
+        Self {
+            pipe,
+            frame_bgl,
+            object_bgl,
+            frame_ub,
+            cube_vb,
+            cube_ib,
+            cube_cnt,
+            plane_vb,
+            plane_ib,
+            plane_cnt,
+            color_tex: ct,
+            color_view: cv,
+            depth_view: dv,
+            vw: 800,
+            vh: 600,
+        }
     }
-    fn make_rt(d: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
-        let w=w.max(1); let h=h.max(1);
-        let c=d.create_texture(&wgpu::TextureDescriptor{label:None,size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Bgra8UnormSrgb,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
-        let cv=c.create_view(&Default::default());
-        let dt=d.create_texture(&wgpu::TextureDescriptor{label:None,size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
+    fn make_rt(
+        d: &wgpu::Device,
+        w: u32,
+        h: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let c = d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let cv = c.create_view(&Default::default());
+        let dt = d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         (c, cv, dt.create_view(&Default::default()))
     }
     fn resize(&mut self, d: &wgpu::Device, w: u32, h: u32) {
-        if w>0 && h>0 && (w!=self.vw||h!=self.vh) { let(c,v,dv)=Self::make_rt(d,w,h); self.color_tex=c; self.color_view=v; self.depth_view=dv; self.vw=w; self.vh=h; }
+        if w > 0 && h > 0 && (w != self.vw || h != self.vh) {
+            let (c, v, dv) = Self::make_rt(d, w, h);
+            self.color_tex = c;
+            self.color_view = v;
+            self.depth_view = dv;
+            self.vw = w;
+            self.vh = h;
+        }
     }
-    fn draw(&mut self, d: &wgpu::Device, _q: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, cam: &EditorCamera, world: &World) {
+    fn draw(
+        &mut self,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        cam: &EditorCamera,
+        world: &World,
+    ) {
         use glam::{Mat4, Vec3};
         let aspect = self.vw as f32 / self.vh.max(1) as f32;
         let proj = cam.projection_matrix(aspect);
         let view = cam.view_matrix();
+        let view_proj = proj * view;
 
         // Query directional light from world for light direction; fall back to default
-        let light_dir = {
+        let (light_dir_vec, light_color_vec) = {
             let mut lq = QueryState::<(&DirectionalLight, &Transform)>::new(world);
             let lights: Vec<_> = lq.collect(world);
-            if let Some((_dl, lt)) = lights.first() {
-                // Use the light entity's forward direction (negated for "direction toward light")
+            if let Some((dl, lt)) = lights.first() {
                 let fwd = lt.forward();
-                [-fwd.x, -fwd.y, -fwd.z]
+                (
+                    [fwd.x, fwd.y, fwd.z, 0.0],
+                    [dl.color[0], dl.color[1], dl.color[2], dl.intensity],
+                )
             } else {
-                [0.5f32, 1.0, 0.3]
+                (
+                    [-0.5f32, -1.0, -0.3, 0.0],
+                    [1.0f32, 0.98, 0.95, 2.0],
+                )
             }
         };
-        let _ = light_dir; // Light direction is baked into shader for now
+
+        // Write FrameUniforms
+        let frame_uniforms = FrameUniforms {
+            view_proj: view_proj.to_cols_array_2d(),
+            camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0],
+            light_dir: light_dir_vec,
+            light_color: light_color_vec,
+            ambient: [0.15, 0.15, 0.2, 1.0],
+        };
+        q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
+
+        // Create frame bind group
+        let frame_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame_bg"),
+            layout: &self.frame_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.frame_ub.as_entire_binding(),
+            }],
+        });
 
         // Query ECS entities with MeshRenderer + Transform
         let mut mq = QueryState::<(&MeshRenderer, &Transform)>::new(world);
-        let items: Vec<_> = mq.collect(world).into_iter().map(|(m, t)| (m.clone(), *t)).collect();
+        let items: Vec<_> = mq
+            .collect(world)
+            .into_iter()
+            .map(|(m, t)| (m.clone(), *t))
+            .collect();
 
-        let draw_obj = |pass: &mut wgpu::RenderPass, model: Mat4, color: [f32;4], vb: &wgpu::Buffer, ib: &wgpu::Buffer, cnt: u32| {
-            let mvp = proj * view * model;
-            let ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::bytes_of(&Uniforms{mvp:mvp.to_cols_array_2d(),color}),usage:wgpu::BufferUsages::UNIFORM});
-            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&self.bgl,entries:&[wgpu::BindGroupEntry{binding:0,resource:ub.as_entire_binding()}]});
-            pass.set_bind_group(0,&bg,&[]); pass.set_vertex_buffer(0,vb.slice(..)); pass.set_index_buffer(ib.slice(..),wgpu::IndexFormat::Uint32); pass.draw_indexed(0..cnt,0,0..1);
-        };
-        { let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:None,
-            color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&self.color_view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.08,g:0.08,b:0.12,a:1.0}),store:wgpu::StoreOp::Store},depth_slice:None})],
-            depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth_view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),..Default::default()});
-        pass.set_pipeline(&self.pipe);
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // TASK 3: Sky blue background
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.4,
+                            g: 0.6,
+                            b: 0.9,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipe);
+            pass.set_bind_group(0, &frame_bg, &[]);
 
-        if !items.is_empty() {
-            // Render ECS entities
-            for (mr, transform) in &items {
-                let model = transform.to_matrix();
-                let mesh_name = mr.mesh.as_str();
-                let color = if mesh_name.contains("plane") {
-                    [0.3, 0.35, 0.3, 1.0]
-                } else {
-                    [0.6, 0.4, 0.8, 1.0]
-                };
-                let (vb, ib, cnt) = if mesh_name.contains("plane") {
-                    (&self.plane_vb, &self.plane_ib, self.plane_cnt)
-                } else {
-                    (&self.cube_vb, &self.cube_ib, self.cube_cnt)
-                };
-                draw_obj(&mut pass, model, color, vb, ib, cnt);
+            if !items.is_empty() {
+                // Render ECS entities with varied PBR materials (TASK 4)
+                for (entity_index, (mr, transform)) in items.iter().enumerate() {
+                    let model = transform.to_matrix();
+                    let normal_mat = model.inverse().transpose();
+                    let mesh_name = mr.mesh.as_str();
+                    let is_floor = mesh_name.contains("plane");
+
+                    // TASK 4: Varied materials
+                    let (color, metallic, roughness) = if is_floor {
+                        ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32) // Floor: matte green
+                    } else {
+                        match entity_index % 5 {
+                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),  // Shiny red metal
+                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),    // Matte green
+                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),    // Gold
+                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),    // Blue plastic
+                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),    // Gray
+                        }
+                    };
+
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color: color,
+                        material_params: [metallic, roughness, 0.0, 0.0],
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    let (vb, ib, cnt) = if is_floor {
+                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else {
+                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..cnt, 0, 0..1);
+                }
+            } else {
+                // Fallback: hardcoded cubes if no ECS entities have MeshRenderer
+                let fallback_objects: [(Mat4, [f32; 4], f32, f32, bool); 3] = [
+                    (
+                        Mat4::from_scale(Vec3::new(5.0, 0.05, 5.0)),
+                        [0.2, 0.6, 0.2, 1.0],
+                        0.0,
+                        0.8,
+                        true, // is plane
+                    ),
+                    (
+                        Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+                        [0.8, 0.15, 0.15, 1.0],
+                        0.9,
+                        0.1,
+                        false,
+                    ),
+                    (
+                        Mat4::from_translation(Vec3::new(3.0, 0.5, 1.0))
+                            * Mat4::from_scale(Vec3::splat(0.5)),
+                        [0.9, 0.7, 0.1, 1.0],
+                        0.7,
+                        0.2,
+                        false,
+                    ),
+                ];
+                for (model, color, metallic, roughness, is_plane) in &fallback_objects {
+                    let normal_mat = model.inverse().transpose();
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color: *color,
+                        material_params: [*metallic, *roughness, 0.0, 0.0],
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    let (vb, ib, cnt) = if *is_plane {
+                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else {
+                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..cnt, 0, 0..1);
+                }
             }
-        } else {
-            // Fallback: hardcoded cubes if no ECS entities have MeshRenderer
-            draw_obj(&mut pass, Mat4::from_scale(Vec3::new(5.0,0.05,5.0)), [0.3,0.35,0.3,1.0], &self.plane_vb, &self.plane_ib, self.plane_cnt);
-            draw_obj(&mut pass, Mat4::from_translation(Vec3::new(0.0,1.0,0.0)), [0.6,0.4,0.8,1.0], &self.cube_vb, &self.cube_ib, self.cube_cnt);
-            draw_obj(&mut pass, Mat4::from_translation(Vec3::new(3.0,0.5,1.0)) * Mat4::from_scale(Vec3::splat(0.5)), [0.8,0.5,0.3,1.0], &self.cube_vb, &self.cube_ib, self.cube_cnt);
-        }
         }
     }
     fn make_cube(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-        use wgpu::util::DeviceExt;
         let mut v = Vec::new();
-        for (n, ps) in &[
-            ([0.,0.,1.],[[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]]),
-            ([0.,0.,-1.],[[1.,-1.,-1.],[-1.,-1.,-1.],[-1.,1.,-1.],[1.,1.,-1.]]),
-            ([0.,1.,0.],[[-1.,1.,1.],[1.,1.,1.],[1.,1.,-1.],[-1.,1.,-1.]]),
-            ([0.,-1.,0.],[[-1.,-1.,-1.],[1.,-1.,-1.],[1.,-1.,1.],[-1.,-1.,1.]]),
-            ([1.,0.,0.],[[1.,-1.,1.],[1.,-1.,-1.],[1.,1.,-1.],[1.,1.,1.]]),
-            ([-1.,0.,0.],[[-1.,-1.,-1.],[-1.,-1.,1.],[-1.,1.,1.],[-1.,1.,-1.]]),
-        ] { for p in ps { v.push(Vert{pos:*p,norm:*n}); } }
+        // Each face has 4 vertices with position, normal, and UV
+        let faces: [([f32; 3], [[f32; 3]; 4], [[f32; 2]; 4]); 6] = [
+            // Front (+Z)
+            (
+                [0., 0., 1.],
+                [[-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+            // Back (-Z)
+            (
+                [0., 0., -1.],
+                [[1., -1., -1.], [-1., -1., -1.], [-1., 1., -1.], [1., 1., -1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+            // Top (+Y)
+            (
+                [0., 1., 0.],
+                [[-1., 1., 1.], [1., 1., 1.], [1., 1., -1.], [-1., 1., -1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+            // Bottom (-Y)
+            (
+                [0., -1., 0.],
+                [[-1., -1., -1.], [1., -1., -1.], [1., -1., 1.], [-1., -1., 1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+            // Right (+X)
+            (
+                [1., 0., 0.],
+                [[1., -1., 1.], [1., -1., -1.], [1., 1., -1.], [1., 1., 1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+            // Left (-X)
+            (
+                [-1., 0., 0.],
+                [[-1., -1., -1.], [-1., -1., 1.], [-1., 1., 1.], [-1., 1., -1.]],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            ),
+        ];
+        for (n, ps, uvs) in &faces {
+            for (i, p) in ps.iter().enumerate() {
+                v.push(Vert {
+                    pos: *p,
+                    norm: *n,
+                    uv: uvs[i],
+                });
+            }
+        }
         let mut idx: Vec<u32> = Vec::new();
-        for f in 0..6u32 { let b=f*4; idx.extend_from_slice(&[b,b+1,b+2,b+2,b+3,b]); }
-        (d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&v),usage:wgpu::BufferUsages::VERTEX}),
-         d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&idx),usage:wgpu::BufferUsages::INDEX}),
-         idx.len() as u32)
+        for f in 0..6u32 {
+            let b = f * 4;
+            idx.extend_from_slice(&[b, b + 1, b + 2, b + 2, b + 3, b]);
+        }
+        (
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&v),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&idx),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            idx.len() as u32,
+        )
     }
     fn make_plane(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-        use wgpu::util::DeviceExt;
-        let v = [Vert{pos:[-1.,0.,-1.],norm:[0.,1.,0.]},Vert{pos:[1.,0.,-1.],norm:[0.,1.,0.]},Vert{pos:[1.,0.,1.],norm:[0.,1.,0.]},Vert{pos:[-1.,0.,1.],norm:[0.,1.,0.]}];
-        let i: [u32;6] = [0,1,2,2,3,0];
-        (d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&v),usage:wgpu::BufferUsages::VERTEX}),
-         d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&i),usage:wgpu::BufferUsages::INDEX}),6)
+        let v = [
+            Vert {
+                pos: [-1., 0., -1.],
+                norm: [0., 1., 0.],
+                uv: [0., 0.],
+            },
+            Vert {
+                pos: [1., 0., -1.],
+                norm: [0., 1., 0.],
+                uv: [1., 0.],
+            },
+            Vert {
+                pos: [1., 0., 1.],
+                norm: [0., 1., 0.],
+                uv: [1., 1.],
+            },
+            Vert {
+                pos: [-1., 0., 1.],
+                norm: [0., 1., 0.],
+                uv: [0., 1.],
+            },
+        ];
+        let i: [u32; 6] = [0, 1, 2, 2, 3, 0];
+        (
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&v),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&i),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            6,
+        )
     }
 }
 
@@ -198,11 +697,173 @@ fn mouse_button_id(button: MouseButton) -> Option<u8> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ViewportOverlayState {
+    show_grid: bool,
+    show_gizmos: bool,
+    gizmo_mode: GizmoMode,
+}
+
+fn paint_viewport_overlays(
+    ctx: &egui::Context,
+    rect: Rect,
+    cam: &EditorCamera,
+    overlay: ViewportOverlayState,
+    selected_transform: Option<Transform>,
+) {
+    let painter = ctx
+        .layer_painter(LayerId::new(Order::Foreground, Id::new("viewport_overlay")))
+        .with_clip_rect(rect);
+    let aspect = rect.width().max(1.0) / rect.height().max(1.0);
+    let view_proj = cam.projection_matrix(aspect) * cam.view_matrix();
+
+    if overlay.show_grid {
+        paint_grid_overlay(&painter, rect, view_proj);
+    }
+
+    if overlay.show_gizmos {
+        if let Some(transform) = selected_transform {
+            paint_gizmo_overlay(
+                &painter,
+                rect,
+                view_proj,
+                cam,
+                transform,
+                overlay.gizmo_mode,
+            );
+        } else {
+            painter.text(
+                rect.right_top() + egui::vec2(-10.0, 10.0),
+                Align2::RIGHT_TOP,
+                "Select an entity to use gizmos",
+                FontId::proportional(12.0),
+                Color32::from_gray(180),
+            );
+        }
+    }
+}
+
+fn paint_grid_overlay(painter: &egui::Painter, rect: Rect, view_proj: glam::Mat4) {
+    let config = GridConfig::default();
+    let spacing = config.grid_size.max(0.25);
+    let half_extent = (config.fade_distance / spacing).round().clamp(8.0, 96.0) as i32;
+    let major_every = config.major_every.max(1.0).round() as i32;
+    let max_coord = half_extent as f32 * spacing;
+    let y = 0.001;
+
+    for i in -half_extent..=half_extent {
+        let coord = i as f32 * spacing;
+        let depth_color = if i == 0 {
+            Color32::from_rgb(90, 145, 255)
+        } else if i % major_every == 0 {
+            Color32::from_rgba_premultiplied(150, 160, 175, 110)
+        } else {
+            Color32::from_rgba_premultiplied(110, 118, 135, 60)
+        };
+        let depth_stroke = if i == 0 { 2.0 } else { 1.0 };
+        paint_projected_segment(
+            painter,
+            rect,
+            view_proj,
+            glam::vec3(coord, y, -max_coord),
+            glam::vec3(coord, y, max_coord),
+            Stroke::new(depth_stroke, depth_color),
+        );
+
+        let width_color = if i == 0 {
+            Color32::from_rgb(235, 95, 95)
+        } else if i % major_every == 0 {
+            Color32::from_rgba_premultiplied(150, 160, 175, 110)
+        } else {
+            Color32::from_rgba_premultiplied(110, 118, 135, 60)
+        };
+        let width_stroke = if i == 0 { 2.0 } else { 1.0 };
+        paint_projected_segment(
+            painter,
+            rect,
+            view_proj,
+            glam::vec3(-max_coord, y, coord),
+            glam::vec3(max_coord, y, coord),
+            Stroke::new(width_stroke, width_color),
+        );
+    }
+}
+
+fn paint_gizmo_overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    view_proj: glam::Mat4,
+    cam: &EditorCamera,
+    transform: Transform,
+    gizmo_mode: GizmoMode,
+) {
+    let camera_distance = (cam.position - transform.translation).length().max(1.0);
+    let mut gizmo = GizmoState::new();
+    gizmo.mode = gizmo_mode;
+
+    for line in gizmo.generate_lines(&transform, camera_distance * 0.15) {
+        let color = color32_from_linear_rgba(line.color);
+        paint_projected_segment(
+            painter,
+            rect,
+            view_proj,
+            line.start,
+            line.end,
+            Stroke::new(2.0, color),
+        );
+    }
+}
+
+fn paint_projected_segment(
+    painter: &egui::Painter,
+    rect: Rect,
+    view_proj: glam::Mat4,
+    start: glam::Vec3,
+    end: glam::Vec3,
+    stroke: Stroke,
+) {
+    let Some(start) = project_to_viewport(rect, view_proj, start) else {
+        return;
+    };
+    let Some(end) = project_to_viewport(rect, view_proj, end) else {
+        return;
+    };
+
+    painter.line_segment([start, end], stroke);
+}
+
+fn project_to_viewport(rect: Rect, view_proj: glam::Mat4, point: glam::Vec3) -> Option<Pos2> {
+    let clip = view_proj * point.extend(1.0);
+    if clip.w <= 0.0 {
+        return None;
+    }
+
+    let ndc = clip.truncate() / clip.w;
+    let x = rect.left() + ((ndc.x + 1.0) * 0.5) * rect.width();
+    let y = rect.top() + ((1.0 - ndc.y) * 0.5) * rect.height();
+    Some(egui::pos2(x, y))
+}
+
+fn color32_from_linear_rgba(color: [f32; 4]) -> Color32 {
+    let to_u8 = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_premultiplied(
+        to_u8(color[0]),
+        to_u8(color[1]),
+        to_u8(color[2]),
+        to_u8(color[3]),
+    )
+}
+
 struct App {
-    win: Option<Arc<Window>>, gpu: Option<Gpu>,
-    ectx: egui::Context, es: Option<egui_winit::State>, er: Option<egui_wgpu::Renderer>,
-    s3d: Option<Scene3D>, vtex: Option<egui::TextureId>,
-    ed: EditorApp, world: World,
+    win: Option<Arc<Window>>,
+    gpu: Option<Gpu>,
+    ectx: egui::Context,
+    es: Option<egui_winit::State>,
+    er: Option<egui_wgpu::Renderer>,
+    s3d: Option<Scene3D>,
+    vtex: Option<egui::TextureId>,
+    ed: EditorApp,
+    world: World,
     // Camera
     cam: EditorCamera,
     // Input state
@@ -218,24 +879,105 @@ impl App {
         let mut w = World::new();
         EditorApp::new_scene(&mut w);
 
-        // Spawn default Cube entity with MeshRenderer + Transform
-        let cube_e = w.spawn(EntityName("Cube".into()));
-        w.insert(cube_e, Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)));
-        w.insert(cube_e, MeshRenderer::new("cube"));
+        // TASK 2: Insert PhysicsWorld resource
+        w.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
 
-        // Spawn default Floor entity with MeshRenderer + Transform
+        // Spawn default Cube entity with MeshRenderer + Transform + Physics
+        let cube_e = w.spawn(EntityName("Cube".into()));
+        w.insert(
+            cube_e,
+            Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+        );
+        w.insert(cube_e, MeshRenderer::new("cube"));
+        // TASK 2: Add physics to cube
+        w.insert(
+            cube_e,
+            forge_physics::RigidBody {
+                body_type: forge_physics::RigidBodyType::Dynamic,
+                mass: 1.0,
+                ..Default::default()
+            },
+        );
+        w.insert(
+            cube_e,
+            forge_physics::Collider {
+                shape: forge_physics::ColliderShape::Box {
+                    half_extents: glam::Vec3::ONE,
+                },
+                ..Default::default()
+            },
+        );
+
+        // Spawn default Floor entity with MeshRenderer + Transform + Physics
         let floor_e = w.spawn(EntityName("Floor".into()));
-        w.insert(floor_e, Transform {
-            translation: forge_math::Vec3::ZERO,
-            scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
-            ..Default::default()
-        });
+        w.insert(
+            floor_e,
+            Transform {
+                translation: forge_math::Vec3::ZERO,
+                scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
+                ..Default::default()
+            },
+        );
         w.insert(floor_e, MeshRenderer::new("plane"));
+        // TASK 2: Add static physics to floor
+        w.insert(
+            floor_e,
+            forge_physics::RigidBody {
+                body_type: forge_physics::RigidBodyType::Fixed,
+                ..Default::default()
+            },
+        );
+        w.insert(
+            floor_e,
+            forge_physics::Collider {
+                shape: forge_physics::ColliderShape::Box {
+                    half_extents: glam::Vec3::new(10.0, 0.025, 10.0),
+                },
+                ..Default::default()
+            },
+        );
+
+        // TASK 2: Spawn 3 extra cubes at heights 4, 6, 8
+        for (i, height) in [4.0f32, 6.0, 8.0].iter().enumerate() {
+            let name = format!("Cube {}", i + 2);
+            let e = w.spawn(EntityName(name));
+            w.insert(
+                e,
+                Transform::from_translation(forge_math::Vec3::new(0.0, *height, 0.0)),
+            );
+            w.insert(e, MeshRenderer::new("cube"));
+            w.insert(
+                e,
+                forge_physics::RigidBody {
+                    body_type: forge_physics::RigidBodyType::Dynamic,
+                    mass: 1.0,
+                    ..Default::default()
+                },
+            );
+            w.insert(
+                e,
+                forge_physics::Collider {
+                    shape: forge_physics::ColliderShape::Box {
+                        half_extents: glam::Vec3::ONE,
+                    },
+                    ..Default::default()
+                },
+            );
+        }
+
+        let mut ed = EditorApp::new();
+        ed.selection.select(cube_e);
 
         Self {
-            win: None, gpu: None, ectx: egui::Context::default(),
-            es: None, er: None, s3d: None, vtex: None,
-            ed: EditorApp::new(), world: w,
+            win: None,
+            gpu: None,
+            ectx: egui::Context::default(),
+            es: None,
+            er: None,
+            s3d: None,
+            vtex: None,
+            ed,
+            world: w,
             cam: EditorCamera::default(),
             keys_pressed: HashSet::new(),
             mouse_buttons: HashSet::new(),
@@ -248,26 +990,79 @@ impl App {
 }
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.win.is_some(){return;}
-        let w=Arc::new(el.create_window(WindowAttributes::default().with_title("Forge Editor").with_inner_size(winit::dpi::LogicalSize::new(1600,900))).unwrap());
-        let inst=wgpu::Instance::new(&wgpu::InstanceDescriptor{backends:wgpu::Backends::all(),..Default::default()});
-        let sf=inst.create_surface(w.clone()).unwrap();
-        let ad=pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions{power_preference:wgpu::PowerPreference::HighPerformance,compatible_surface:Some(&sf),force_fallback_adapter:false})).unwrap();
-        println!("GPU: {}",ad.get_info().name);
-        let(dv,qu)=pollster::block_on(ad.request_device(&wgpu::DeviceDescriptor{label:Some("ed"),..Default::default()})).unwrap();
-        let dv=Arc::new(dv);let qu=Arc::new(qu);
-        let caps=sf.get_capabilities(&ad);let fmt=caps.formats.iter().find(|f|f.is_srgb()).copied().unwrap_or(caps.formats[0]);
-        let sz=w.inner_size();
-        let sc=wgpu::SurfaceConfiguration{usage:wgpu::TextureUsages::RENDER_ATTACHMENT,format:fmt,width:sz.width.max(1),height:sz.height.max(1),present_mode:wgpu::PresentMode::AutoVsync,alpha_mode:caps.alpha_modes[0],view_formats:vec![],desired_maximum_frame_latency:2};
-        sf.configure(&dv,&sc);
-        self.es=Some(egui_winit::State::new(self.ectx.clone(),egui::ViewportId::ROOT,&w,Some(w.scale_factor() as f32),None,Some(2048)));
-        self.er=Some(egui_wgpu::Renderer::new(&dv,fmt,egui_wgpu::RendererOptions::default()));
-        self.s3d=Some(Scene3D::new(&dv));
-        self.gpu=Some(Gpu{dev:dv,queue:qu,surf:sf,scfg:sc});
-        self.win=Some(w);
+        if self.win.is_some() {
+            return;
+        }
+        let w = Arc::new(
+            el.create_window(
+                WindowAttributes::default()
+                    .with_title("Forge Editor")
+                    .with_inner_size(winit::dpi::LogicalSize::new(1600, 900)),
+            )
+            .unwrap(),
+        );
+        let inst = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let sf = inst.create_surface(w.clone()).unwrap();
+        let ad = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&sf),
+            force_fallback_adapter: false,
+        }))
+        .unwrap();
+        println!("GPU: {}", ad.get_info().name);
+        let (dv, qu) = pollster::block_on(ad.request_device(&wgpu::DeviceDescriptor {
+            label: Some("ed"),
+            ..Default::default()
+        }))
+        .unwrap();
+        let dv = Arc::new(dv);
+        let qu = Arc::new(qu);
+        let caps = sf.get_capabilities(&ad);
+        let fmt = caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(caps.formats[0]);
+        let sz = w.inner_size();
+        let sc = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: fmt,
+            width: sz.width.max(1),
+            height: sz.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        sf.configure(&dv, &sc);
+        self.es = Some(egui_winit::State::new(
+            self.ectx.clone(),
+            egui::ViewportId::ROOT,
+            &w,
+            Some(w.scale_factor() as f32),
+            None,
+            Some(2048),
+        ));
+        self.er = Some(egui_wgpu::Renderer::new(
+            &dv,
+            fmt,
+            egui_wgpu::RendererOptions::default(),
+        ));
+        self.s3d = Some(Scene3D::new(&dv));
+        self.gpu = Some(Gpu {
+            dev: dv,
+            queue: qu,
+            surf: sf,
+            scfg: sc,
+        });
+        self.win = Some(w);
     }
-    fn window_event(&mut self,el:&ActiveEventLoop,_:WindowId,ev:WindowEvent) {
-        let Some(w)=self.win.as_ref() else{return};
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+        let Some(w) = self.win.as_ref() else { return };
 
         // Capture input events BEFORE passing to egui
         match &ev {
@@ -275,8 +1070,12 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if let Some(name) = key_name(code) {
                         match event.state {
-                            ElementState::Pressed => { self.keys_pressed.insert(name); }
-                            ElementState::Released => { self.keys_pressed.remove(name); }
+                            ElementState::Pressed => {
+                                self.keys_pressed.insert(name);
+                            }
+                            ElementState::Released => {
+                                self.keys_pressed.remove(name);
+                            }
                         }
                     }
                 }
@@ -284,8 +1083,12 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(id) = mouse_button_id(*button) {
                     match state {
-                        ElementState::Pressed => { self.mouse_buttons.insert(id); }
-                        ElementState::Released => { self.mouse_buttons.remove(&id); }
+                        ElementState::Pressed => {
+                            self.mouse_buttons.insert(id);
+                        }
+                        ElementState::Released => {
+                            self.mouse_buttons.remove(&id);
+                        }
                     }
                 }
             }
@@ -297,23 +1100,52 @@ impl ApplicationHandler for App {
                 }
                 self.last_cursor_pos = Some(pos);
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                match delta {
-                    MouseScrollDelta::LineDelta(_, y) => { self.scroll_delta += y; }
-                    MouseScrollDelta::PixelDelta(p) => { self.scroll_delta += p.y as f32 * 0.1; }
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    self.scroll_delta += y;
                 }
-            }
+                MouseScrollDelta::PixelDelta(p) => {
+                    self.scroll_delta += p.y as f32 * 0.1;
+                }
+            },
             _ => {}
         }
 
-        if let Some(s)=self.es.as_mut(){if s.on_window_event(w,&ev).consumed{return;}}
-        match ev { WindowEvent::CloseRequested=>el.exit(), WindowEvent::Resized(s)=>{if let Some(g)=self.gpu.as_mut(){g.scfg.width=s.width.max(1);g.scfg.height=s.height.max(1);g.surf.configure(&g.dev,&g.scfg);}} WindowEvent::RedrawRequested=>self.frame(), _=>{} }
+        if let Some(s) = self.es.as_mut() {
+            if s.on_window_event(w, &ev).consumed {
+                return;
+            }
+        }
+        match ev {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(s) => {
+                if let Some(g) = self.gpu.as_mut() {
+                    g.scfg.width = s.width.max(1);
+                    g.scfg.height = s.height.max(1);
+                    g.surf.configure(&g.dev, &g.scfg);
+                }
+            }
+            WindowEvent::RedrawRequested => self.frame(),
+            _ => {}
+        }
     }
-    fn about_to_wait(&mut self,_:&ActiveEventLoop){if let Some(w)=self.win.as_ref(){w.request_redraw();}}
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(w) = self.win.as_ref() {
+            w.request_redraw();
+        }
+    }
 }
 impl App {
     fn frame(&mut self) {
-        let(Some(w),Some(g),Some(st),Some(er),Some(s3d))=(self.win.as_ref(),self.gpu.as_ref(),self.es.as_mut(),self.er.as_mut(),self.s3d.as_mut()) else{return};
+        let (Some(w), Some(g), Some(st), Some(er), Some(s3d)) = (
+            self.win.as_ref(),
+            self.gpu.as_ref(),
+            self.es.as_mut(),
+            self.er.as_mut(),
+            self.s3d.as_mut(),
+        ) else {
+            return;
+        };
 
         // Compute delta time
         let now = std::time::Instant::now();
@@ -321,16 +1153,21 @@ impl App {
         self.last_frame_time = now;
 
         // Update camera with accumulated input
-        let viewport_hovered = self.ed.viewport.viewport_rect.map(|r| {
-            if let Some((cx, cy)) = self.last_cursor_pos {
-                let ppp = self.ectx.pixels_per_point();
-                let lx = cx / ppp;
-                let ly = cy / ppp;
-                r.contains(egui::pos2(lx, ly))
-            } else {
-                false
-            }
-        }).unwrap_or(false);
+        let viewport_hovered = self
+            .ed
+            .viewport
+            .viewport_rect
+            .map(|r| {
+                if let Some((cx, cy)) = self.last_cursor_pos {
+                    let ppp = self.ectx.pixels_per_point();
+                    let lx = cx / ppp;
+                    let ly = cy / ppp;
+                    r.contains(egui::pos2(lx, ly))
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
 
         self.cam.update(
             dt,
@@ -346,26 +1183,94 @@ impl App {
         self.scroll_delta = 0.0;
 
         self.ed.process_deferred(&mut self.world);
-        let ri=st.take_egui_input(w);
-        let fo=self.ectx.run(ri,|ctx|{self.ed.ui(ctx,&mut self.world);});
-        st.handle_platform_output(w,fo.platform_output);
-        let vs=self.ed.viewport_size(); s3d.resize(&g.dev,vs.0.max(64.0) as u32,vs.1.max(64.0) as u32);
-        if self.vtex.is_none(){let t=er.register_native_texture(&g.dev,&s3d.color_view,wgpu::FilterMode::Linear);self.vtex=Some(t);self.ed.set_viewport_texture(t);}
-        else if let Some(t)=self.vtex{er.update_egui_texture_from_wgpu_texture(&g.dev,&s3d.color_view,wgpu::FilterMode::Linear,t);}
-        let mut enc=g.dev.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:None});
-        s3d.draw(&g.dev,&g.queue,&mut enc, &self.cam, &self.world);
-        let st2=match g.surf.get_current_texture(){Ok(t)=>t,Err(_)=>return};
-        let sv=st2.texture.create_view(&Default::default());
-        let ppp=self.ectx.pixels_per_point();
-        let pr=self.ectx.tessellate(fo.shapes,ppp);
-        for(id,dl) in &fo.textures_delta.set{er.update_texture(&g.dev,&g.queue,*id,dl);}
-        let sd=egui_wgpu::ScreenDescriptor{size_in_pixels:[g.scfg.width,g.scfg.height],pixels_per_point:ppp};
-        er.update_buffers(&g.dev,&g.queue,&mut enc,&pr,&sd);
-        {let p=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:None,color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&sv,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.12,g:0.12,b:0.14,a:1.0}),store:wgpu::StoreOp::Store},depth_slice:None})],..Default::default()});
-        let mut p=p.forget_lifetime();er.render(&mut p,&pr,&sd);}
-        g.queue.submit(std::iter::once(enc.finish()));st2.present();
-        for id in &fo.textures_delta.free{er.free_texture(id);}
+
+        // TASK 2: Run physics update system
+        forge_physics::physics_update_system(&mut self.world);
+
+        let ri = st.take_egui_input(w);
+        let fo = self.ectx.run(ri, |ctx| {
+            self.ed.ui(ctx, &mut self.world);
+
+            if let Some(rect) = self.ed.viewport.viewport_rect {
+                let overlay = ViewportOverlayState {
+                    show_grid: self.ed.viewport.show_grid,
+                    show_gizmos: self.ed.viewport.show_gizmos,
+                    gizmo_mode: self.ed.viewport.gizmo_mode,
+                };
+                let selected_transform = self
+                    .ed
+                    .selection
+                    .primary()
+                    .and_then(|entity| self.world.get::<Transform>(entity).copied());
+                paint_viewport_overlays(ctx, rect, &self.cam, overlay, selected_transform);
+            }
+        });
+        st.handle_platform_output(w, fo.platform_output);
+        let vs = self.ed.viewport_size();
+        s3d.resize(&g.dev, vs.0.max(64.0) as u32, vs.1.max(64.0) as u32);
+        if self.vtex.is_none() {
+            let t = er.register_native_texture(&g.dev, &s3d.color_view, wgpu::FilterMode::Linear);
+            self.vtex = Some(t);
+            self.ed.set_viewport_texture(t);
+        } else if let Some(t) = self.vtex {
+            er.update_egui_texture_from_wgpu_texture(
+                &g.dev,
+                &s3d.color_view,
+                wgpu::FilterMode::Linear,
+                t,
+            );
+        }
+        let mut enc = g
+            .dev
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        s3d.draw(&g.dev, &g.queue, &mut enc, &self.cam, &self.world);
+        let st2 = match g.surf.get_current_texture() {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let sv = st2.texture.create_view(&Default::default());
+        let ppp = self.ectx.pixels_per_point();
+        let pr = self.ectx.tessellate(fo.shapes, ppp);
+        for (id, dl) in &fo.textures_delta.set {
+            er.update_texture(&g.dev, &g.queue, *id, dl);
+        }
+        let sd = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [g.scfg.width, g.scfg.height],
+            pixels_per_point: ppp,
+        };
+        er.update_buffers(&g.dev, &g.queue, &mut enc, &pr, &sd);
+        {
+            let p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &sv,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.12,
+                            g: 0.12,
+                            b: 0.14,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            let mut p = p.forget_lifetime();
+            er.render(&mut p, &pr, &sd);
+        }
+        g.queue.submit(std::iter::once(enc.finish()));
+        st2.present();
+        for id in &fo.textures_delta.free {
+            er.free_texture(id);
+        }
     }
 }
 
-fn main() { tracing_subscriber::fmt::init(); println!("Forge Editor starting..."); EventLoop::new().unwrap().run_app(&mut App::new()).unwrap(); }
+fn main() {
+    tracing_subscriber::fmt::init();
+    println!("Forge Editor starting...");
+    EventLoop::new().unwrap().run_app(&mut App::new()).unwrap();
+}

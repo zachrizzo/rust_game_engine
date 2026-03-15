@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// Standard vertex format: position + normal + UV.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bytemuck::Pod, bytemuck::Zeroable,
+)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -73,10 +75,26 @@ impl Mesh {
     pub fn plane(size: f32) -> Self {
         let h = size / 2.0;
         let vertices = vec![
-            Vertex { position: [-h, 0.0, -h], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
-            Vertex { position: [ h, 0.0, -h], normal: [0.0, 1.0, 0.0], uv: [1.0, 0.0] },
-            Vertex { position: [ h, 0.0,  h], normal: [0.0, 1.0, 0.0], uv: [1.0, 1.0] },
-            Vertex { position: [-h, 0.0,  h], normal: [0.0, 1.0, 0.0], uv: [0.0, 1.0] },
+            Vertex {
+                position: [-h, 0.0, -h],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+            },
+            Vertex {
+                position: [h, 0.0, -h],
+                normal: [0.0, 1.0, 0.0],
+                uv: [1.0, 0.0],
+            },
+            Vertex {
+                position: [h, 0.0, h],
+                normal: [0.0, 1.0, 0.0],
+                uv: [1.0, 1.0],
+            },
+            Vertex {
+                position: [-h, 0.0, h],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 1.0],
+            },
         ];
         let indices = vec![0, 1, 2, 2, 3, 0];
         Self { vertices, indices }
@@ -178,7 +196,7 @@ mod tests {
     fn cube_vertex_and_index_counts() {
         let cube = Mesh::cube();
         assert_eq!(cube.vertices.len(), 24); // 6 faces * 4 vertices
-        assert_eq!(cube.indices.len(), 36);  // 6 faces * 2 triangles * 3 indices
+        assert_eq!(cube.indices.len(), 36); // 6 faces * 2 triangles * 3 indices
     }
 
     #[test]
@@ -215,10 +233,9 @@ mod tests {
     fn sphere_normals_are_unit_length() {
         let sphere = Mesh::sphere(8, 4);
         for v in &sphere.vertices {
-            let len = (v.normal[0] * v.normal[0]
-                + v.normal[1] * v.normal[1]
-                + v.normal[2] * v.normal[2])
-                .sqrt();
+            let len =
+                (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2])
+                    .sqrt();
             // Pole normals are exactly unit; other normals should also be unit
             // (they are on a unit sphere before scaling)
             assert!(

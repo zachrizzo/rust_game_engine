@@ -461,9 +461,8 @@ impl ShaderStages {
     pub const VERTEX: Self = Self(wgpu::ShaderStages::VERTEX.bits());
     pub const FRAGMENT: Self = Self(wgpu::ShaderStages::FRAGMENT.bits());
     pub const COMPUTE: Self = Self(wgpu::ShaderStages::COMPUTE.bits());
-    pub const VERTEX_FRAGMENT: Self = Self(
-        wgpu::ShaderStages::VERTEX.bits() | wgpu::ShaderStages::FRAGMENT.bits(),
-    );
+    pub const VERTEX_FRAGMENT: Self =
+        Self(wgpu::ShaderStages::VERTEX.bits() | wgpu::ShaderStages::FRAGMENT.bits());
 
     pub fn to_wgpu(self) -> wgpu::ShaderStages {
         wgpu::ShaderStages::from_bits_truncate(self.0)

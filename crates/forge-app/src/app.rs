@@ -1,9 +1,7 @@
 //! The App — high-level builder for constructing and running a Forge engine application.
 
 use forge_core::Time;
-use forge_ecs::{
-    IntoSystem, Schedule, World, stage_label,
-};
+use forge_ecs::{IntoSystem, Schedule, World, stage_label};
 
 use crate::plugin::{Plugin, PluginGroup};
 use crate::runner::{DefaultRunner, Runner};
@@ -89,7 +87,8 @@ impl App {
 
     /// Adds a startup system that runs exactly once on the first update.
     pub fn add_startup_system<P>(&mut self, system: impl IntoSystem<P>) -> &mut Self {
-        self.schedule.add_system_to_stage(stage_label::FIRST, system);
+        self.schedule
+            .add_system_to_stage(stage_label::FIRST, system);
         self
     }
 

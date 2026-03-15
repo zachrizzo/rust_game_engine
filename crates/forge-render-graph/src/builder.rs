@@ -29,7 +29,9 @@ pub struct PassBuilder<'a> {
 impl<'a> PassBuilder<'a> {
     /// Create a new transient texture for this pass to write to.
     pub fn create_texture(&mut self, desc: TextureDesc) -> ResourceHandle {
-        let handle = self.graph.add_resource(ResourceData::TransientTexture(desc));
+        let handle = self
+            .graph
+            .add_resource(ResourceData::TransientTexture(desc));
         self.graph.passes[self.pass_index].writes.push(handle);
         handle
     }

@@ -17,10 +17,16 @@ pub trait RenderBackend: Send + Sync {
     fn create_buffer(&self, desc: &BufferDescriptor) -> ForgeResult<GpuBuffer>;
 
     /// Create a render pipeline from a descriptor.
-    fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor) -> ForgeResult<GpuRenderPipeline>;
+    fn create_render_pipeline(
+        &self,
+        desc: &RenderPipelineDescriptor,
+    ) -> ForgeResult<GpuRenderPipeline>;
 
     /// Create a compute pipeline from a descriptor.
-    fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor) -> ForgeResult<GpuComputePipeline>;
+    fn create_compute_pipeline(
+        &self,
+        desc: &ComputePipelineDescriptor,
+    ) -> ForgeResult<GpuComputePipeline>;
 
     /// Create a bind group from a descriptor.
     fn create_bind_group(&self, desc: &BindGroupDescriptor) -> ForgeResult<GpuBindGroup>;

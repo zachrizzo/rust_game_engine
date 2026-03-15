@@ -6,23 +6,54 @@ use serde::{Deserialize, Serialize};
 /// Commands the MCP server can send to the engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
-    LoadScene { path: String },
-    SaveScene { path: String },
+    LoadScene {
+        path: String,
+    },
+    SaveScene {
+        path: String,
+    },
     GetSceneTree,
-    SpawnEntity { name: String, components: Vec<serde_json::Value> },
-    DespawnEntity { name: String },
+    SpawnEntity {
+        name: String,
+        components: Vec<serde_json::Value>,
+    },
+    DespawnEntity {
+        name: String,
+    },
     ListEntities,
-    GetComponent { entity: String, component: String },
-    SetComponent { entity: String, component: String, data: serde_json::Value },
-    AddComponent { entity: String, component: String, data: serde_json::Value },
-    RemoveComponent { entity: String, component: String },
+    GetComponent {
+        entity: String,
+        component: String,
+    },
+    SetComponent {
+        entity: String,
+        component: String,
+        data: serde_json::Value,
+    },
+    AddComponent {
+        entity: String,
+        component: String,
+        data: serde_json::Value,
+    },
+    RemoveComponent {
+        entity: String,
+        component: String,
+    },
     ListComponentTypes,
-    ListAssets { asset_type: Option<String> },
+    ListAssets {
+        asset_type: Option<String>,
+    },
     Play,
     Stop,
-    Screenshot { output_path: String },
-    GetLogs { count: usize },
-    RunRhai { code: String },
+    Screenshot {
+        output_path: String,
+    },
+    GetLogs {
+        count: usize,
+    },
+    RunRhai {
+        code: String,
+    },
 }
 
 /// A response from the engine to the MCP server.
@@ -150,9 +181,9 @@ mod tests {
             let (cmd, resp_tx) = engine.recv().unwrap();
             assert!(matches!(cmd, EngineCommand::ListEntities));
             resp_tx
-                .send(EngineResponse::success(
-                    serde_json::json!(["Player", "Camera"]),
-                ))
+                .send(EngineResponse::success(serde_json::json!([
+                    "Player", "Camera"
+                ])))
                 .unwrap();
         });
 
@@ -219,10 +250,7 @@ mod tests {
     fn test_bridge_timeout() {
         let (mcp, _engine) = create_bridge();
         // Don't consume from engine side — should timeout
-        let response = mcp.send_timeout(
-            EngineCommand::Play,
-            std::time::Duration::from_millis(50),
-        );
+        let response = mcp.send_timeout(EngineCommand::Play, std::time::Duration::from_millis(50));
         assert!(!response.is_success());
         match response {
             EngineResponse::Error { code, .. } => assert_eq!(code, "timeout"),
@@ -241,7 +269,9 @@ mod tests {
                     assert_eq!(name, "Enemy");
                     assert_eq!(components.len(), 1);
                     resp_tx
-                        .send(EngineResponse::success(serde_json::json!({ "entity_id": 42 })))
+                        .send(EngineResponse::success(
+                            serde_json::json!({ "entity_id": 42 }),
+                        ))
                         .unwrap();
                 }
                 _ => panic!("Expected SpawnEntity"),

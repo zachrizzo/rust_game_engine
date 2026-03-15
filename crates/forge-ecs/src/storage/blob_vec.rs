@@ -28,16 +28,18 @@ impl BlobVec {
     ///
     /// # Safety
     /// `drop_fn` must correctly drop a value of the type this BlobVec stores.
-    pub unsafe fn new(item_layout: Layout, drop_fn: Option<unsafe fn(*mut u8)>, capacity: usize) -> Self {
+    pub unsafe fn new(
+        item_layout: Layout,
+        drop_fn: Option<unsafe fn(*mut u8)>,
+        capacity: usize,
+    ) -> Self {
         let capacity = capacity.max(1);
         let data = if item_layout.size() == 0 {
             NonNull::dangling()
         } else {
-            let array_layout = Layout::from_size_align(
-                item_layout.size() * capacity,
-                item_layout.align(),
-            )
-            .expect("invalid layout");
+            let array_layout =
+                Layout::from_size_align(item_layout.size() * capacity, item_layout.align())
+                    .expect("invalid layout");
             let ptr = unsafe { alloc(array_layout) };
             NonNull::new(ptr).expect("allocation failed")
         };

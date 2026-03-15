@@ -18,7 +18,11 @@ impl Column {
     ///
     /// # Safety
     /// `drop_fn` must correctly drop a value of the type this column stores.
-    pub unsafe fn new(item_layout: Layout, drop_fn: Option<unsafe fn(*mut u8)>, capacity: usize) -> Self {
+    pub unsafe fn new(
+        item_layout: Layout,
+        drop_fn: Option<unsafe fn(*mut u8)>,
+        capacity: usize,
+    ) -> Self {
         Self {
             data: unsafe { BlobVec::new(item_layout, drop_fn, capacity) },
             ticks: Vec::with_capacity(capacity),

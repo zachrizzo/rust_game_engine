@@ -95,10 +95,26 @@ impl TerrainComponent {
         let scale = self.config.height_scale;
         let cell_size = self.config.size / self.width as f32;
 
-        let hx0 = if x > 0 { self.get_height(x - 1, y) } else { self.get_height(x, y) };
-        let hx1 = if x < self.width - 1 { self.get_height(x + 1, y) } else { self.get_height(x, y) };
-        let hy0 = if y > 0 { self.get_height(x, y - 1) } else { self.get_height(x, y) };
-        let hy1 = if y < self.height - 1 { self.get_height(x, y + 1) } else { self.get_height(x, y) };
+        let hx0 = if x > 0 {
+            self.get_height(x - 1, y)
+        } else {
+            self.get_height(x, y)
+        };
+        let hx1 = if x < self.width - 1 {
+            self.get_height(x + 1, y)
+        } else {
+            self.get_height(x, y)
+        };
+        let hy0 = if y > 0 {
+            self.get_height(x, y - 1)
+        } else {
+            self.get_height(x, y)
+        };
+        let hy1 = if y < self.height - 1 {
+            self.get_height(x, y + 1)
+        } else {
+            self.get_height(x, y)
+        };
 
         let dx = (hx1 - hx0) * scale / (2.0 * cell_size);
         let dz = (hy1 - hy0) * scale / (2.0 * cell_size);

@@ -61,8 +61,8 @@ impl Default for SpotLight {
             color: [1.0, 1.0, 1.0],
             intensity: 200.0,
             range: 30.0,
-            inner_angle: std::f32::consts::FRAC_PI_6,  // 30 degrees
-            outer_angle: std::f32::consts::FRAC_PI_4,  // 45 degrees
+            inner_angle: std::f32::consts::FRAC_PI_6, // 30 degrees
+            outer_angle: std::f32::consts::FRAC_PI_4, // 45 degrees
         }
     }
 }

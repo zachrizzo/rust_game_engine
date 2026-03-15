@@ -2,8 +2,8 @@
 
 use std::marker::PhantomData;
 
+use crate::change_detection::Tick;
 use crate::component::{Component, Components};
-use crate::change_detection::{Tick};
 use crate::storage::archetype::Archetype;
 use crate::storage::table::Table;
 

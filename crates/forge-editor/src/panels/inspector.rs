@@ -59,21 +59,60 @@ impl InspectorPanel {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Position");
-                                changed |= ui.add(egui::DragValue::new(&mut pos[0]).speed(0.1).prefix("X: ")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut pos[1]).speed(0.1).prefix("Y: ")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut pos[2]).speed(0.1).prefix("Z: ")).changed();
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut pos[0]).speed(0.1).prefix("X: "))
+                                    .changed();
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut pos[1]).speed(0.1).prefix("Y: "))
+                                    .changed();
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut pos[2]).speed(0.1).prefix("Z: "))
+                                    .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Rotation");
-                                changed |= ui.add(egui::DragValue::new(&mut rot[0]).speed(0.5).prefix("X: ").suffix("°")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut rot[1]).speed(0.5).prefix("Y: ").suffix("°")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut rot[2]).speed(0.5).prefix("Z: ").suffix("°")).changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut rot[0])
+                                            .speed(0.5)
+                                            .prefix("X: ")
+                                            .suffix("°"),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut rot[1])
+                                            .speed(0.5)
+                                            .prefix("Y: ")
+                                            .suffix("°"),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut rot[2])
+                                            .speed(0.5)
+                                            .prefix("Z: ")
+                                            .suffix("°"),
+                                    )
+                                    .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Scale   ");
-                                changed |= ui.add(egui::DragValue::new(&mut scl[0]).speed(0.01).prefix("X: ")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut scl[1]).speed(0.01).prefix("Y: ")).changed();
-                                changed |= ui.add(egui::DragValue::new(&mut scl[2]).speed(0.01).prefix("Z: ")).changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut scl[0]).speed(0.01).prefix("X: "),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut scl[1]).speed(0.01).prefix("Y: "),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut scl[2]).speed(0.01).prefix("Z: "),
+                                    )
+                                    .changed();
                             });
                         });
 
@@ -131,9 +170,7 @@ impl InspectorPanel {
 
                     if fov_changed {
                         if let Some(cam) = world.get_mut::<Camera>(entity) {
-                            if let Projection::Perspective { ref mut fov, .. } =
-                                cam.projection
-                            {
+                            if let Projection::Perspective { ref mut fov, .. } = cam.projection {
                                 *fov = fov_deg.to_radians();
                             }
                         }
@@ -151,9 +188,7 @@ impl InspectorPanel {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Material:");
-                                ui.label(
-                                    mr.material.as_deref().unwrap_or("(none)"),
-                                );
+                                ui.label(mr.material.as_deref().unwrap_or("(none)"));
                             });
                         });
                 }
@@ -257,14 +292,25 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Shape:");
                                 let shape_str = match &col.shape {
-                                    ColliderShape::Ball { radius } => format!("Ball (r={:.2})", radius),
-                                    ColliderShape::Box { half_extents } => {
-                                        format!("Box ({:.2}, {:.2}, {:.2})", half_extents.x, half_extents.y, half_extents.z)
+                                    ColliderShape::Ball { radius } => {
+                                        format!("Ball (r={:.2})", radius)
                                     }
-                                    ColliderShape::Capsule { half_height, radius } => {
+                                    ColliderShape::Box { half_extents } => {
+                                        format!(
+                                            "Box ({:.2}, {:.2}, {:.2})",
+                                            half_extents.x, half_extents.y, half_extents.z
+                                        )
+                                    }
+                                    ColliderShape::Capsule {
+                                        half_height,
+                                        radius,
+                                    } => {
                                         format!("Capsule (h={:.2}, r={:.2})", half_height, radius)
                                     }
-                                    ColliderShape::Cylinder { half_height, radius } => {
+                                    ColliderShape::Cylinder {
+                                        half_height,
+                                        radius,
+                                    } => {
                                         format!("Cylinder (h={:.2}, r={:.2})", half_height, radius)
                                     }
                                 };
@@ -312,7 +358,12 @@ impl InspectorPanel {
                     }
                     if !world.has::<Script>(entity) {
                         if ui.button("Script").clicked() {
-                            world.insert(entity, Script { path: "scripts/new_script.rhai".to_string() });
+                            world.insert(
+                                entity,
+                                Script {
+                                    path: "scripts/new_script.rhai".to_string(),
+                                },
+                            );
                             ui.close();
                         }
                     }

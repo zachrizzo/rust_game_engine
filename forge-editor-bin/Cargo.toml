@@ -11,6 +11,7 @@ forge-ecs = { workspace = true }
 forge-math = { workspace = true }
 forge-renderer = { workspace = true }
 forge-scene = { workspace = true }
+forge-physics = { workspace = true }
 winit = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
