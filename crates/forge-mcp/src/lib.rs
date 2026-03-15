@@ -6,8 +6,10 @@
 
 pub mod bridge;
 pub mod server;
+pub mod tools;
 
 pub use bridge::{
-    create_bridge, EngineCommand, EngineBridgeHandle, EngineRequest, EngineResponse, McpBridge,
+    create_bridge, EngineCommand, EngineBridgeHandle, EngineResponse, McpBridge,
 };
-pub use server::ForgeMcpServer;
+pub use server::{ForgeServer, ServerInfo};
+pub use tools::McpTool;

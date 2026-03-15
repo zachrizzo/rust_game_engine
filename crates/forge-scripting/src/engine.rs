@@ -110,9 +110,9 @@ mod tests {
         // log function should not panic.
         let ast = engine.compile(r#"log("test message")"#).unwrap();
         let mut scope = rhai::Scope::new();
-        let _: rhai::Dynamic = engine
+        let _ = engine
             .engine
-            .eval_ast_with_scope(&mut scope, &ast)
+            .eval_ast_with_scope::<rhai::Dynamic>(&mut scope, &ast)
             .unwrap();
     }
 
@@ -137,7 +137,7 @@ mod tests {
             )
             .unwrap();
         let mut scope = rhai::Scope::new();
-        engine
+        let _ = engine
             .engine
             .eval_ast_with_scope::<rhai::Dynamic>(&mut scope, &ast)
             .unwrap();

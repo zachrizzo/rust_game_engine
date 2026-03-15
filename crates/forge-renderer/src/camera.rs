@@ -1,7 +1,8 @@
 //! Camera component — perspective and orthographic projection.
 
 use forge_ecs::Component;
-use glam::{Mat4, Vec3};
+use forge_math::Transform;
+use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
 /// Projection mode for a camera.
@@ -9,16 +10,13 @@ use serde::{Deserialize, Serialize};
 pub enum Projection {
     Perspective {
         /// Vertical field of view in radians.
-        fov_y: f32,
-        /// Aspect ratio (width / height).
-        aspect_ratio: f32,
+        fov: f32,
         /// Near clipping plane distance.
         near: f32,
         /// Far clipping plane distance.
         far: f32,
     },
     Orthographic {
-        /// Half-width of the orthographic view.
         left: f32,
         right: f32,
         bottom: f32,
@@ -31,46 +29,9 @@ pub enum Projection {
 impl Default for Projection {
     fn default() -> Self {
         Self::Perspective {
-            fov_y: std::f32::consts::FRAC_PI_4, // 45 degrees
-            aspect_ratio: 16.0 / 9.0,
+            fov: std::f32::consts::FRAC_PI_4, // 45 degrees
             near: 0.1,
             far: 1000.0,
-        }
-    }
-}
-
-impl Projection {
-    /// Build the projection matrix.
-    pub fn matrix(&self) -> Mat4 {
-        match *self {
-            Self::Perspective {
-                fov_y,
-                aspect_ratio,
-                near,
-                far,
-            } => Mat4::perspective_rh(fov_y, aspect_ratio, near, far),
-            Self::Orthographic {
-                left,
-                right,
-                bottom,
-                top,
-                near,
-                far,
-            } => Mat4::orthographic_rh(left, right, bottom, top, near, far),
-        }
-    }
-
-    /// Returns the near clipping plane distance.
-    pub fn near(&self) -> f32 {
-        match *self {
-            Self::Perspective { near, .. } | Self::Orthographic { near, .. } => near,
-        }
-    }
-
-    /// Returns the far clipping plane distance.
-    pub fn far(&self) -> f32 {
-        match *self {
-            Self::Perspective { far, .. } | Self::Orthographic { far, .. } => far,
         }
     }
 }
@@ -78,13 +39,8 @@ impl Projection {
 /// Camera component attached to an entity with a Transform.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Camera {
-    /// The projection mode.
     pub projection: Projection,
-    /// Render priority — cameras with lower priority render first.
-    pub priority: i32,
-    /// Whether this camera is active.
-    pub active: bool,
-    /// Clear color for this camera's render target.
+    pub is_active: bool,
     pub clear_color: [f32; 4],
 }
 
@@ -92,8 +48,7 @@ impl Default for Camera {
     fn default() -> Self {
         Self {
             projection: Projection::default(),
-            priority: 0,
-            active: true,
+            is_active: true,
             clear_color: [0.1, 0.1, 0.1, 1.0],
         }
     }
@@ -101,94 +56,71 @@ impl Default for Camera {
 
 impl Component for Camera {}
 
-impl Camera {
-    /// Create a perspective camera with the given FOV (in radians) and aspect ratio.
-    pub fn perspective(fov_y: f32, aspect_ratio: f32, near: f32, far: f32) -> Self {
-        Self {
-            projection: Projection::Perspective {
-                fov_y,
-                aspect_ratio,
-                near,
-                far,
-            },
-            ..Default::default()
+/// Build the view matrix from the camera entity's transform.
+pub fn view_matrix(transform: &Transform) -> Mat4 {
+    let forward = transform.forward();
+    let up = transform.up();
+    Mat4::look_to_rh(transform.translation, forward, up)
+}
+
+/// Build the projection matrix from a projection mode and viewport aspect ratio.
+pub fn projection_matrix(projection: &Projection, aspect: f32) -> Mat4 {
+    match *projection {
+        Projection::Perspective { fov, near, far } => {
+            Mat4::perspective_rh(fov, aspect, near, far)
         }
-    }
-
-    /// Create an orthographic camera.
-    pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
-        Self {
-            projection: Projection::Orthographic {
-                left,
-                right,
-                bottom,
-                top,
-                near,
-                far,
-            },
-            ..Default::default()
-        }
-    }
-
-    /// Build the projection matrix.
-    pub fn projection_matrix(&self) -> Mat4 {
-        self.projection.matrix()
-    }
-
-    /// Build the view matrix from a camera's world-space position, forward, and up vectors.
-    pub fn view_matrix(eye: Vec3, forward: Vec3, up: Vec3) -> Mat4 {
-        Mat4::look_to_rh(eye, forward, up)
-    }
-
-    /// Build the combined view-projection matrix.
-    pub fn view_projection_matrix(eye: Vec3, forward: Vec3, up: Vec3, projection: &Projection) -> Mat4 {
-        projection.matrix() * Self::view_matrix(eye, forward, up)
+        Projection::Orthographic {
+            left,
+            right,
+            bottom,
+            top,
+            near,
+            far,
+        } => Mat4::orthographic_rh(left, right, bottom, top, near, far),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     #[test]
     fn default_camera_is_perspective() {
         let cam = Camera::default();
         assert!(matches!(cam.projection, Projection::Perspective { .. }));
-        assert!(cam.active);
-        assert_eq!(cam.priority, 0);
+        assert!(cam.is_active);
     }
 
     #[test]
-    fn perspective_projection_matrix() {
+    fn perspective_projection_matrix_not_identity() {
         let proj = Projection::Perspective {
-            fov_y: std::f32::consts::FRAC_PI_4,
-            aspect_ratio: 16.0 / 9.0,
+            fov: std::f32::consts::FRAC_PI_4,
             near: 0.1,
             far: 1000.0,
         };
-        let mat = proj.matrix();
-        // Projection matrix should not be identity
-        assert_ne!(mat, Mat4::IDENTITY);
-        // Near/far accessors
-        assert!((proj.near() - 0.1).abs() < 1e-6);
-        assert!((proj.far() - 1000.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn orthographic_projection_matrix() {
-        let cam = Camera::orthographic(-10.0, 10.0, -10.0, 10.0, 0.1, 100.0);
-        assert!(matches!(cam.projection, Projection::Orthographic { .. }));
-        let mat = cam.projection_matrix();
+        let mat = projection_matrix(&proj, 16.0 / 9.0);
         assert_ne!(mat, Mat4::IDENTITY);
     }
 
     #[test]
-    fn view_matrix_look_forward() {
-        let eye = Vec3::new(0.0, 0.0, 5.0);
-        let forward = Vec3::NEG_Z;
-        let up = Vec3::Y;
-        let view = Camera::view_matrix(eye, forward, up);
-        // The view matrix should translate the eye to the origin
+    fn orthographic_projection_matrix_not_identity() {
+        let proj = Projection::Orthographic {
+            left: -10.0,
+            right: 10.0,
+            bottom: -10.0,
+            top: 10.0,
+            near: 0.1,
+            far: 100.0,
+        };
+        let mat = projection_matrix(&proj, 1.0);
+        assert_ne!(mat, Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn view_matrix_translates_eye_to_origin() {
+        let transform = Transform::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        let view = view_matrix(&transform);
         let transformed = view * glam::Vec4::new(0.0, 0.0, 5.0, 1.0);
         assert!((transformed.x).abs() < 1e-5);
         assert!((transformed.y).abs() < 1e-5);
@@ -196,8 +128,25 @@ mod tests {
     }
 
     #[test]
-    fn camera_serialization_roundtrip() {
-        let cam = Camera::perspective(1.0, 1.5, 0.5, 500.0);
+    fn perspective_fov_affects_matrix() {
+        let narrow = projection_matrix(
+            &Projection::Perspective { fov: 0.5, near: 0.1, far: 100.0 },
+            1.0,
+        );
+        let wide = projection_matrix(
+            &Projection::Perspective { fov: 1.5, near: 0.1, far: 100.0 },
+            1.0,
+        );
+        assert_ne!(narrow, wide);
+    }
+
+    #[test]
+    fn camera_serde_roundtrip() {
+        let cam = Camera {
+            projection: Projection::Perspective { fov: 1.0, near: 0.5, far: 500.0 },
+            is_active: true,
+            clear_color: [0.2, 0.3, 0.4, 1.0],
+        };
         let json = serde_json::to_string(&cam).unwrap();
         let deserialized: Camera = serde_json::from_str(&json).unwrap();
         assert_eq!(cam, deserialized);

@@ -7,7 +7,6 @@ forge-core = { workspace = true }
 forge-ecs = { workspace = true }
 forge-scene = { workspace = true }
 forge-asset = { workspace = true }
-rmcp = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

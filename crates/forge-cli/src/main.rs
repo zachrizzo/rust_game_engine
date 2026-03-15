@@ -60,14 +60,10 @@ enum Commands {
         command: SceneCommands,
     },
 
-    /// Start the MCP server for AI agent integration
+    /// MCP server for AI agent integration
     Mcp {
-        /// Path to the project directory
-        #[arg(short, long, default_value = ".")]
-        project: PathBuf,
-        /// Transport mode (stdio or http)
-        #[arg(short, long, default_value = "stdio")]
-        transport: String,
+        #[command(subcommand)]
+        command: McpCommands,
     },
 
     /// Asset pipeline utilities
@@ -79,13 +75,14 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum SceneCommands {
-    /// Validate a scene file
-    Validate {
-        /// Path to the .scene.ron file
+    /// List all .scene.ron files in a directory
+    List {
+        /// Directory to search (defaults to current directory)
+        #[arg(default_value = ".")]
         path: PathBuf,
     },
-    /// List entities in a scene file
-    List {
+    /// Inspect a scene file — parse and pretty-print its entities
+    Inspect {
         /// Path to the .scene.ron file
         path: PathBuf,
     },
@@ -93,6 +90,16 @@ enum SceneCommands {
     New {
         /// Path for the new scene file
         path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum McpCommands {
+    /// Start the MCP server on stdio
+    Start {
+        /// Path to the project directory
+        #[arg(short, long, default_value = ".")]
+        project: PathBuf,
     },
 }
 
@@ -122,14 +129,13 @@ fn main() -> Result<()> {
         Some(Commands::Editor { project }) => cmd_editor(&project)?,
         Some(Commands::Build { project, target }) => cmd_build(&project, &target)?,
         Some(Commands::Scene { command }) => match command {
-            SceneCommands::Validate { path } => cmd_scene_validate(&path)?,
             SceneCommands::List { path } => cmd_scene_list(&path)?,
+            SceneCommands::Inspect { path } => cmd_scene_inspect(&path)?,
             SceneCommands::New { path } => cmd_scene_new(&path)?,
         },
-        Some(Commands::Mcp {
-            project,
-            transport,
-        }) => cmd_mcp(&project, &transport)?,
+        Some(Commands::Mcp { command }) => match command {
+            McpCommands::Start { project } => cmd_mcp_start(&project)?,
+        },
         Some(Commands::Asset { command }) => match command {
             AssetCommands::List { path } => cmd_asset_list(&path)?,
             AssetCommands::Watch { path } => cmd_asset_watch(&path)?,
@@ -145,23 +151,69 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
+// ── forge new ──
+
+/// Creates a new project with the standard directory layout.
+pub fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
     let project_dir = path
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from(name));
 
     println!("Creating new Forge Engine project: {}", name);
 
-    // Create project structure
-    std::fs::create_dir_all(project_dir.join("assets/scenes"))?;
-    std::fs::create_dir_all(project_dir.join("assets/meshes"))?;
-    std::fs::create_dir_all(project_dir.join("assets/textures"))?;
-    std::fs::create_dir_all(project_dir.join("assets/scripts"))?;
-    std::fs::create_dir_all(project_dir.join("src"))?;
+    // Directory structure
+    std::fs::create_dir_all(project_dir.join("scenes"))?;
+    std::fs::create_dir_all(project_dir.join("scripts"))?;
+    std::fs::create_dir_all(project_dir.join("assets"))?;
 
-    // Create a default scene
-    let default_scene = format!(
-        r#"Scene(
+    // project.ron
+    let project_ron = format!(
+        r#"(
+    name: "{name}",
+    version: "0.1.0",
+    default_scene: "scenes/main.scene.ron",
+)
+"#
+    );
+    std::fs::write(project_dir.join("project.ron"), project_ron)?;
+
+    // CLAUDE.md — instructions for AI agents
+    let claude_md = format!(
+        r#"# {name}
+
+Forge Engine project.
+
+## Project structure
+- `project.ron` — project configuration
+- `scenes/` — scene files in RON format
+- `scripts/` — Rhai scripts
+- `assets/` — textures, meshes, audio
+
+## Working with the engine
+Use the MCP tools (`forge_*`) to interact with the running engine.
+Start the MCP server with: `forge mcp start`
+
+## Scene format
+Scenes use RON (Rusty Object Notation). Example:
+```ron
+Scene(
+    entities: [
+        (
+            name: "Player",
+            components: [
+                (type_name: "Transform", data: (x: 0.0, y: 1.0, z: 0.0)),
+            ],
+            children: [],
+        ),
+    ],
+)
+```
+"#
+    );
+    std::fs::write(project_dir.join("CLAUDE.md"), claude_md)?;
+
+    // Default scene
+    let main_scene = r#"Scene(
     entities: [
         (
             name: "Camera",
@@ -181,44 +233,51 @@ fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
         ),
     ],
 )
-"#
-    );
-    std::fs::write(
-        project_dir.join("assets/scenes/main.scene.ron"),
-        default_scene,
-    )?;
+"#;
+    std::fs::write(project_dir.join("scenes/main.scene.ron"), main_scene)?;
 
-    // Create project config
-    let config = format!(
-        r#"# Forge Engine project configuration
-[project]
-name = "{name}"
-version = "0.1.0"
-default_scene = "assets/scenes/main.scene.ron"
-"#
-    );
-    std::fs::write(project_dir.join("ForgeProject.toml"), config)?;
+    // Default Rhai script
+    let player_rhai = r#"// Player controller script
+fn on_update(dt) {
+    // Called every frame with delta time
+    // Use engine.get_component("Player", "Transform") to read state
+    // Use engine.set_component("Player", "Transform", #{x: 1.0}) to write state
+}
+
+fn on_start() {
+    print("Player script loaded!");
+}
+"#;
+    std::fs::write(project_dir.join("scripts/player.rhai"), player_rhai)?;
 
     println!("Project created at: {}", project_dir.display());
     println!();
+    println!("Created:");
+    println!("  {}/project.ron", project_dir.display());
+    println!("  {}/CLAUDE.md", project_dir.display());
+    println!("  {}/scenes/main.scene.ron", project_dir.display());
+    println!("  {}/scripts/player.rhai", project_dir.display());
+    println!("  {}/assets/", project_dir.display());
+    println!();
     println!("Next steps:");
     println!("  cd {}", project_dir.display());
-    println!("  forge editor      # Open the editor");
     println!("  forge run          # Run the game");
+    println!("  forge mcp start    # Start MCP server for AI agents");
 
     Ok(())
 }
 
+// ── forge run ──
+
 fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
-    let scene_path = scene.unwrap_or("assets/scenes/main.scene.ron");
+    let scene_path = scene.unwrap_or("scenes/main.scene.ron");
     println!("Running project: {}", project.display());
     println!("Loading scene: {}", scene_path);
 
-    // Validate the scene file exists
     let full_path = project.join(scene_path);
     if full_path.exists() {
-        let scene = forge_scene::load_scene(&full_path)
-            .context("Failed to load scene")?;
+        let scene =
+            forge_scene::load_scene(&full_path).context("Failed to load scene")?;
         println!("Scene loaded: {} entities", scene.entities.len());
     } else {
         println!("Warning: Scene file not found: {}", full_path.display());
@@ -244,20 +303,66 @@ fn cmd_build(project: &Path, target: &str) -> Result<()> {
     Ok(())
 }
 
-fn cmd_scene_validate(path: &Path) -> Result<()> {
-    let scene = forge_scene::load_scene(path)
-        .context(format!("Failed to parse scene: {}", path.display()))?;
-    println!("Scene is valid.");
-    println!("  Entities: {}", scene.entities.len());
-    for entity in &scene.entities {
-        print_entity(entity, 1);
+// ── forge scene ──
+
+/// Find and list all `.scene.ron` files recursively.
+fn cmd_scene_list(path: &Path) -> Result<()> {
+    let scenes = find_scene_files(path)?;
+    if scenes.is_empty() {
+        println!("No .scene.ron files found in {}", path.display());
+    } else {
+        println!("Scene files in {}:", path.display());
+        for scene_path in &scenes {
+            // Try to load and show entity count
+            match forge_scene::load_scene(scene_path) {
+                Ok(scene) => {
+                    println!(
+                        "  {} ({} entities)",
+                        scene_path.display(),
+                        scene.entities.len()
+                    );
+                }
+                Err(_) => {
+                    println!("  {} (parse error)", scene_path.display());
+                }
+            }
+        }
     }
     Ok(())
 }
 
-fn cmd_scene_list(path: &Path) -> Result<()> {
+/// Recursively find all .scene.ron files.
+fn find_scene_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut results = Vec::new();
+    if !dir.exists() {
+        return Ok(results);
+    }
+    if dir.is_file() {
+        if dir.to_string_lossy().ends_with(".scene.ron") {
+            results.push(dir.to_path_buf());
+        }
+        return Ok(results);
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            results.extend(find_scene_files(&path)?);
+        } else if path.to_string_lossy().ends_with(".scene.ron") {
+            results.push(path);
+        }
+    }
+    results.sort();
+    Ok(results)
+}
+
+/// Parse and pretty-print a scene file.
+fn cmd_scene_inspect(path: &Path) -> Result<()> {
     let scene = forge_scene::load_scene(path)
         .context(format!("Failed to parse scene: {}", path.display()))?;
+
+    println!("Scene: {} ({} top-level entities)", path.display(), scene.entities.len());
+    println!();
     for entity in &scene.entities {
         print_entity(entity, 0);
     }
@@ -266,29 +371,35 @@ fn cmd_scene_list(path: &Path) -> Result<()> {
 
 fn print_entity(entity: &forge_scene::EntityDescriptor, depth: usize) {
     let indent = "  ".repeat(depth);
-    let components: Vec<&str> = entity.components.iter().map(|c| c.type_name.as_str()).collect();
-    println!("{}[{}] components: {:?}", indent, entity.name, components);
+    println!("{}[{}]", indent, entity.name);
+    for comp in &entity.components {
+        println!("{}  - {}: {:?}", indent, comp.type_name, comp.data);
+    }
     for child in &entity.children {
         print_entity(child, depth + 1);
     }
 }
 
 fn cmd_scene_new(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let scene = forge_scene::Scene::new();
     forge_scene::save_scene(&scene, path)?;
     println!("Created empty scene: {}", path.display());
     Ok(())
 }
 
-fn cmd_mcp(project: &Path, transport: &str) -> Result<()> {
-    println!(
-        "Starting MCP server for project: {} (transport: {})",
-        project.display(),
-        transport
-    );
+// ── forge mcp ──
+
+fn cmd_mcp_start(project: &Path) -> Result<()> {
+    println!("Forge MCP server starting on stdio...");
+    println!("Project: {}", project.display());
     println!("(MCP server integration pending — bridge infrastructure ready)");
     Ok(())
 }
+
+// ── forge asset ──
 
 fn cmd_asset_list(path: &Path) -> Result<()> {
     if !path.exists() {
@@ -330,18 +441,109 @@ fn cmd_asset_watch(path: &Path) -> Result<()> {
     println!("Watching for asset changes in: {}", path.display());
     println!("Press Ctrl+C to stop.");
 
-    let watcher =
-        forge_asset::FileWatcher::new(path.to_path_buf()).context("Failed to start file watcher")?;
+    let watcher = forge_asset::FileWatcher::new(path.to_path_buf())
+        .context("Failed to start file watcher")?;
 
     loop {
         let events = watcher.poll_events();
         for event in &events {
-            println!(
-                "  [{:?}] {}",
-                event.kind,
-                event.path.display()
-            );
+            println!("  [{:?}] {}", event.kind, event.path.display());
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+// ── Tests ──
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_forge_new_creates_expected_files() {
+        let dir = std::env::temp_dir().join("forge_cli_test_new");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        cmd_new("test_game", Some(&dir)).unwrap();
+
+        // Verify all expected files exist
+        assert!(dir.join("project.ron").exists(), "project.ron missing");
+        assert!(dir.join("CLAUDE.md").exists(), "CLAUDE.md missing");
+        assert!(
+            dir.join("scenes/main.scene.ron").exists(),
+            "scenes/main.scene.ron missing"
+        );
+        assert!(
+            dir.join("scripts/player.rhai").exists(),
+            "scripts/player.rhai missing"
+        );
+        assert!(dir.join("assets").is_dir(), "assets/ dir missing");
+
+        // Verify project.ron content
+        let project_ron = std::fs::read_to_string(dir.join("project.ron")).unwrap();
+        assert!(project_ron.contains("test_game"));
+
+        // Verify the scene file is valid RON
+        let scene = forge_scene::load_scene(&dir.join("scenes/main.scene.ron")).unwrap();
+        assert!(scene.entities.len() >= 2); // Camera + DirectionalLight
+
+        // Verify CLAUDE.md mentions the project
+        let claude_md = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap();
+        assert!(claude_md.contains("test_game"));
+        assert!(claude_md.contains("forge mcp start"));
+
+        // Verify player.rhai content
+        let rhai = std::fs::read_to_string(dir.join("scripts/player.rhai")).unwrap();
+        assert!(rhai.contains("on_update"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_scene_list_finds_scene_files() {
+        let dir = std::env::temp_dir().join("forge_cli_test_scene_list");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        // Create some scene files
+        let scene = forge_scene::Scene::new();
+        forge_scene::save_scene(&scene, &dir.join("a.scene.ron")).unwrap();
+        forge_scene::save_scene(&scene, &dir.join("sub/b.scene.ron")).unwrap();
+
+        // Also create a non-scene file
+        std::fs::write(dir.join("readme.txt"), "hello").unwrap();
+
+        let found = find_scene_files(&dir).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|p| p.ends_with("a.scene.ron")));
+        assert!(found.iter().any(|p| p.ends_with("b.scene.ron")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_scene_inspect_parses_file() {
+        let dir = std::env::temp_dir().join("forge_cli_test_inspect");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let scene_path = dir.join("test.scene.ron");
+        let ron_str = r#"Scene(
+    entities: [
+        (
+            name: "Player",
+            components: [
+                (type_name: "Transform", data: (x: 0.0)),
+            ],
+            children: [],
+        ),
+    ],
+)"#;
+        std::fs::write(&scene_path, ron_str).unwrap();
+
+        // Should not error
+        cmd_scene_inspect(&scene_path).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

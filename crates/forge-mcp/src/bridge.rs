@@ -3,20 +3,13 @@
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
-/// A request from the MCP server to the engine.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineRequest {
-    pub id: u64,
-    pub command: EngineCommand,
-}
-
 /// Commands the MCP server can send to the engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
     LoadScene { path: String },
     SaveScene { path: String },
     GetSceneTree,
-    SpawnEntity { name: String, parent: Option<String> },
+    SpawnEntity { name: String, components: Vec<serde_json::Value> },
     DespawnEntity { name: String },
     ListEntities,
     GetComponent { entity: String, component: String },
@@ -24,133 +17,124 @@ pub enum EngineCommand {
     AddComponent { entity: String, component: String, data: serde_json::Value },
     RemoveComponent { entity: String, component: String },
     ListComponentTypes,
-    ListAssets,
+    ListAssets { asset_type: Option<String> },
     Play,
     Stop,
-    Screenshot,
+    Screenshot { output_path: String },
     GetLogs { count: usize },
-    GetPerformance,
-    RunRhai { script: String },
-    GetScriptErrors,
+    RunRhai { code: String },
 }
 
 /// A response from the engine to the MCP server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineResponse {
-    pub id: u64,
-    pub success: bool,
-    pub data: serde_json::Value,
-    pub error: Option<String>,
+pub enum EngineResponse {
+    Success(serde_json::Value),
+    Error {
+        code: String,
+        message: String,
+        suggestion: Option<String>,
+    },
 }
 
 impl EngineResponse {
-    pub fn ok(id: u64, data: serde_json::Value) -> Self {
-        Self {
-            id,
-            success: true,
-            data,
-            error: None,
+    /// Create a success response.
+    pub fn success(data: serde_json::Value) -> Self {
+        Self::Success(data)
+    }
+
+    /// Create an error response.
+    pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            suggestion: None,
         }
     }
 
-    pub fn err(id: u64, error: impl Into<String>) -> Self {
-        Self {
-            id,
-            success: false,
-            data: serde_json::Value::Null,
-            error: Some(error.into()),
+    /// Create an error response with a suggestion.
+    pub fn error_with_suggestion(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        suggestion: impl Into<String>,
+    ) -> Self {
+        Self::Error {
+            code: code.into(),
+            message: message.into(),
+            suggestion: Some(suggestion.into()),
         }
+    }
+
+    /// Returns true if this is a success response.
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Success(_))
     }
 }
 
-/// The MCP bridge provides two-way communication between the MCP server and engine.
-///
-/// The MCP server sends `EngineRequest`s and receives `EngineResponse`s.
-/// The engine receives requests and sends back responses.
+/// A request bundled with its oneshot response sender.
+pub type BridgeRequest = (EngineCommand, crossbeam_channel::Sender<EngineResponse>);
+
+/// The MCP-side bridge — sends commands and receives responses.
 pub struct McpBridge {
-    /// Send requests to the engine.
-    pub request_tx: Sender<EngineRequest>,
-    /// Receive responses from the engine.
-    pub response_rx: Receiver<EngineResponse>,
+    pub command_tx: Sender<BridgeRequest>,
 }
 
-/// The engine-side handle of the MCP bridge.
+/// The engine-side handle — receives commands and sends responses.
 pub struct EngineBridgeHandle {
-    /// Receive requests from the MCP server.
-    pub request_rx: Receiver<EngineRequest>,
-    /// Send responses back to the MCP server.
-    pub response_tx: Sender<EngineResponse>,
+    pub command_rx: Receiver<BridgeRequest>,
 }
 
 /// Create a connected pair of (McpBridge, EngineBridgeHandle).
 pub fn create_bridge() -> (McpBridge, EngineBridgeHandle) {
-    let (req_tx, req_rx) = crossbeam_channel::unbounded();
-    let (resp_tx, resp_rx) = crossbeam_channel::unbounded();
-
-    let mcp_side = McpBridge {
-        request_tx: req_tx,
-        response_rx: resp_rx,
-    };
-
-    let engine_side = EngineBridgeHandle {
-        request_rx: req_rx,
-        response_tx: resp_tx,
-    };
-
-    (mcp_side, engine_side)
+    let (tx, rx) = crossbeam_channel::unbounded();
+    (
+        McpBridge { command_tx: tx },
+        EngineBridgeHandle { command_rx: rx },
+    )
 }
 
 impl McpBridge {
-    /// Send a request to the engine and wait for the response.
-    pub fn send_request(&self, command: EngineCommand) -> EngineResponse {
-        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        let request = EngineRequest { id, command };
-        let _ = self.request_tx.send(request);
-
-        // Wait for matching response
-        // In a real engine this would be async; for now we block.
-        loop {
-            match self.response_rx.recv() {
-                Ok(response) if response.id == id => return response,
-                Ok(_) => continue, // not our response, skip
-                Err(_) => {
-                    return EngineResponse::err(id, "Bridge channel closed");
-                }
-            }
+    /// Send a command to the engine and block until the response arrives.
+    pub fn send(&self, command: EngineCommand) -> EngineResponse {
+        let (resp_tx, resp_rx) = crossbeam_channel::bounded(1);
+        if self.command_tx.send((command, resp_tx)).is_err() {
+            return EngineResponse::error("bridge_closed", "Engine bridge channel is closed");
         }
+        resp_rx
+            .recv()
+            .unwrap_or_else(|_| EngineResponse::error("bridge_closed", "Response channel dropped"))
     }
 
-    /// Send a request and wait with a timeout.
-    pub fn send_request_timeout(
+    /// Send a command with a timeout.
+    pub fn send_timeout(
         &self,
         command: EngineCommand,
         timeout: std::time::Duration,
     ) -> EngineResponse {
-        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
-        let request = EngineRequest { id, command };
-        let _ = self.request_tx.send(request);
-
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return EngineResponse::err(id, "Request timed out");
+        let (resp_tx, resp_rx) = crossbeam_channel::bounded(1);
+        if self.command_tx.send((command, resp_tx)).is_err() {
+            return EngineResponse::error("bridge_closed", "Engine bridge channel is closed");
+        }
+        match resp_rx.recv_timeout(timeout) {
+            Ok(resp) => resp,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                EngineResponse::error("timeout", "Engine did not respond in time")
             }
-            match self.response_rx.recv_timeout(remaining) {
-                Ok(response) if response.id == id => return response,
-                Ok(_) => continue,
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    return EngineResponse::err(id, "Request timed out");
-                }
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                    return EngineResponse::err(id, "Bridge channel closed");
-                }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                EngineResponse::error("bridge_closed", "Response channel dropped")
             }
         }
+    }
+}
+
+impl EngineBridgeHandle {
+    /// Try to receive a pending command (non-blocking).
+    pub fn try_recv(&self) -> Option<(EngineCommand, crossbeam_channel::Sender<EngineResponse>)> {
+        self.command_rx.try_recv().ok()
+    }
+
+    /// Block until a command arrives.
+    pub fn recv(&self) -> Option<(EngineCommand, crossbeam_channel::Sender<EngineResponse>)> {
+        self.command_rx.recv().ok()
     }
 }
 
@@ -162,22 +146,24 @@ mod tests {
     fn test_bridge_roundtrip() {
         let (mcp, engine) = create_bridge();
 
-        // Spawn a thread to simulate the engine side
         let handle = std::thread::spawn(move || {
-            let req = engine.request_rx.recv().unwrap();
-            assert!(matches!(req.command, EngineCommand::ListEntities));
-            engine
-                .response_tx
-                .send(EngineResponse::ok(
-                    req.id,
+            let (cmd, resp_tx) = engine.recv().unwrap();
+            assert!(matches!(cmd, EngineCommand::ListEntities));
+            resp_tx
+                .send(EngineResponse::success(
                     serde_json::json!(["Player", "Camera"]),
                 ))
                 .unwrap();
         });
 
-        let response = mcp.send_request(EngineCommand::ListEntities);
-        assert!(response.success);
-        assert_eq!(response.data, serde_json::json!(["Player", "Camera"]));
+        let response = mcp.send(EngineCommand::ListEntities);
+        assert!(response.is_success());
+        match response {
+            EngineResponse::Success(data) => {
+                assert_eq!(data, serde_json::json!(["Player", "Camera"]));
+            }
+            _ => panic!("Expected success"),
+        }
 
         handle.join().unwrap();
     }
@@ -187,19 +173,86 @@ mod tests {
         let (mcp, engine) = create_bridge();
 
         let handle = std::thread::spawn(move || {
-            let req = engine.request_rx.recv().unwrap();
-            engine
-                .response_tx
-                .send(EngineResponse::err(req.id, "Scene not found"))
+            let (_, resp_tx) = engine.recv().unwrap();
+            resp_tx
+                .send(EngineResponse::error("not_found", "Scene not found"))
                 .unwrap();
         });
 
-        let response = mcp.send_request(EngineCommand::LoadScene {
+        let response = mcp.send(EngineCommand::LoadScene {
             path: "missing.ron".to_string(),
         });
-        assert!(!response.success);
-        assert_eq!(response.error.as_deref(), Some("Scene not found"));
+        assert!(!response.is_success());
+        match response {
+            EngineResponse::Error { code, message, .. } => {
+                assert_eq!(code, "not_found");
+                assert_eq!(message, "Scene not found");
+            }
+            _ => panic!("Expected error"),
+        }
 
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_bridge_error_with_suggestion() {
+        let resp = EngineResponse::error_with_suggestion(
+            "invalid_component",
+            "Component 'Transfrom' not found",
+            "Did you mean 'Transform'?",
+        );
+        match resp {
+            EngineResponse::Error {
+                code,
+                message,
+                suggestion,
+            } => {
+                assert_eq!(code, "invalid_component");
+                assert_eq!(message, "Component 'Transfrom' not found");
+                assert_eq!(suggestion.as_deref(), Some("Did you mean 'Transform'?"));
+            }
+            _ => panic!("Expected error"),
+        }
+    }
+
+    #[test]
+    fn test_bridge_timeout() {
+        let (mcp, _engine) = create_bridge();
+        // Don't consume from engine side — should timeout
+        let response = mcp.send_timeout(
+            EngineCommand::Play,
+            std::time::Duration::from_millis(50),
+        );
+        assert!(!response.is_success());
+        match response {
+            EngineResponse::Error { code, .. } => assert_eq!(code, "timeout"),
+            _ => panic!("Expected timeout error"),
+        }
+    }
+
+    #[test]
+    fn test_bridge_spawn_entity_command() {
+        let (mcp, engine) = create_bridge();
+
+        let handle = std::thread::spawn(move || {
+            let (cmd, resp_tx) = engine.recv().unwrap();
+            match cmd {
+                EngineCommand::SpawnEntity { name, components } => {
+                    assert_eq!(name, "Enemy");
+                    assert_eq!(components.len(), 1);
+                    resp_tx
+                        .send(EngineResponse::success(serde_json::json!({ "entity_id": 42 })))
+                        .unwrap();
+                }
+                _ => panic!("Expected SpawnEntity"),
+            }
+        });
+
+        let response = mcp.send(EngineCommand::SpawnEntity {
+            name: "Enemy".to_string(),
+            components: vec![serde_json::json!({"type": "Transform", "x": 0.0})],
+        });
+        assert!(response.is_success());
         handle.join().unwrap();
     }
 }
