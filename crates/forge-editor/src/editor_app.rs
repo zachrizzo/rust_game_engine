@@ -1,5 +1,7 @@
 //! EditorApp — main editor state with egui dock integration.
 
+use std::path::PathBuf;
+
 use egui_dock::DockState;
 
 use crate::command::UndoStack;
@@ -14,6 +16,17 @@ use forge_ecs::World;
 use forge_math::Transform;
 use forge_renderer::{Camera, DirectionalLight};
 use forge_scene::EntityName;
+
+/// Deferred actions that need to happen outside the UI frame.
+#[derive(Default)]
+pub struct PendingActions {
+    pub new_scene: bool,
+    pub save_scene: bool,
+    pub open_scene: bool,
+    /// If a file dialog returned a path, store it here.
+    pub open_scene_path: Option<PathBuf>,
+    pub save_scene_path: Option<PathBuf>,
+}
 
 /// The main editor application state.
 ///
@@ -35,8 +48,10 @@ pub struct EditorApp {
     pub profiler: ProfilerPanel,
 
     /// Pending editor actions to process after the UI frame.
-    pub pending_new_scene: bool,
-    pub pending_save_scene: bool,
+    pub pending: PendingActions,
+
+    /// The path of the currently loaded scene file, if any.
+    pub current_scene_path: Option<PathBuf>,
 }
 
 impl EditorApp {
@@ -52,8 +67,8 @@ impl EditorApp {
             asset_browser: AssetBrowserPanel::new(),
             console: ConsolePanel::new(),
             profiler: ProfilerPanel::new(),
-            pending_new_scene: false,
-            pending_save_scene: false,
+            pending: PendingActions::default(),
+            current_scene_path: None,
         }
     }
 
@@ -69,20 +84,16 @@ impl EditorApp {
     /// +-------------------+--------------------------+
     /// ```
     fn default_layout() -> DockState<EditorTab> {
-        // Start with the viewport as the main surface.
         let mut dock_state = DockState::new(vec![EditorTab::Viewport]);
 
         let surface = dock_state.main_surface_mut();
 
-        // Split the root to create a left panel for Scene Hierarchy.
         let [_left, center] =
             surface.split_left(egui_dock::NodeIndex::root(), 0.2, vec![EditorTab::SceneHierarchy]);
 
-        // Split the center to create a right panel for Inspector.
         let [center, _right] =
             surface.split_right(center, 0.75, vec![EditorTab::Inspector]);
 
-        // Split the center bottom for Asset Browser, Console, Profiler.
         let [_center_top, _bottom] = surface.split_below(
             center,
             0.7,
@@ -94,8 +105,6 @@ impl EditorApp {
 
     /// Set up a new default scene in the world (camera + directional light).
     pub fn new_scene(world: &mut World) {
-        // Clear existing entities by creating a fresh world.
-        // We swap out the world contents with a new world.
         *world = World::new();
 
         // Spawn default camera.
@@ -115,6 +124,19 @@ impl EditorApp {
         world.insert(light_entity, DirectionalLight::default());
     }
 
+    /// Get the viewport panel size (for offscreen render target sizing).
+    pub fn viewport_size(&self) -> (f32, f32) {
+        self.viewport
+            .viewport_rect
+            .map(|r| (r.width(), r.height()))
+            .unwrap_or((800.0, 600.0))
+    }
+
+    /// Set the viewport texture ID (from offscreen render target).
+    pub fn set_viewport_texture(&mut self, tex_id: egui::TextureId) {
+        self.viewport.texture_id = Some(tex_id);
+    }
+
     /// Render the editor UI using egui_dock. Call this from your egui frame.
     pub fn ui(&mut self, ctx: &egui::Context, world: &mut World) {
         // Top menu bar.
@@ -122,14 +144,15 @@ impl EditorApp {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New Scene").clicked() {
-                        self.pending_new_scene = true;
+                        self.pending.new_scene = true;
                         ui.close();
                     }
                     if ui.button("Open Scene...").clicked() {
+                        self.pending.open_scene = true;
                         ui.close();
                     }
                     if ui.button("Save Scene").clicked() {
-                        self.pending_save_scene = true;
+                        self.pending.save_scene = true;
                         ui.close();
                     }
                     ui.separator();
@@ -165,7 +188,6 @@ impl EditorApp {
                 ui.menu_button("View", |ui| {
                     for tab in EditorTab::all() {
                         if ui.button(tab.label()).clicked() {
-                            // Re-add the tab if it was closed.
                             ui.close();
                         }
                     }
@@ -176,10 +198,7 @@ impl EditorApp {
         // Status bar.
         egui::TopBottomPanel::bottom("editor_status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Selected: {}",
-                    self.selection.count()
-                ));
+                ui.label(format!("Selected: {}", self.selection.count()));
                 ui.separator();
                 ui.label(format!(
                     "Undo: {} | Redo: {}",
@@ -188,10 +207,19 @@ impl EditorApp {
                 ));
                 ui.separator();
                 ui.label(format!("Entities: {}", world.entity_count()));
+                if let Some(ref path) = self.current_scene_path {
+                    ui.separator();
+                    ui.label(format!(
+                        "Scene: {}",
+                        path.file_name()
+                            .map(|f| f.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    ));
+                }
             });
         });
 
-        // Central dock area — we need to use a TabViewer.
+        // Central dock area.
         let mut tab_viewer = EditorTabViewer {
             viewport: &mut self.viewport,
             scene_hierarchy: &mut self.scene_hierarchy,
@@ -206,27 +234,148 @@ impl EditorApp {
         egui_dock::DockArea::new(&mut self.dock_state)
             .style(egui_dock::Style::from_egui(ctx.style().as_ref()))
             .show(ctx, &mut tab_viewer);
-
-        // Process deferred actions.
-        if self.pending_new_scene {
-            self.pending_new_scene = false;
-            // world was borrowed above, we need to use tab_viewer.world
-            // But tab_viewer is dropped by now, so we can access world again.
-        }
     }
 
     /// Process deferred actions that need mutable world access outside the UI frame.
     pub fn process_deferred(&mut self, world: &mut World) {
-        if self.pending_new_scene {
-            self.pending_new_scene = false;
+        if self.pending.new_scene {
+            self.pending.new_scene = false;
             Self::new_scene(world);
             self.selection.clear();
             self.undo_stack.clear();
+            self.current_scene_path = None;
+            tracing::info!("Created new scene");
         }
-        if self.pending_save_scene {
-            self.pending_save_scene = false;
-            // Serialize world to RON and log it.
-            tracing::info!("Save Scene requested (not yet connected to file dialog)");
+
+        if self.pending.open_scene {
+            self.pending.open_scene = false;
+            let path = rfd::FileDialog::new()
+                .add_filter("Scene files", &["ron", "scene"])
+                .add_filter("All files", &["*"])
+                .set_title("Open Scene")
+                .pick_file();
+            if let Some(path) = path {
+                self.pending.open_scene_path = Some(path);
+            }
+        }
+
+        if let Some(path) = self.pending.open_scene_path.take() {
+            match forge_scene::load_scene(&path) {
+                Ok(scene) => {
+                    *world = World::new();
+                    let spawner = forge_scene::SceneSpawner::new();
+                    match spawner.spawn_scene(world, &scene) {
+                        Ok(roots) => {
+                            self.selection.clear();
+                            self.undo_stack.clear();
+                            self.current_scene_path = Some(path.clone());
+                            tracing::info!(
+                                "Loaded scene '{}' ({} root entities)",
+                                path.display(),
+                                roots.len()
+                            );
+                        }
+                        Err(e) => {
+                            tracing::error!("Failed to spawn scene: {}", e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!("Failed to load scene '{}': {}", path.display(), e);
+                }
+            }
+        }
+
+        if self.pending.save_scene {
+            self.pending.save_scene = false;
+            // If we already have a path, save there; otherwise show Save As dialog.
+            let path = if let Some(ref existing) = self.current_scene_path {
+                Some(existing.clone())
+            } else {
+                rfd::FileDialog::new()
+                    .add_filter("Scene files", &["ron"])
+                    .set_title("Save Scene As")
+                    .set_file_name("scene.ron")
+                    .save_file()
+            };
+
+            if let Some(path) = path {
+                self.pending.save_scene_path = Some(path);
+            }
+        }
+
+        if let Some(path) = self.pending.save_scene_path.take() {
+            // Build a Scene from the world by collecting named entities.
+            use forge_ecs::QueryState;
+            use forge_scene::{ComponentDescriptor, EntityDescriptor, Scene};
+
+            let mut entities = Vec::new();
+            let mut query = QueryState::<(forge_ecs::Entity, &EntityName)>::new(world);
+            let named: Vec<_> = query.collect(world);
+
+            for (entity, name) in &named {
+                let mut desc = EntityDescriptor::new(&name.0);
+
+                // Serialize Transform if present.
+                if let Some(t) = world.get::<Transform>(*entity) {
+                    if let Ok(data) = ron::to_string(t) {
+                        if let Ok(cd) = ComponentDescriptor::from_ron_str("Transform", &data) {
+                            desc = desc.with_component(cd);
+                        }
+                    }
+                }
+
+                // Serialize Camera if present.
+                if let Some(c) = world.get::<Camera>(*entity) {
+                    if let Ok(data) = ron::to_string(c) {
+                        if let Ok(cd) = ComponentDescriptor::from_ron_str("Camera", &data) {
+                            desc = desc.with_component(cd);
+                        }
+                    }
+                }
+
+                // Serialize DirectionalLight if present.
+                if let Some(dl) = world.get::<DirectionalLight>(*entity) {
+                    if let Ok(data) = ron::to_string(dl) {
+                        if let Ok(cd) =
+                            ComponentDescriptor::from_ron_str("DirectionalLight", &data)
+                        {
+                            desc = desc.with_component(cd);
+                        }
+                    }
+                }
+
+                // Serialize MeshRenderer if present.
+                if let Some(mr) = world.get::<forge_renderer::MeshRenderer>(*entity) {
+                    if let Ok(data) = ron::to_string(mr) {
+                        if let Ok(cd) = ComponentDescriptor::from_ron_str("MeshRenderer", &data) {
+                            desc = desc.with_component(cd);
+                        }
+                    }
+                }
+
+                // Serialize PointLight if present.
+                if let Some(pl) = world.get::<forge_renderer::PointLight>(*entity) {
+                    if let Ok(data) = ron::to_string(pl) {
+                        if let Ok(cd) = ComponentDescriptor::from_ron_str("PointLight", &data) {
+                            desc = desc.with_component(cd);
+                        }
+                    }
+                }
+
+                entities.push(desc);
+            }
+
+            let scene = Scene::with_entities(entities);
+            match forge_scene::save_scene(&scene, &path) {
+                Ok(()) => {
+                    self.current_scene_path = Some(path.clone());
+                    tracing::info!("Saved scene to '{}'", path.display());
+                }
+                Err(e) => {
+                    tracing::error!("Failed to save scene to '{}': {}", path.display(), e);
+                }
+            }
         }
     }
 }
@@ -285,7 +434,6 @@ mod tests {
     #[test]
     fn test_default_layout_has_tabs() {
         let editor = EditorApp::new();
-        // The dock state should contain all 6 tab types.
         let mut found_tabs = std::collections::HashSet::new();
         for (_surface_idx, node) in editor.dock_state.iter_all_nodes() {
             if let Some(tabs) = node.tabs() {

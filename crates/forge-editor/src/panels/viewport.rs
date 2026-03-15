@@ -1,12 +1,6 @@
 //! Viewport panel — displays the 3D scene render via offscreen texture.
 
-/// Gizmo operation mode for the viewport toolbar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GizmoMode {
-    Translate,
-    Rotate,
-    Scale,
-}
+use forge_renderer::GizmoMode;
 
 /// State for the viewport panel.
 pub struct ViewportPanel {

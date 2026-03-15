@@ -9,6 +9,7 @@ path = "src/main.rs"
 forge-editor = { workspace = true }
 forge-ecs = { workspace = true }
 forge-math = { workspace = true }
+forge-renderer = { workspace = true }
 forge-scene = { workspace = true }
 winit = { workspace = true }
 egui = { workspace = true }
@@ -16,4 +17,7 @@ egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+forge-render-backend = { workspace = true }
 pollster = "0.4"
