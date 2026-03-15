@@ -1,0 +1,15 @@
+//! Editor panel rendering stubs.
+
+pub mod asset_browser;
+pub mod console;
+pub mod inspector;
+pub mod profiler;
+pub mod scene_hierarchy;
+pub mod viewport;
+
+pub use asset_browser::AssetBrowserPanel;
+pub use console::ConsolePanel;
+pub use inspector::InspectorPanel;
+pub use profiler::ProfilerPanel;
+pub use scene_hierarchy::SceneHierarchyPanel;
+pub use viewport::ViewportPanel;

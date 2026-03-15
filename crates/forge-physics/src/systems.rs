@@ -11,26 +11,23 @@ use crate::physics_world::PhysicsWorld;
 /// Inserts physics bodies for entities that have RigidBody + Collider components
 /// but are not yet registered in the PhysicsWorld.
 pub fn insert_physics_bodies(world: &mut World) {
-    // Collect entities that need physics bodies.
     let mut to_insert: Vec<(forge_ecs::Entity, RigidBody, Collider, Vec3)> = Vec::new();
 
-    // Iterate all entities that have RigidBody, Collider, and Transform.
-    let mut query =
-        forge_ecs::QueryState::<(forge_ecs::Entity, &RigidBody, &Collider, &Transform)>::new(
-            world,
-        );
+    {
+        let mut query =
+            forge_ecs::QueryState::<(forge_ecs::Entity, &RigidBody, &Collider, &Transform)>::new(
+                world,
+            );
 
-    let physics_world = world.resource::<PhysicsWorld>();
-
-    query.for_each(world, |(entity, rb, collider, transform)| {
-        if let Some(pw) = &physics_world {
-            if !pw.contains(entity) {
-                to_insert.push((entity, rb.clone(), collider.clone(), transform.translation));
-            }
+        if let Some(pw) = world.resource::<PhysicsWorld>() {
+            query.for_each(world, |(entity, rb, collider, transform)| {
+                if !pw.contains(entity) {
+                    to_insert.push((entity, rb.clone(), collider.clone(), transform.translation));
+                }
+            });
         }
-    });
+    }
 
-    // Now insert them into the physics world.
     if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
         for (entity, rb, collider, pos) in to_insert {
             tracing::debug!(?entity, "Inserting physics body");
@@ -43,10 +40,13 @@ pub fn insert_physics_bodies(world: &mut World) {
 pub fn sync_transforms_to_physics(world: &mut World) {
     let mut updates: Vec<(forge_ecs::Entity, Vec3)> = Vec::new();
 
-    let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &Transform, &RigidBody)>::new(world);
-    query.for_each(world, |(entity, transform, _rb)| {
-        updates.push((entity, transform.translation));
-    });
+    {
+        let mut query =
+            forge_ecs::QueryState::<(forge_ecs::Entity, &Transform, &RigidBody)>::new(world);
+        query.for_each(world, |(entity, transform, _rb)| {
+            updates.push((entity, transform.translation));
+        });
+    }
 
     if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
         for (entity, translation) in updates {
@@ -57,7 +57,6 @@ pub fn sync_transforms_to_physics(world: &mut World) {
 
 /// Runs the Rapier physics pipeline step.
 pub fn step_physics(world: &mut World) {
-    // Apply external forces and impulses before stepping.
     let mut forces: Vec<(forge_ecs::Entity, Vec3, Vec3)> = Vec::new();
     let mut impulses: Vec<(forge_ecs::Entity, Vec3, Vec3)> = Vec::new();
 
@@ -94,38 +93,51 @@ pub fn step_physics(world: &mut World) {
 
 /// Pulls Rapier positions back to ECS Transform components.
 pub fn sync_physics_to_transforms(world: &mut World) {
-    let mut updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
+    // Collect transform and velocity updates from the physics world.
+    let mut transform_updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
+    let mut velocity_updates: Vec<(forge_ecs::Entity, Vec3, Vec3)> = Vec::new();
 
-    // Read positions from the physics world.
-    if let Some(pw) = world.resource::<PhysicsWorld>() {
-        let mut query =
-            forge_ecs::QueryState::<(forge_ecs::Entity, &RigidBody)>::new(world);
-        query.for_each(world, |(entity, _rb)| {
-            if let Some(translation) = pw.get_body_translation(entity) {
-                let rotation = pw.get_body_rotation(entity).unwrap_or(glam::Quat::IDENTITY);
-                updates.push((entity, translation, rotation));
-            }
-        });
+    {
+        let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &RigidBody)>::new(world);
+
+        if let Some(pw) = world.resource::<PhysicsWorld>() {
+            query.for_each(world, |(entity, _rb)| {
+                if let Some(handle) = pw.entity_to_body.get(&entity) {
+                    if let Some(body) = pw.rigid_body_set.get(*handle) {
+                        let t = body.translation();
+                        let r = body.rotation();
+                        transform_updates.push((
+                            entity,
+                            Vec3::new(t.x, t.y, t.z),
+                            glam::Quat::from_xyzw(r.x, r.y, r.z, r.w),
+                        ));
+
+                        let linvel = body.linvel();
+                        let angvel = body.angvel();
+                        velocity_updates.push((
+                            entity,
+                            Vec3::new(linvel.x, linvel.y, linvel.z),
+                            Vec3::new(angvel.x, angvel.y, angvel.z),
+                        ));
+                    }
+                }
+            });
+        }
     }
 
-    // Write back to transforms.
-    for (entity, translation, rotation) in updates {
+    // Apply transform updates.
+    for (entity, translation, rotation) in transform_updates {
         if let Some(transform) = world.get_mut::<Transform>(entity) {
             transform.translation = translation;
             transform.rotation = rotation;
         }
-        // Also update Velocity component if present.
-        if let Some(pw) = world.resource::<PhysicsWorld>() {
-            if let Some(handle) = pw.entity_to_body.get(&entity) {
-                if let Some(body) = pw.rigid_body_set.get(*handle) {
-                    let linvel = body.linvel();
-                    let angvel = body.angvel();
-                    if let Some(vel) = world.get_mut::<Velocity>(entity) {
-                        vel.linear = Vec3::new(linvel.x, linvel.y, linvel.z);
-                        vel.angular = Vec3::new(angvel.x, angvel.y, angvel.z);
-                    }
-                }
-            }
+    }
+
+    // Apply velocity updates.
+    for (entity, linear, angular) in velocity_updates {
+        if let Some(vel) = world.get_mut::<Velocity>(entity) {
+            vel.linear = linear;
+            vel.angular = angular;
         }
     }
 }

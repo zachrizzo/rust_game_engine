@@ -1,2 +1,20 @@
 //! Forge Engine editor (egui-based).
-pub fn _placeholder() {}
+//!
+//! Provides a dockable panel editor built on egui and egui_dock, with:
+//!
+//! - **EditorApp**: Main editor state holding the dock layout and ECS world
+//! - **EditorTab**: Enumeration of editor panels (Viewport, SceneHierarchy, etc.)
+//! - **SelectionState**: Tracks which entities are selected
+//! - **UndoStack**: Undo/redo system with the `EditorCommand` trait
+//! - **Panel stubs**: Rendering stubs for each editor panel
+
+pub mod command;
+pub mod editor_app;
+pub mod panels;
+pub mod selection;
+pub mod tab;
+
+pub use command::{EditorCommand, UndoStack};
+pub use editor_app::EditorApp;
+pub use selection::SelectionState;
+pub use tab::EditorTab;

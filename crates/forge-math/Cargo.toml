@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 [dependencies]
 forge-core = { workspace = true }
+forge-ecs = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }

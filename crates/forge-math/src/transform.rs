@@ -1,3 +1,4 @@
+use forge_ecs::Component;
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -11,6 +12,7 @@ impl Default for Transform {
         Self { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE }
     }
 }
+impl Component for Transform {}
 impl Transform {
     pub fn from_translation(t: Vec3) -> Self { Self { translation: t, ..Default::default() } }
     pub fn from_rotation(r: Quat) -> Self { Self { rotation: r, ..Default::default() } }
@@ -25,6 +27,7 @@ pub struct GlobalTransform(pub Mat4);
 impl Default for GlobalTransform {
     fn default() -> Self { Self(Mat4::IDENTITY) }
 }
+impl Component for GlobalTransform {}
 impl GlobalTransform {
     pub fn translation(&self) -> Vec3 { self.0.col(3).truncate() }
 }

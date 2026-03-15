@@ -37,7 +37,7 @@ impl ScriptEngine {
         self.engine
             .compile(&source)
             .map_err(|e| Box::new(rhai::EvalAltResult::ErrorParsing(
-                e.error_type().clone(),
+                e.err_type().clone(),
                 e.position(),
             )))
     }

@@ -8,6 +8,16 @@ use rapier3d::prelude::*;
 
 use crate::components::{Collider, ColliderShape, RigidBody, RigidBodyType as ForgeBodyType};
 
+/// Convert our glam Vec3 to rapier's Vector type.
+fn to_rapier_vec(v: Vec3) -> rapier3d::math::Vector {
+    rapier3d::math::Vector::new(v.x, v.y, v.z)
+}
+
+/// Convert rapier's Vector type to our glam Vec3.
+fn from_rapier_vec(v: rapier3d::math::Vector) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+
 /// Result of a raycast query.
 #[derive(Debug, Clone)]
 pub struct RaycastHit {
@@ -21,16 +31,15 @@ pub struct RaycastHit {
 pub struct PhysicsWorld {
     pub rigid_body_set: RigidBodySet,
     pub collider_set: ColliderSet,
-    pub gravity: Vector<f32>,
+    gravity: rapier3d::math::Vector,
     pub integration_parameters: IntegrationParameters,
     pub physics_pipeline: PhysicsPipeline,
     pub island_manager: IslandManager,
-    pub broad_phase: DefaultBroadPhase,
+    pub broad_phase: BroadPhaseBvh,
     pub narrow_phase: NarrowPhase,
     pub impulse_joint_set: ImpulseJointSet,
     pub multibody_joint_set: MultibodyJointSet,
     pub ccd_solver: CCDSolver,
-    pub query_pipeline: QueryPipeline,
 
     /// Maps ECS entities to Rapier rigid body handles.
     pub entity_to_body: HashMap<Entity, RigidBodyHandle>,
@@ -46,16 +55,15 @@ impl PhysicsWorld {
         Self {
             rigid_body_set: RigidBodySet::new(),
             collider_set: ColliderSet::new(),
-            gravity: vector![gravity.x, gravity.y, gravity.z],
+            gravity: to_rapier_vec(gravity),
             integration_parameters: IntegrationParameters::default(),
             physics_pipeline: PhysicsPipeline::new(),
             island_manager: IslandManager::new(),
-            broad_phase: DefaultBroadPhase::new(),
+            broad_phase: BroadPhaseBvh::new(),
             narrow_phase: NarrowPhase::new(),
             impulse_joint_set: ImpulseJointSet::new(),
             multibody_joint_set: MultibodyJointSet::new(),
             ccd_solver: CCDSolver::new(),
-            query_pipeline: QueryPipeline::new(),
             entity_to_body: HashMap::new(),
             body_to_entity: HashMap::new(),
             entity_to_collider: HashMap::new(),
@@ -81,7 +89,7 @@ impl PhysicsWorld {
             ForgeBodyType::KinematicPositionBased => RigidBodyBuilder::kinematic_position_based(),
             ForgeBodyType::KinematicVelocityBased => RigidBodyBuilder::kinematic_velocity_based(),
         }
-        .translation(vector![position.x, position.y, position.z])
+        .translation(to_rapier_vec(position))
         .linear_damping(rb.linear_damping)
         .angular_damping(rb.angular_damping)
         .gravity_scale(rb.gravity_scale)
@@ -119,7 +127,7 @@ impl PhysicsWorld {
     /// Advances the physics simulation by one step.
     pub fn step(&mut self) {
         self.physics_pipeline.step(
-            &self.gravity,
+            self.gravity,
             &self.integration_parameters,
             &mut self.island_manager,
             &mut self.broad_phase,
@@ -129,7 +137,6 @@ impl PhysicsWorld {
             &mut self.impulse_joint_set,
             &mut self.multibody_joint_set,
             &mut self.ccd_solver,
-            Some(&mut self.query_pipeline),
             &(),
             &(),
         );
@@ -137,26 +144,24 @@ impl PhysicsWorld {
 
     /// Casts a ray and returns the first hit.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RaycastHit> {
-        let ray = Ray::new(
-            point![origin.x, origin.y, origin.z],
-            vector![direction.x, direction.y, direction.z],
+        let ray = rapier3d::geometry::Ray::new(to_rapier_vec(origin), to_rapier_vec(direction));
+
+        let query_pipeline = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.rigid_body_set,
+            &self.collider_set,
+            QueryFilter::default(),
         );
 
-        self.query_pipeline
-            .cast_ray(
-                &self.rigid_body_set,
-                &self.collider_set,
-                &ray,
-                max_distance,
-                true,
-                QueryFilter::default(),
-            )
+        query_pipeline
+            .cast_ray(&ray, max_distance, true)
             .and_then(|(collider_handle, toi)| {
                 let collider = self.collider_set.get(collider_handle)?;
                 let body_handle = collider.parent()?;
                 let entity = self.body_to_entity.get(&body_handle)?;
 
                 let hit_point = ray.point_at(toi);
+                let default_normal = to_rapier_vec(Vec3::Y);
                 let hit_normal = collider
                     .shape()
                     .cast_ray_and_get_normal(
@@ -166,12 +171,12 @@ impl PhysicsWorld {
                         true,
                     )
                     .map(|hit| hit.normal)
-                    .unwrap_or(vector![0.0, 1.0, 0.0]);
+                    .unwrap_or(default_normal);
 
                 Some(RaycastHit {
                     entity: *entity,
-                    point: Vec3::new(hit_point.x, hit_point.y, hit_point.z),
-                    normal: Vec3::new(hit_normal.x, hit_normal.y, hit_normal.z),
+                    point: from_rapier_vec(hit_point),
+                    normal: from_rapier_vec(hit_normal),
                     distance: toi,
                 })
             })
@@ -181,15 +186,14 @@ impl PhysicsWorld {
     pub fn get_body_translation(&self, entity: Entity) -> Option<Vec3> {
         let handle = self.entity_to_body.get(&entity)?;
         let body = self.rigid_body_set.get(*handle)?;
-        let t = body.translation();
-        Some(Vec3::new(t.x, t.y, t.z))
+        Some(from_rapier_vec(body.translation()))
     }
 
     /// Sets the translation of a rigid body by entity.
     pub fn set_body_translation(&mut self, entity: Entity, translation: Vec3) {
         if let Some(handle) = self.entity_to_body.get(&entity) {
             if let Some(body) = self.rigid_body_set.get_mut(*handle) {
-                body.set_translation(vector![translation.x, translation.y, translation.z], true);
+                body.set_translation(to_rapier_vec(translation), true);
             }
         }
     }
@@ -199,14 +203,14 @@ impl PhysicsWorld {
         let handle = self.entity_to_body.get(&entity)?;
         let body = self.rigid_body_set.get(*handle)?;
         let r = body.rotation();
-        Some(glam::Quat::from_xyzw(r.i, r.j, r.k, r.w))
+        Some(glam::Quat::from_xyzw(r.x, r.y, r.z, r.w))
     }
 
     /// Applies a force to a rigid body.
     pub fn apply_force(&mut self, entity: Entity, force: Vec3) {
         if let Some(handle) = self.entity_to_body.get(&entity) {
             if let Some(body) = self.rigid_body_set.get_mut(*handle) {
-                body.add_force(vector![force.x, force.y, force.z], true);
+                body.add_force(to_rapier_vec(force), true);
             }
         }
     }
@@ -215,7 +219,7 @@ impl PhysicsWorld {
     pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) {
         if let Some(handle) = self.entity_to_body.get(&entity) {
             if let Some(body) = self.rigid_body_set.get_mut(*handle) {
-                body.apply_impulse(vector![impulse.x, impulse.y, impulse.z], true);
+                body.apply_impulse(to_rapier_vec(impulse), true);
             }
         }
     }
@@ -227,7 +231,7 @@ impl PhysicsWorld {
 }
 
 /// Builds a rapier collider from our Collider component.
-fn build_rapier_collider(collider: &Collider) -> rapier3d::prelude::Collider {
+fn build_rapier_collider(collider: &Collider) -> rapier3d::geometry::Collider {
     let shape: SharedShape = match &collider.shape {
         ColliderShape::Ball { radius } => SharedShape::ball(*radius),
         ColliderShape::Box { half_extents } => {
