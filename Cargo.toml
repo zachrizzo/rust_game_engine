@@ -29,6 +29,7 @@ members = [
     "forge-editor-bin",
 ]
 resolver = "2"
+exclude = ["examples/hello_cube"]
 
 [workspace.package]
 version = "0.1.0"

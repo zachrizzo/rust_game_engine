@@ -1,0 +1,12 @@
+[package]
+name = "hello_cube"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+forge-app = { path = "../../crates/forge-app" }
+forge-ecs = { path = "../../crates/forge-ecs" }
+forge-core = { path = "../../crates/forge-core" }
+forge-math = { path = "../../crates/forge-math" }
+forge-renderer = { path = "../../crates/forge-renderer" }

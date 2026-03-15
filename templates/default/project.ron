@@ -1,0 +1,6 @@
+(
+    name: "my_game",
+    version: "0.1.0",
+    engine_version: "0.1.0",
+    default_scene: "scenes/main.scene.ron",
+)
