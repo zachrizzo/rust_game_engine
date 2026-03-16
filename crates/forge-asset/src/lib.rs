@@ -2,7 +2,9 @@
 //!
 //! Provides asset loading, caching, handles, and hot-reload file watching.
 
+pub mod gltf_loader;
 pub mod handle;
+pub mod image_loader;
 pub mod loader;
 pub mod watcher;
 

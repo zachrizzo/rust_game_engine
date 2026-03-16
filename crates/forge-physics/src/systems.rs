@@ -64,19 +64,20 @@ pub fn insert_physics_bodies(world: &mut World) {
 
 /// Pushes ECS Transform changes to the Rapier physics world.
 pub fn sync_transforms_to_physics(world: &mut World) {
-    let mut updates: Vec<(forge_ecs::Entity, Vec3)> = Vec::new();
+    let mut updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
 
     {
         let mut query =
             forge_ecs::QueryState::<(forge_ecs::Entity, &Transform, &RigidBody)>::new(world);
         query.for_each(world, |(entity, transform, _rb)| {
-            updates.push((entity, transform.translation));
+            updates.push((entity, transform.translation, transform.rotation));
         });
     }
 
     if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
-        for (entity, translation) in updates {
+        for (entity, translation, rotation) in updates {
             pw.set_body_translation(entity, translation);
+            pw.set_body_rotation(entity, rotation);
         }
     }
 }

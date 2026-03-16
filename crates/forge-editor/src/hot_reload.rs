@@ -145,4 +145,47 @@ mod tests {
         // Without a watcher, poll returns empty.
         assert!(state.poll().is_empty());
     }
+
+    #[test]
+    fn hot_reload_detects_rhai_script_change() {
+        let dir = std::env::temp_dir().join("forge_hot_reload_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut state = HotReloadState::new(&dir);
+        assert!(state.is_active(), "Watcher should be active");
+
+        // Initially no events.
+        assert!(state.poll().is_empty());
+
+        // Write a .rhai file into the watched directory.
+        let script_path = dir.join("test_script.rhai");
+        std::fs::write(&script_path, "fn on_update(id, dt) {}").unwrap();
+
+        // Give the OS time to deliver the file-system event.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let events = state.poll();
+        let script_events: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, HotReloadEvent::ScriptChanged(_)))
+            .collect();
+
+        assert!(
+            !script_events.is_empty(),
+            "Expected at least one ScriptChanged event, got {:?}",
+            events
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_reload_new_returns_active_state() {
+        let dir = std::env::temp_dir().join("forge_hot_reload_active_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = HotReloadState::new(&dir);
+        assert!(state.is_active());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

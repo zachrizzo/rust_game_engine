@@ -169,6 +169,27 @@ impl EditorApp {
         entity
     }
 
+    fn delete_entity(&mut self, world: &mut World, entity: forge_ecs::Entity) -> bool {
+        let deleted = world.despawn(entity);
+        if deleted {
+            self.selection.deselect(entity);
+        }
+        deleted
+    }
+
+    fn delete_selected_entities(&mut self, world: &mut World) -> usize {
+        let entities = self.selection.selected().to_vec();
+        let mut deleted = 0;
+
+        for entity in entities {
+            if self.delete_entity(world, entity) {
+                deleted += 1;
+            }
+        }
+
+        deleted
+    }
+
     /// Get the viewport panel size (for offscreen render target sizing).
     pub fn viewport_size(&self) -> (f32, f32) {
         self.viewport
@@ -311,6 +332,7 @@ impl EditorApp {
                 self.viewport.sync_play_state(self.play_mode.mode);
                 if self.play_mode.mode == PlayMode::Playing {
                     world.insert_resource(forge_physics::PhysicsActive);
+                    world.insert_resource(forge_scripting::ScriptingActive);
                     tracing::info!("Entered play mode");
                 }
             } else {
@@ -318,6 +340,7 @@ impl EditorApp {
                 self.viewport.sync_play_state(self.play_mode.mode);
                 self.selection.clear();
                 world.remove_resource::<forge_physics::PhysicsActive>();
+                world.remove_resource::<forge_scripting::ScriptingActive>();
                 tracing::info!("Exited play mode");
             }
         }
@@ -342,6 +365,24 @@ impl EditorApp {
             let entity = Self::spawn_empty_entity(world);
             self.selection.select(entity);
             tracing::info!("Created entity {:?}", entity);
+        }
+
+        if let Some(entity) = self.scene_hierarchy.delete_entity_requested.take() {
+            if self.delete_entity(world, entity) {
+                tracing::info!("Deleted entity {:?}", entity);
+            }
+        }
+
+        if self.scene_hierarchy.delete_selection_requested {
+            self.scene_hierarchy.delete_selection_requested = false;
+            let deleted = self.delete_selected_entities(world);
+            if deleted > 0 {
+                tracing::info!(
+                    "Deleted {} selected entit{}",
+                    deleted,
+                    if deleted == 1 { "y" } else { "ies" }
+                );
+            }
         }
 
         if self.pending.open_scene {
@@ -584,5 +625,42 @@ mod tests {
         world.spawn(EntityName("Camera".to_string()));
 
         assert_eq!(EditorApp::next_entity_name(&world), "Entity 3");
+    }
+
+    #[test]
+    fn test_delete_entity_request_despawns_requested_entity() {
+        let mut editor = EditorApp::new();
+        let mut world = World::new();
+        let keep = world.spawn(EntityName("Keep".to_string()));
+        let delete = world.spawn(EntityName("Delete".to_string()));
+
+        editor.selection.select(delete);
+        editor.scene_hierarchy.delete_entity_requested = Some(delete);
+        editor.process_deferred(&mut world);
+
+        assert_eq!(world.entity_count(), 1);
+        assert!(world.get::<EntityName>(keep).is_some());
+        assert!(world.get::<EntityName>(delete).is_none());
+        assert!(!editor.selection.is_selected(delete));
+    }
+
+    #[test]
+    fn test_delete_selection_request_despawns_all_selected_entities() {
+        let mut editor = EditorApp::new();
+        let mut world = World::new();
+        let e1 = world.spawn(EntityName("Entity 1".to_string()));
+        let e2 = world.spawn(EntityName("Entity 2".to_string()));
+        let keep = world.spawn(EntityName("Keep".to_string()));
+
+        editor.selection.add_to_selection(e1);
+        editor.selection.add_to_selection(e2);
+        editor.scene_hierarchy.delete_selection_requested = true;
+        editor.process_deferred(&mut world);
+
+        assert_eq!(world.entity_count(), 1);
+        assert!(world.get::<EntityName>(e1).is_none());
+        assert!(world.get::<EntityName>(e2).is_none());
+        assert!(world.get::<EntityName>(keep).is_some());
+        assert!(editor.selection.is_empty());
     }
 }

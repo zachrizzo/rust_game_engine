@@ -300,6 +300,13 @@ fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
     // Insert a window descriptor resource.
     app.insert_resource(forge_window::WindowDescriptor::new().with_title("Forge Engine"));
 
+    // Insert physics resources — always active in game mode.
+    app.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
+    app.insert_resource(forge_physics::PhysicsActive);
+
+    // Register the physics update system.
+    app.add_system(forge_physics::physics_update_system);
+
     // Load and spawn the scene if the file exists.
     if full_path.exists() {
         let scene = forge_scene::load_scene(&full_path).context("Failed to load scene")?;

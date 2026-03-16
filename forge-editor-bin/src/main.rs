@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
 use egui_wgpu::wgpu;
-use forge_ecs::{QueryState, World};
-use forge_editor::EditorApp;
+use forge_ecs::{Entity, QueryState, World};
+use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
 use forge_renderer::{
-    DirectionalLight, EditorCamera, GizmoMode, GizmoState, GridConfig, MeshRenderer,
+    DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GridConfig, MeshRenderer,
+    pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -385,10 +386,7 @@ impl Scene3D {
                     [dl.color[0], dl.color[1], dl.color[2], dl.intensity],
                 )
             } else {
-                (
-                    [-0.5f32, -1.0, -0.3, 0.0],
-                    [1.0f32, 0.98, 0.95, 2.0],
-                )
+                ([-0.5f32, -1.0, -0.3, 0.0], [1.0f32, 0.98, 0.95, 2.0])
             }
         };
 
@@ -464,11 +462,11 @@ impl Scene3D {
                         ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32) // Floor: matte green
                     } else {
                         match entity_index % 5 {
-                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),  // Shiny red metal
-                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),    // Matte green
-                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),    // Gold
-                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),    // Blue plastic
-                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),    // Gray
+                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1), // Shiny red metal
+                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),   // Matte green
+                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),   // Gold
+                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),   // Blue plastic
+                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),   // Gray
                         }
                     };
 
@@ -574,7 +572,12 @@ impl Scene3D {
             // Back (-Z)
             (
                 [0., 0., -1.],
-                [[1., -1., -1.], [-1., -1., -1.], [-1., 1., -1.], [1., 1., -1.]],
+                [
+                    [1., -1., -1.],
+                    [-1., -1., -1.],
+                    [-1., 1., -1.],
+                    [1., 1., -1.],
+                ],
                 [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
             ),
             // Top (+Y)
@@ -586,7 +589,12 @@ impl Scene3D {
             // Bottom (-Y)
             (
                 [0., -1., 0.],
-                [[-1., -1., -1.], [1., -1., -1.], [1., -1., 1.], [-1., -1., 1.]],
+                [
+                    [-1., -1., -1.],
+                    [1., -1., -1.],
+                    [1., -1., 1.],
+                    [-1., -1., 1.],
+                ],
                 [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
             ),
             // Right (+X)
@@ -598,7 +606,12 @@ impl Scene3D {
             // Left (-X)
             (
                 [-1., 0., 0.],
-                [[-1., -1., -1.], [-1., -1., 1.], [-1., 1., 1.], [-1., 1., -1.]],
+                [
+                    [-1., -1., -1.],
+                    [-1., -1., 1.],
+                    [-1., 1., 1.],
+                    [-1., 1., -1.],
+                ],
                 [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
             ),
         ];
@@ -702,6 +715,107 @@ struct ViewportOverlayState {
     show_grid: bool,
     show_gizmos: bool,
     gizmo_mode: GizmoMode,
+    highlighted_axis: Option<GizmoAxis>,
+    is_dragging_gizmo: bool,
+}
+
+struct ViewportInteractionState {
+    gizmo: GizmoState,
+    hovered_entity: Option<Entity>,
+    drag_entity: Option<Entity>,
+    drag_origin_transform: Option<Transform>,
+    rotation_drag_start: Option<glam::Vec3>,
+    cursor_icon: egui::CursorIcon,
+}
+
+impl Default for ViewportInteractionState {
+    fn default() -> Self {
+        Self {
+            gizmo: GizmoState::new(),
+            hovered_entity: None,
+            drag_entity: None,
+            drag_origin_transform: None,
+            rotation_drag_start: None,
+            cursor_icon: egui::CursorIcon::Default,
+        }
+    }
+}
+
+fn gizmo_scale_factor(cam: &EditorCamera, transform: &Transform) -> f32 {
+    (cam.position - transform.translation).length().max(1.0) * 0.15
+}
+
+fn gizmo_mode_label(mode: GizmoMode) -> &'static str {
+    match mode {
+        GizmoMode::Translate => "Translate",
+        GizmoMode::Rotate => "Rotate",
+        GizmoMode::Scale => "Scale",
+    }
+}
+
+fn gizmo_axis_label(axis: GizmoAxis) -> &'static str {
+    match axis {
+        GizmoAxis::X => "X",
+        GizmoAxis::Y => "Y",
+        GizmoAxis::Z => "Z",
+    }
+}
+
+fn intersect_ray_with_plane(
+    ray: &forge_renderer::Ray,
+    plane_origin: glam::Vec3,
+    plane_normal: glam::Vec3,
+) -> Option<glam::Vec3> {
+    let denom = ray.direction.dot(plane_normal);
+    if denom.abs() < 1e-5 {
+        return None;
+    }
+
+    let t = (plane_origin - ray.origin).dot(plane_normal) / denom;
+    if t < 0.0 {
+        return None;
+    }
+
+    Some(ray.point_at(t))
+}
+
+fn rotation_drag_vector(
+    ray: &forge_renderer::Ray,
+    transform: &Transform,
+    axis: GizmoAxis,
+) -> Option<glam::Vec3> {
+    let axis_dir = axis.direction();
+    let hit = intersect_ray_with_plane(ray, transform.translation, axis_dir)?;
+    let vector = hit - transform.translation;
+    let planar = vector - axis_dir * vector.dot(axis_dir);
+    if planar.length_squared() < 1e-6 {
+        return None;
+    }
+
+    Some(planar.normalize())
+}
+
+fn signed_angle_between(start: glam::Vec3, current: glam::Vec3, axis: glam::Vec3) -> f32 {
+    let dot = start.dot(current).clamp(-1.0, 1.0);
+    let unsigned = dot.acos();
+    let sign = start.cross(current).dot(axis).signum();
+    unsigned * if sign == 0.0 { 1.0 } else { sign }
+}
+
+fn set_axis_component(vec: &mut glam::Vec3, axis: GizmoAxis, value: f32) {
+    match axis {
+        GizmoAxis::X => vec.x = value,
+        GizmoAxis::Y => vec.y = value,
+        GizmoAxis::Z => vec.z = value,
+    }
+}
+
+fn get_axis_component(vec: glam::Vec3, axis: GizmoAxis) -> f32 {
+    match axis {
+        GizmoAxis::X => vec.x,
+        GizmoAxis::Y => vec.y,
+        GizmoAxis::Z => vec.z,
+    }
 }
 
 fn paint_viewport_overlays(
@@ -721,6 +835,32 @@ fn paint_viewport_overlays(
         paint_grid_overlay(&painter, rect, view_proj);
     }
 
+    let mode_text = if overlay.is_dragging_gizmo {
+        format!(
+            "{} {}",
+            gizmo_mode_label(overlay.gizmo_mode),
+            overlay.highlighted_axis.map(gizmo_axis_label).unwrap_or(""),
+        )
+        .trim()
+        .to_string()
+    } else if let Some(axis) = overlay.highlighted_axis {
+        format!(
+            "{} ({})",
+            gizmo_mode_label(overlay.gizmo_mode),
+            gizmo_axis_label(axis)
+        )
+    } else {
+        gizmo_mode_label(overlay.gizmo_mode).to_string()
+    };
+
+    painter.text(
+        rect.left_top() + egui::vec2(12.0, 12.0),
+        Align2::LEFT_TOP,
+        mode_text,
+        FontId::proportional(13.0),
+        Color32::from_gray(215),
+    );
+
     if overlay.show_gizmos {
         if let Some(transform) = selected_transform {
             paint_gizmo_overlay(
@@ -730,6 +870,8 @@ fn paint_viewport_overlays(
                 cam,
                 transform,
                 overlay.gizmo_mode,
+                overlay.highlighted_axis,
+                overlay.is_dragging_gizmo,
             );
         } else {
             painter.text(
@@ -796,12 +938,16 @@ fn paint_gizmo_overlay(
     cam: &EditorCamera,
     transform: Transform,
     gizmo_mode: GizmoMode,
+    highlighted_axis: Option<GizmoAxis>,
+    is_dragging_gizmo: bool,
 ) {
-    let camera_distance = (cam.position - transform.translation).length().max(1.0);
+    let scale_factor = gizmo_scale_factor(cam, &transform);
     let mut gizmo = GizmoState::new();
     gizmo.mode = gizmo_mode;
+    gizmo.active_axis = highlighted_axis;
+    gizmo.is_dragging = is_dragging_gizmo;
 
-    for line in gizmo.generate_lines(&transform, camera_distance * 0.15) {
+    for line in gizmo.generate_lines(&transform, scale_factor) {
         let color = color32_from_linear_rgba(line.color);
         paint_projected_segment(
             painter,
@@ -809,8 +955,38 @@ fn paint_gizmo_overlay(
             view_proj,
             line.start,
             line.end,
-            Stroke::new(2.0, color),
+            Stroke::new(if highlighted_axis.is_some() { 2.4 } else { 2.0 }, color),
         );
+    }
+
+    if let Some(origin) = project_to_viewport(rect, view_proj, transform.translation) {
+        painter.circle_filled(
+            origin,
+            4.5,
+            Color32::from_rgba_premultiplied(240, 240, 240, 220),
+        );
+    }
+
+    for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
+        let tip = transform.translation + axis.direction() * scale_factor * 1.05;
+        if let Some(pos) = project_to_viewport(rect, view_proj, tip) {
+            let color = if highlighted_axis == Some(axis) {
+                Color32::from_rgb(255, 232, 128)
+            } else {
+                color32_from_linear_rgba(axis.color())
+            };
+            painter.text(
+                pos,
+                Align2::CENTER_CENTER,
+                gizmo_axis_label(axis),
+                FontId::proportional(if highlighted_axis == Some(axis) {
+                    15.0
+                } else {
+                    13.0
+                }),
+                color,
+            );
+        }
     }
 }
 
@@ -872,6 +1048,8 @@ struct App {
     mouse_delta: (f32, f32),
     scroll_delta: f32,
     last_cursor_pos: Option<(f32, f32)>,
+    left_mouse_was_down: bool,
+    viewport_interaction: ViewportInteractionState,
     last_frame_time: std::time::Instant,
 }
 impl App {
@@ -984,6 +1162,8 @@ impl App {
             mouse_delta: (0.0, 0.0),
             scroll_delta: 0.0,
             last_cursor_pos: None,
+            left_mouse_was_down: false,
+            viewport_interaction: ViewportInteractionState::default(),
             last_frame_time: std::time::Instant::now(),
         }
     }
@@ -1136,38 +1316,219 @@ impl ApplicationHandler for App {
     }
 }
 impl App {
-    fn frame(&mut self) {
-        let (Some(w), Some(g), Some(st), Some(er), Some(s3d)) = (
-            self.win.as_ref(),
-            self.gpu.as_ref(),
-            self.es.as_mut(),
-            self.er.as_mut(),
-            self.s3d.as_mut(),
-        ) else {
+    fn viewport_pointer_pos(&self) -> Option<Pos2> {
+        let (cx, cy) = self.last_cursor_pos?;
+        let pixels_per_point = self.ectx.pixels_per_point();
+        Some(egui::pos2(cx / pixels_per_point, cy / pixels_per_point))
+    }
+
+    fn viewport_ray(&self, rect: Rect, cursor: Pos2) -> forge_renderer::Ray {
+        self.cam.screen_to_ray(
+            cursor.x - rect.left(),
+            cursor.y - rect.top(),
+            rect.width().max(1.0),
+            rect.height().max(1.0),
+        )
+    }
+
+    fn selected_entity_transform(&self) -> Option<(Entity, Transform)> {
+        let entity = self.ed.selection.primary()?;
+        let transform = self.world.get::<Transform>(entity).copied()?;
+        Some((entity, transform))
+    }
+
+    fn clear_gizmo_drag(&mut self) {
+        self.viewport_interaction.gizmo.end_drag();
+        self.viewport_interaction.drag_entity = None;
+        self.viewport_interaction.drag_origin_transform = None;
+        self.viewport_interaction.rotation_drag_start = None;
+    }
+
+    fn begin_gizmo_drag(
+        &mut self,
+        entity: Entity,
+        transform: Transform,
+        axis: GizmoAxis,
+        ray: &forge_renderer::Ray,
+    ) {
+        self.viewport_interaction.drag_entity = Some(entity);
+        self.viewport_interaction.drag_origin_transform = Some(transform);
+        self.viewport_interaction.rotation_drag_start = None;
+        self.viewport_interaction.gizmo.mode = self.ed.viewport.gizmo_mode;
+
+        match self.ed.viewport.gizmo_mode {
+            GizmoMode::Translate | GizmoMode::Scale => {
+                self.viewport_interaction
+                    .gizmo
+                    .begin_drag(axis, ray, &transform);
+            }
+            GizmoMode::Rotate => {
+                if let Some(start) = rotation_drag_vector(ray, &transform, axis) {
+                    self.viewport_interaction.gizmo.active_axis = Some(axis);
+                    self.viewport_interaction.gizmo.is_dragging = true;
+                    self.viewport_interaction.rotation_drag_start = Some(start);
+                }
+            }
+        }
+    }
+
+    fn apply_gizmo_drag(&mut self, ray: &forge_renderer::Ray) {
+        let Some(entity) = self.viewport_interaction.drag_entity else {
             return;
         };
+        let Some(axis) = self.viewport_interaction.gizmo.active_axis else {
+            return;
+        };
+        let Some(origin_transform) = self.viewport_interaction.drag_origin_transform else {
+            return;
+        };
+        let Some(transform) = self.world.get_mut::<Transform>(entity) else {
+            self.clear_gizmo_drag();
+            return;
+        };
+
+        match self.viewport_interaction.gizmo.mode {
+            GizmoMode::Translate => {
+                let delta = self.viewport_interaction.gizmo.compute_drag_delta(
+                    axis,
+                    ray,
+                    &origin_transform,
+                );
+                transform.translation = origin_transform.translation + delta;
+            }
+            GizmoMode::Scale => {
+                let delta = self.viewport_interaction.gizmo.compute_drag_delta(
+                    axis,
+                    ray,
+                    &origin_transform,
+                );
+                let axis_delta = delta.dot(axis.direction());
+                let current = get_axis_component(origin_transform.scale, axis);
+                let next = (current + axis_delta).max(0.05);
+                transform.scale = origin_transform.scale;
+                set_axis_component(&mut transform.scale, axis, next);
+            }
+            GizmoMode::Rotate => {
+                let Some(start) = self.viewport_interaction.rotation_drag_start else {
+                    return;
+                };
+                let Some(current) = rotation_drag_vector(ray, &origin_transform, axis) else {
+                    return;
+                };
+                let angle = signed_angle_between(start, current, axis.direction());
+                transform.rotation = glam::Quat::from_axis_angle(axis.direction(), angle)
+                    * origin_transform.rotation;
+            }
+        }
+    }
+
+    fn update_viewport_interaction(
+        &mut self,
+        viewport_hovered: bool,
+        cursor_pos: Option<Pos2>,
+        left_pressed: bool,
+        left_released: bool,
+    ) {
+        if !self.viewport_interaction.gizmo.is_dragging {
+            self.viewport_interaction.gizmo.mode = self.ed.viewport.gizmo_mode;
+        }
+        self.viewport_interaction.hovered_entity = None;
+        self.viewport_interaction.cursor_icon = egui::CursorIcon::Default;
+
+        if left_released {
+            self.clear_gizmo_drag();
+        }
+
+        let Some(rect) = self.ed.viewport.viewport_rect else {
+            return;
+        };
+
+        let cursor = if self.viewport_interaction.gizmo.is_dragging {
+            cursor_pos
+        } else {
+            cursor_pos.filter(|cursor| rect.contains(*cursor))
+        };
+        let Some(cursor) = cursor else {
+            if !self.viewport_interaction.gizmo.is_dragging {
+                self.viewport_interaction.gizmo.active_axis = None;
+            }
+            return;
+        };
+
+        let ray = self.viewport_ray(rect, cursor);
+        let alt_held = self.keys_pressed.contains("Alt");
+
+        if self.viewport_interaction.gizmo.is_dragging {
+            self.viewport_interaction.cursor_icon = egui::CursorIcon::Grabbing;
+            self.apply_gizmo_drag(&ray);
+            return;
+        }
+
+        let selected_transform = self.selected_entity_transform();
+        let hovered_axis = if self.ed.viewport.show_gizmos && !alt_held {
+            selected_transform.and_then(|(_, transform)| {
+                let mut gizmo = GizmoState::new();
+                gizmo.mode = self.ed.viewport.gizmo_mode;
+                gizmo.hit_test(&ray, &transform, gizmo_scale_factor(&self.cam, &transform))
+            })
+        } else {
+            None
+        };
+
+        self.viewport_interaction.gizmo.active_axis = hovered_axis;
+
+        if let Some(axis) = hovered_axis {
+            self.viewport_interaction.cursor_icon = egui::CursorIcon::Grab;
+
+            if left_pressed {
+                if let Some((entity, transform)) = selected_transform {
+                    self.begin_gizmo_drag(entity, transform, axis, &ray);
+                    if self.viewport_interaction.gizmo.is_dragging {
+                        self.viewport_interaction.cursor_icon = egui::CursorIcon::Grabbing;
+                    }
+                }
+            }
+            return;
+        }
+
+        if viewport_hovered {
+            self.viewport_interaction.hovered_entity =
+                pick_entity(&ray, &self.world).map(|hit| hit.0);
+            if self.viewport_interaction.hovered_entity.is_some() {
+                self.viewport_interaction.cursor_icon = egui::CursorIcon::PointingHand;
+            }
+        }
+
+        if left_pressed && !alt_held {
+            if let Some(entity) = self.viewport_interaction.hovered_entity {
+                self.ed.selection.select(entity);
+            } else {
+                self.ed.selection.clear();
+            }
+        }
+    }
+
+    fn frame(&mut self) {
+        if self.win.is_none() || self.gpu.is_none() {
+            return;
+        }
 
         // Compute delta time
         let now = std::time::Instant::now();
         let dt = (now - self.last_frame_time).as_secs_f32();
         self.last_frame_time = now;
 
-        // Update camera with accumulated input
+        let cursor_pos = self.viewport_pointer_pos();
         let viewport_hovered = self
             .ed
             .viewport
             .viewport_rect
-            .map(|r| {
-                if let Some((cx, cy)) = self.last_cursor_pos {
-                    let ppp = self.ectx.pixels_per_point();
-                    let lx = cx / ppp;
-                    let ly = cy / ppp;
-                    r.contains(egui::pos2(lx, ly))
-                } else {
-                    false
-                }
-            })
+            .zip(cursor_pos)
+            .map(|(rect, cursor)| rect.contains(cursor))
             .unwrap_or(false);
+        let left_mouse_down = self.mouse_buttons.contains(&0);
+        let left_pressed = left_mouse_down && !self.left_mouse_was_down;
+        let left_released = !left_mouse_down && self.left_mouse_was_down;
 
         self.cam.update(
             dt,
@@ -1178,24 +1539,46 @@ impl App {
             viewport_hovered,
         );
 
+        self.update_viewport_interaction(viewport_hovered, cursor_pos, left_pressed, left_released);
+
         // Reset per-frame input accumulators
         self.mouse_delta = (0.0, 0.0);
         self.scroll_delta = 0.0;
+        self.left_mouse_was_down = left_mouse_down;
 
         self.ed.process_deferred(&mut self.world);
 
         // TASK 2: Run physics update system
         forge_physics::physics_update_system(&mut self.world);
 
+        let (Some(w), Some(g)) = (self.win.as_ref(), self.gpu.as_ref()) else {
+            return;
+        };
+        let (Some(st), Some(er), Some(s3d)) =
+            (self.es.as_mut(), self.er.as_mut(), self.s3d.as_mut())
+        else {
+            return;
+        };
+
         let ri = st.take_egui_input(w);
         let fo = self.ectx.run(ri, |ctx| {
             self.ed.ui(ctx, &mut self.world);
 
             if let Some(rect) = self.ed.viewport.viewport_rect {
+                if self.ed.viewport.is_hovered || self.viewport_interaction.gizmo.is_dragging {
+                    ctx.set_cursor_icon(self.viewport_interaction.cursor_icon);
+                }
+
                 let overlay = ViewportOverlayState {
                     show_grid: self.ed.viewport.show_grid,
                     show_gizmos: self.ed.viewport.show_gizmos,
-                    gizmo_mode: self.ed.viewport.gizmo_mode,
+                    gizmo_mode: if self.viewport_interaction.gizmo.is_dragging {
+                        self.viewport_interaction.gizmo.mode
+                    } else {
+                        self.ed.viewport.gizmo_mode
+                    },
+                    highlighted_axis: self.viewport_interaction.gizmo.active_axis,
+                    is_dragging_gizmo: self.viewport_interaction.gizmo.is_dragging,
                 };
                 let selected_transform = self
                     .ed

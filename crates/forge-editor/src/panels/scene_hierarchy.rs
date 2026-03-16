@@ -10,6 +10,10 @@ pub struct SceneHierarchyPanel {
     pub filter: String,
     /// Whether the user requested a new entity from the hierarchy UI.
     pub add_entity_requested: bool,
+    /// Whether the user requested deleting the current selection.
+    pub delete_selection_requested: bool,
+    /// Whether the user requested deleting a specific entity.
+    pub delete_entity_requested: Option<Entity>,
 }
 
 impl Default for SceneHierarchyPanel {
@@ -17,6 +21,8 @@ impl Default for SceneHierarchyPanel {
         Self {
             filter: String::new(),
             add_entity_requested: false,
+            delete_selection_requested: false,
+            delete_entity_requested: None,
         }
     }
 }
@@ -46,10 +52,19 @@ impl SceneHierarchyPanel {
             .map(|(e, name)| (e, name.0.clone()))
             .collect();
 
-        // Context menu for adding entities (shown on right-click in empty area).
+        // Primary actions.
         ui.horizontal(|ui| {
             if ui.button("+ Add Entity").clicked() {
                 self.add_entity_requested = true;
+            }
+            if ui
+                .add_enabled(
+                    selection.primary().is_some(),
+                    egui::Button::new("Delete Selected"),
+                )
+                .clicked()
+            {
+                self.delete_selection_requested = true;
             }
         });
 
@@ -82,10 +97,18 @@ impl SceneHierarchyPanel {
                 // Right-click context menu per entity.
                 response.context_menu(|ui| {
                     if ui.button("Delete").clicked() {
-                        // Deferred — actual despawn handled by EditorApp
+                        self.delete_entity_requested = Some(*entity);
                         ui.close();
                     }
                 });
+            }
+
+            if ui.rect_contains_pointer(ui.max_rect())
+                && selection.primary().is_some()
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            {
+                self.delete_selection_requested = true;
             }
 
             if entities.is_empty() {

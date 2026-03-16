@@ -5,6 +5,28 @@ use forge_scene::spawner::EntityName;
 
 use crate::bridge::{EngineCommand, EngineResponse};
 
+/// Simple in-memory log buffer resource for GetLogs.
+pub struct LogBuffer {
+    pub entries: Vec<String>,
+    pub max_entries: usize,
+}
+
+impl LogBuffer {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            max_entries,
+        }
+    }
+
+    pub fn push(&mut self, msg: String) {
+        if self.entries.len() >= self.max_entries {
+            self.entries.remove(0);
+        }
+        self.entries.push(msg);
+    }
+}
+
 /// Execute an `EngineCommand` against the given `World`, returning an
 /// `EngineResponse`.
 pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse {
@@ -53,24 +75,18 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             "status": "not_implemented",
             "asset_type": asset_type,
         })),
-        EngineCommand::Play => {
-            EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
+        EngineCommand::Play => execute_play(world),
+        EngineCommand::Stop => execute_stop(world),
+        EngineCommand::Screenshot { output_path } => {
+            // Placeholder — real implementation needs GPU readback.
+            EngineResponse::success(serde_json::json!({
+                "status": "placeholder",
+                "message": "Screenshot capture requires GPU readback (not yet implemented)",
+                "output_path": output_path,
+            }))
         }
-        EngineCommand::Stop => {
-            EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
-        }
-        EngineCommand::Screenshot { output_path } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "output_path": output_path,
-        })),
-        EngineCommand::GetLogs { count } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "count": count,
-        })),
-        EngineCommand::RunRhai { code } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "code_len": code.len(),
-        })),
+        EngineCommand::GetLogs { count } => execute_get_logs(world, count),
+        EngineCommand::RunRhai { code } => execute_run_rhai(&code),
     }
 }
 
@@ -217,6 +233,54 @@ fn build_tree_node(
         "name": name,
         "children": child_nodes,
     })
+}
+
+// ── Play / Stop ──
+
+fn execute_play(world: &mut World) -> EngineResponse {
+    world.insert_resource(forge_physics::PhysicsActive);
+    world.insert_resource(forge_scripting::ScriptingActive);
+    EngineResponse::success(serde_json::json!({"status": "playing"}))
+}
+
+fn execute_stop(world: &mut World) -> EngineResponse {
+    world.remove_resource::<forge_physics::PhysicsActive>();
+    world.remove_resource::<forge_scripting::ScriptingActive>();
+    EngineResponse::success(serde_json::json!({"status": "stopped"}))
+}
+
+// ── RunRhai ──
+
+fn execute_run_rhai(code: &str) -> EngineResponse {
+    let engine = forge_scripting::ScriptEngine::new();
+    match engine.compile(code) {
+        Ok(ast) => {
+            let mut scope = rhai::Scope::new();
+            match engine.eval_ast_with_scope(&mut scope, &ast) {
+                Ok(result) => EngineResponse::success(serde_json::json!({
+                    "result": format!("{:?}", result),
+                })),
+                Err(e) => EngineResponse::error("SCRIPT_ERROR", e.to_string()),
+            }
+        }
+        Err(e) => EngineResponse::error("SCRIPT_COMPILE_ERROR", e.to_string()),
+    }
+}
+
+// ── GetLogs ──
+
+fn execute_get_logs(world: &World, count: usize) -> EngineResponse {
+    let entries = match world.resource::<LogBuffer>() {
+        Some(buf) => {
+            let start = buf.entries.len().saturating_sub(count);
+            buf.entries[start..].to_vec()
+        }
+        None => Vec::new(),
+    };
+    EngineResponse::success(serde_json::json!({
+        "logs": entries,
+        "count": entries.len(),
+    }))
 }
 
 #[cfg(test)]

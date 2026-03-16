@@ -5,6 +5,7 @@ edition.workspace = true
 [dependencies]
 forge-core = { workspace = true }
 forge-ecs = { workspace = true }
+forge-renderer = { workspace = true }
 notify = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -12,3 +13,5 @@ serde = { workspace = true }
 crossbeam-channel = { workspace = true }
 parking_lot = { workspace = true }
 rustc-hash = { workspace = true }
+gltf = { workspace = true }
+image = { workspace = true }

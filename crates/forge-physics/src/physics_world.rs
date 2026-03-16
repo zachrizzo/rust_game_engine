@@ -195,6 +195,18 @@ impl PhysicsWorld {
         }
     }
 
+    /// Sets the rotation of a rigid body by entity.
+    pub fn set_body_rotation(&mut self, entity: Entity, rotation: glam::Quat) {
+        if let Some(handle) = self.entity_to_body.get(&entity) {
+            if let Some(body) = self.rigid_body_set.get_mut(*handle) {
+                let rotation = rapier3d::math::Rotation::from_xyzw(
+                    rotation.x, rotation.y, rotation.z, rotation.w,
+                );
+                body.set_rotation(rotation, true);
+            }
+        }
+    }
+
     /// Gets the rotation of a rigid body by entity as a glam Quat.
     pub fn get_body_rotation(&self, entity: Entity) -> Option<glam::Quat> {
         let handle = self.entity_to_body.get(&entity)?;
