@@ -13,6 +13,8 @@ forge-renderer = { workspace = true }
 forge-window = { workspace = true }
 forge-asset = { workspace = true }
 forge-physics = { workspace = true }
+forge-scripting = { workspace = true }
+forge-input = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

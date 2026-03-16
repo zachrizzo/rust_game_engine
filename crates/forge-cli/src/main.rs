@@ -304,8 +304,35 @@ fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
     app.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
     app.insert_resource(forge_physics::PhysicsActive);
 
+    // Insert scripting resources — always active in game mode.
+    app.insert_resource(forge_scripting::ScriptEngine::new());
+    app.insert_resource(forge_scripting::ScriptingActive);
+
+    // Insert input state for ESC-to-quit and script key queries.
+    app.insert_resource(forge_input::InputState::new());
+
     // Register the physics update system.
     app.add_system(forge_physics::physics_update_system);
+
+    // Register the scripting update system (wraps to read dt from Time resource).
+    app.add_system(|world: &mut forge_app::World| {
+        let dt = world
+            .resource::<forge_core::Time>()
+            .map(|t| t.delta_seconds() as f64)
+            .unwrap_or(1.0 / 60.0);
+        forge_scripting::systems::script_update_system(world, dt);
+    });
+
+    // ESC-to-quit system: inserts AppExit when Escape is pressed.
+    app.add_system(|world: &mut forge_app::World| {
+        let esc_pressed = world
+            .resource::<forge_input::InputState>()
+            .map(|input| input.key_just_pressed(forge_input::KeyCode::Escape))
+            .unwrap_or(false);
+        if esc_pressed {
+            world.insert_resource(forge_app::app::AppExit);
+        }
+    });
 
     // Load and spawn the scene if the file exists.
     if full_path.exists() {

@@ -1051,6 +1051,7 @@ struct App {
     left_mouse_was_down: bool,
     viewport_interaction: ViewportInteractionState,
     last_frame_time: std::time::Instant,
+    hot_reload: HotReloadState,
 }
 impl App {
     fn new() -> Self {
@@ -1146,6 +1147,12 @@ impl App {
         let mut ed = EditorApp::new();
         ed.selection.select(cube_e);
 
+        // Insert ScriptEngine resource so scripts can compile/run.
+        w.insert_resource(forge_scripting::ScriptEngine::new());
+
+        let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let hot_reload = HotReloadState::new(&project_root);
+
         Self {
             win: None,
             gpu: None,
@@ -1165,6 +1172,7 @@ impl App {
             left_mouse_was_down: false,
             viewport_interaction: ViewportInteractionState::default(),
             last_frame_time: std::time::Instant::now(),
+            hot_reload,
         }
     }
 }
@@ -1547,6 +1555,72 @@ impl App {
         self.left_mouse_was_down = left_mouse_down;
 
         self.ed.process_deferred(&mut self.world);
+
+        // Hot-reload: poll for file changes and handle them.
+        for event in self.hot_reload.poll() {
+            match event {
+                HotReloadEvent::ScriptChanged(ref path) => {
+                    tracing::info!("Script changed: {}", path.display());
+                    // Recompile all loaded scripts whose path matches.
+                    if let Some(engine) = self.world.resource::<forge_scripting::ScriptEngine>() {
+                        match engine.compile_file(path) {
+                            Ok(ast) => {
+                                // Walk all ScriptState components and update matching ASTs.
+                                let path_str = path.to_string_lossy().to_string();
+                                let mut query = forge_ecs::QueryState::<(
+                                    Entity,
+                                    &forge_scripting::Script,
+                                )>::new(&self.world);
+                                let entities: Vec<Entity> = query
+                                    .collect(&self.world)
+                                    .into_iter()
+                                    .filter(|(_, s)| s.path.ends_with(&path_str) || path_str.ends_with(&s.path))
+                                    .map(|(e, _)| e)
+                                    .collect();
+                                for entity in entities {
+                                    if let Some(state) =
+                                        self.world.get_mut::<forge_scripting::ScriptState>(entity)
+                                    {
+                                        state.ast = Some(ast.clone());
+                                        tracing::info!(?entity, "Reloaded script AST");
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::error!("Failed to recompile script {}: {}", path.display(), e);
+                            }
+                        }
+                    }
+                }
+                HotReloadEvent::SceneChanged(ref path) => {
+                    tracing::info!("Scene changed: {}", path.display());
+                    // Only auto-reload if we're in editing mode and the path matches current scene.
+                    if self.ed.play_mode.mode == forge_editor::PlayMode::Editing {
+                        if let Some(ref current) = self.ed.current_scene_path {
+                            if current.ends_with(path) || path.ends_with(current) {
+                                self.ed.pending.open_scene_path = Some(current.clone());
+                                tracing::info!("Queued scene reload for {}", path.display());
+                            }
+                        }
+                    }
+                }
+                HotReloadEvent::ShaderChanged(ref path) => {
+                    tracing::warn!(
+                        "Shader changed: {} (live shader reload not yet implemented)",
+                        path.display()
+                    );
+                }
+                HotReloadEvent::MaterialChanged(ref path) => {
+                    tracing::info!(
+                        "Material changed: {} (material hot-reload not yet implemented)",
+                        path.display()
+                    );
+                }
+                HotReloadEvent::AssetChanged(ref path) => {
+                    tracing::debug!("Asset changed: {}", path.display());
+                }
+            }
+        }
 
         // TASK 2: Run physics update system
         forge_physics::physics_update_system(&mut self.world);
