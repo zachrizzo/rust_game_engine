@@ -182,20 +182,26 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
             for ly in 0..CHUNK_SIZE {
                 let wy = base_y + ly as i32;
 
-                if wy > surface_y {
+                // Compute smooth density for marching cubes:
+                // density = 1.0 deep underground, 0.5 at surface, 0.0 in air
+                // This gives marching cubes a gradient to interpolate smoothly
+                let dist_from_surface = surface_y as f32 - wy as f32;
+                let density = (dist_from_surface * 0.5 + 0.5).clamp(0.0, 1.0);
+
+                if density <= 0.01 {
                     // Air above surface
                     continue;
                 }
 
-                let voxel = if wy == surface_y {
-                    Voxel::solid(VoxelMaterialId::GRASS)
-                } else if wy > surface_y - 4 {
-                    Voxel::solid(VoxelMaterialId::DIRT)
+                let material = if dist_from_surface < 0.5 {
+                    VoxelMaterialId::GRASS
+                } else if dist_from_surface < 4.5 {
+                    VoxelMaterialId::DIRT
                 } else {
-                    Voxel::solid(VoxelMaterialId::STONE)
+                    VoxelMaterialId::STONE
                 };
 
-                chunk.set_voxel(lx, ly, lz, voxel);
+                chunk.set_voxel(lx, ly, lz, Voxel { material, density });
             }
         }
     }
