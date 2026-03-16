@@ -1766,7 +1766,7 @@ impl Scene3D {
                 uv: [0., 1.],
             },
         ];
-        let i: [u32; 6] = [0, 1, 2, 2, 3, 0];
+        let i: [u32; 12] = [0, 1, 2, 2, 3, 0, 0, 2, 1, 0, 3, 2];
         (
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
