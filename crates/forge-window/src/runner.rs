@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
 use forge_input::state::RawInputEvent;
+use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};

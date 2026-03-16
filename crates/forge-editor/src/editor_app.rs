@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use egui_dock::DockState;
 
 use crate::command::UndoStack;
+use crate::panels::inspector::default_directional_light_transform;
+use crate::panels::scene_hierarchy::EntityPreset;
 use crate::panels::{
     AssetBrowserPanel, ConsolePanel, EnvironmentPanel, InspectorPanel, ProfilerPanel,
     SceneHierarchyPanel, ViewportPanel, WorldPanel,
 };
-use crate::panels::scene_hierarchy::EntityPreset;
-use crate::panels::world_panel::MeshingModeUI;
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 use crate::tab::EditorTab;
@@ -22,11 +22,12 @@ use forge_math::Transform;
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
-use forge_terrain::voxel::config::{MeshingMode, VoxelWorldConfig, WorldGenConfig};
 use forge_terrain::voxel::world::VoxelWorld;
+use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
 
 /// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
 pub struct VoxelWorldResource {
+    pub settings: VoxelWorldSettings,
     pub voxel_world: VoxelWorld,
     /// Pre-computed meshes keyed by chunk position.
     pub chunk_meshes: HashMap<glam::IVec3, ChunkMesh>,
@@ -125,8 +126,15 @@ impl EditorApp {
             vec![EditorTab::SceneHierarchy],
         );
 
-        let [center, _right] =
-            surface.split_right(center, 0.7, vec![EditorTab::Inspector, EditorTab::Environment, EditorTab::World]);
+        let [center, _right] = surface.split_right(
+            center,
+            0.7,
+            vec![
+                EditorTab::Inspector,
+                EditorTab::Environment,
+                EditorTab::World,
+            ],
+        );
 
         let [_center_top, _bottom] = surface.split_below(
             center,
@@ -157,9 +165,79 @@ impl EditorApp {
         let light_entity = world.spawn(EntityName("Directional Light".to_string()));
         world.insert(
             light_entity,
-            Transform::from_translation(forge_math::Vec3::new(0.0, 10.0, 0.0)),
+            default_directional_light_transform(forge_math::Vec3::new(0.0, 10.0, 0.0)),
         );
         world.insert(light_entity, DirectionalLight::default());
+
+        let voxel_world = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        world.insert(voxel_world, VoxelWorldSettings::default());
+    }
+
+    fn voxel_world_entity(world: &World) -> Option<forge_ecs::Entity> {
+        let mut voxel_query =
+            forge_ecs::QueryState::<(forge_ecs::Entity, &VoxelWorldSettings)>::new(world);
+        if let Some((entity, _)) = voxel_query.collect(world).into_iter().next() {
+            return Some(entity);
+        }
+
+        let mut name_query = forge_ecs::QueryState::<(forge_ecs::Entity, &EntityName)>::new(world);
+        name_query
+            .collect(world)
+            .into_iter()
+            .find(|(_, name)| name.0 == VOXEL_WORLD_ENTITY_NAME)
+            .map(|(entity, _)| entity)
+    }
+
+    fn ensure_voxel_world_entity(world: &mut World) -> forge_ecs::Entity {
+        if let Some(entity) = Self::voxel_world_entity(world) {
+            if !world.has::<VoxelWorldSettings>(entity) {
+                world.insert(entity, VoxelWorldSettings::default());
+            }
+            let needs_name = world.get::<EntityName>(entity).map(|name| name.0.as_str())
+                != Some(VOXEL_WORLD_ENTITY_NAME);
+            if needs_name {
+                world.insert(entity, EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+            }
+            return entity;
+        }
+
+        let entity = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        world.insert(entity, VoxelWorldSettings::default());
+        entity
+    }
+
+    fn sync_world_panel_from_world(&mut self, world: &mut World) {
+        let entity = Self::ensure_voxel_world_entity(world);
+        if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
+            self.world_panel.sync_from_settings(settings);
+        }
+    }
+
+    fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
+        let entity = Self::ensure_voxel_world_entity(world);
+        let settings = self.world_panel.snapshot_settings();
+        world.insert(entity, settings.clone());
+        settings
+    }
+
+    fn rebuild_voxel_world_resource(world: &mut World, settings: &VoxelWorldSettings) {
+        let voxel_world = VoxelWorld::from_settings(settings);
+        let chunk_positions: Vec<glam::IVec3> = voxel_world.chunks.keys().copied().collect();
+        let mut chunk_meshes = HashMap::new();
+
+        for pos in &chunk_positions {
+            if let Some(mesh) = voxel_world.mesh_chunk(pos) {
+                if !mesh.vertices.is_empty() {
+                    chunk_meshes.insert(*pos, mesh);
+                }
+            }
+        }
+
+        world.insert_resource(VoxelWorldResource {
+            settings: settings.clone(),
+            voxel_world,
+            chunk_meshes,
+        });
     }
 
     fn next_entity_name(world: &World) -> String {
@@ -222,7 +300,7 @@ impl EditorApp {
                 let e = world.spawn(EntityName("Directional Light".into()));
                 world.insert(
                     e,
-                    Transform::from_translation(forge_math::Vec3::new(0.0, 10.0, 0.0)),
+                    default_directional_light_transform(forge_math::Vec3::new(0.0, 10.0, 0.0)),
                 );
                 world.insert(e, DirectionalLight::default());
                 e
@@ -343,6 +421,7 @@ impl EditorApp {
 
     /// Render the editor UI using egui_dock. Call this from your egui frame.
     pub fn ui(&mut self, ctx: &egui::Context, world: &mut World) {
+        self.sync_world_panel_from_world(world);
         self.viewport.sync_play_state(self.play_mode.mode);
 
         // Top menu bar.
@@ -506,6 +585,10 @@ impl EditorApp {
         if self.pending.new_scene {
             self.pending.new_scene = false;
             Self::new_scene(world);
+            world.remove_resource::<VoxelWorldResource>();
+            self.sync_world_panel_from_world(world);
+            let settings = self.world_panel.snapshot_settings();
+            Self::rebuild_voxel_world_resource(world, &settings);
             self.selection.clear();
             self.undo_stack.clear();
             self.current_scene_path = None;
@@ -544,70 +627,29 @@ impl EditorApp {
             }
         }
 
-        // Handle voxel world generation request from the World panel.
-        if self.world_panel.generate_requested {
+        let settings = self.persist_world_panel_to_world(world);
+        let should_rebuild = self.world_panel.generate_requested
+            || world
+                .resource::<VoxelWorldResource>()
+                .map(|resource| resource.settings != settings)
+                .unwrap_or(true);
+        if should_rebuild {
+            Self::rebuild_voxel_world_resource(world, &settings);
             self.world_panel.generate_requested = false;
 
-            // Meshing mode from dropdown, with smoothness slider as override:
-            // - Smoothness 0.0 = always Blocky (Minecraft cubes)
-            // - Smoothness 0.01-0.99 = respects dropdown selection
-            // - Smoothness 1.0 = always MarchingCubes (smooth)
-            let meshing_mode = if self.world_panel.smoothness < 0.01 {
-                MeshingMode::Blocky
-            } else if self.world_panel.smoothness > 0.99 {
-                MeshingMode::MarchingCubes
-            } else {
-                match self.world_panel.meshing_mode {
-                    MeshingModeUI::Blocky => MeshingMode::Blocky,
-                    MeshingModeUI::MarchingCubes | MeshingModeUI::SurfaceNets => {
-                        MeshingMode::MarchingCubes
-                    }
-                }
-            };
-            tracing::info!("Generating with meshing={:?}, smoothness={}", meshing_mode, self.world_panel.smoothness);
-
-            let config = VoxelWorldConfig {
-                chunk_load_radius: self.world_panel.render_distance,
-                meshing_mode,
-                voxel_scale: self.world_panel.voxel_size,
-                world_gen: WorldGenConfig {
-                    seed: self.world_panel.seed,
-                    base_height: self.world_panel.terrain_height as i32,
-                    height_amplitude: self.world_panel.terrain_amplitude as i32,
-                    cave_threshold: 1.0 - self.world_panel.cave_density,
-                    ..Default::default()
-                },
-            };
-
-            let mut voxel_world = VoxelWorld::new(config);
-            voxel_world.generate_terrain();
-
-            // Mesh all generated chunks
-            let chunk_positions: Vec<glam::IVec3> =
-                voxel_world.chunks.keys().cloned().collect();
-            let mut chunk_meshes = HashMap::new();
-            for pos in &chunk_positions {
-                if let Some(mesh) = voxel_world.mesh_chunk(pos) {
-                    if !mesh.vertices.is_empty() {
-                        chunk_meshes.insert(*pos, mesh);
-                    }
-                }
+            if let Some(resource) = world.resource::<VoxelWorldResource>() {
+                let mesh_count = resource.chunk_meshes.len();
+                let total_verts: usize = resource
+                    .chunk_meshes
+                    .values()
+                    .map(|mesh| mesh.vertices.len())
+                    .sum();
+                tracing::info!(
+                    "Voxel world generated: {} chunks with meshes, {} total vertices",
+                    mesh_count,
+                    total_verts
+                );
             }
-
-            let mesh_count = chunk_meshes.len();
-            let total_verts: usize =
-                chunk_meshes.values().map(|m| m.vertices.len()).sum();
-
-            world.insert_resource(VoxelWorldResource {
-                voxel_world,
-                chunk_meshes,
-            });
-
-            tracing::info!(
-                "Voxel world generated: {} chunks with meshes, {} total vertices",
-                mesh_count,
-                total_verts
-            );
         }
 
         if self.pending.open_scene {
@@ -626,9 +668,13 @@ impl EditorApp {
             match forge_scene::load_scene(&path) {
                 Ok(scene) => {
                     *world = World::new();
-                    let spawner = forge_scene::SceneSpawner::new();
-                    match spawner.spawn_scene(world, &scene) {
+                    match self.spawner.spawn_scene(world, &scene) {
                         Ok(roots) => {
+                            Self::ensure_voxel_world_entity(world);
+                            world.remove_resource::<VoxelWorldResource>();
+                            self.sync_world_panel_from_world(world);
+                            let settings = self.world_panel.snapshot_settings();
+                            Self::rebuild_voxel_world_resource(world, &settings);
                             self.selection.clear();
                             self.undo_stack.clear();
                             self.current_scene_path = Some(path.clone());
@@ -668,74 +714,18 @@ impl EditorApp {
         }
 
         if let Some(path) = self.pending.save_scene_path.take() {
-            // Build a Scene from the world by collecting named entities.
-            use forge_ecs::QueryState;
-            use forge_scene::{ComponentDescriptor, EntityDescriptor, Scene};
-
-            let mut entities = Vec::new();
-            let mut query = QueryState::<(forge_ecs::Entity, &EntityName)>::new(world);
-            let named: Vec<_> = query.collect(world);
-
-            for (entity, name) in &named {
-                let mut desc = EntityDescriptor::new(&name.0);
-
-                // Serialize Transform if present.
-                if let Some(t) = world.get::<Transform>(*entity) {
-                    if let Ok(data) = ron::to_string(t) {
-                        if let Ok(cd) = ComponentDescriptor::from_ron_str("Transform", &data) {
-                            desc = desc.with_component(cd);
-                        }
+            match self.spawner.save_world(world) {
+                Ok(scene) => match forge_scene::save_scene(&scene, &path) {
+                    Ok(()) => {
+                        self.current_scene_path = Some(path.clone());
+                        tracing::info!("Saved scene to '{}'", path.display());
                     }
-                }
-
-                // Serialize Camera if present.
-                if let Some(c) = world.get::<Camera>(*entity) {
-                    if let Ok(data) = ron::to_string(c) {
-                        if let Ok(cd) = ComponentDescriptor::from_ron_str("Camera", &data) {
-                            desc = desc.with_component(cd);
-                        }
+                    Err(e) => {
+                        tracing::error!("Failed to save scene to '{}': {}", path.display(), e);
                     }
-                }
-
-                // Serialize DirectionalLight if present.
-                if let Some(dl) = world.get::<DirectionalLight>(*entity) {
-                    if let Ok(data) = ron::to_string(dl) {
-                        if let Ok(cd) = ComponentDescriptor::from_ron_str("DirectionalLight", &data)
-                        {
-                            desc = desc.with_component(cd);
-                        }
-                    }
-                }
-
-                // Serialize MeshRenderer if present.
-                if let Some(mr) = world.get::<forge_renderer::MeshRenderer>(*entity) {
-                    if let Ok(data) = ron::to_string(mr) {
-                        if let Ok(cd) = ComponentDescriptor::from_ron_str("MeshRenderer", &data) {
-                            desc = desc.with_component(cd);
-                        }
-                    }
-                }
-
-                // Serialize PointLight if present.
-                if let Some(pl) = world.get::<forge_renderer::PointLight>(*entity) {
-                    if let Ok(data) = ron::to_string(pl) {
-                        if let Ok(cd) = ComponentDescriptor::from_ron_str("PointLight", &data) {
-                            desc = desc.with_component(cd);
-                        }
-                    }
-                }
-
-                entities.push(desc);
-            }
-
-            let scene = Scene::with_entities(entities);
-            match forge_scene::save_scene(&scene, &path) {
-                Ok(()) => {
-                    self.current_scene_path = Some(path.clone());
-                    tracing::info!("Saved scene to '{}'", path.display());
-                }
+                },
                 Err(e) => {
-                    tracing::error!("Failed to save scene to '{}': {}", path.display(), e);
+                    tracing::error!("Failed to serialize scene to '{}': {}", path.display(), e);
                 }
             }
         }
@@ -820,7 +810,21 @@ mod tests {
     fn test_new_scene() {
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
-        assert_eq!(world.entity_count(), 2);
+        assert_eq!(world.entity_count(), 3);
+        let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
+        assert!(world.has::<VoxelWorldSettings>(voxel_world));
+
+        let mut query = forge_ecs::QueryState::<(&DirectionalLight, &Transform)>::new(&world);
+        let (_, transform) = query
+            .collect(&world)
+            .into_iter()
+            .next()
+            .expect("directional light should exist");
+        let sun_direction = -transform.forward();
+        assert!(
+            sun_direction.y > 0.0,
+            "default sun should start above the horizon"
+        );
     }
 
     #[test]
@@ -840,7 +844,7 @@ mod tests {
             .get::<EntityName>(entity)
             .expect("new entity should have a name");
 
-        assert_eq!(world.entity_count(), 3);
+        assert_eq!(world.entity_count(), 4);
         assert_eq!(name.0, "Entity 1");
         assert!(world.has::<Transform>(entity));
         assert!(!editor.scene_hierarchy.add_entity_requested);
@@ -867,7 +871,7 @@ mod tests {
         editor.scene_hierarchy.delete_entity_requested = Some(delete);
         editor.process_deferred(&mut world);
 
-        assert_eq!(world.entity_count(), 1);
+        assert_eq!(world.entity_count(), 2);
         assert!(world.get::<EntityName>(keep).is_some());
         assert!(world.get::<EntityName>(delete).is_none());
         assert!(!editor.selection.is_selected(delete));
@@ -886,7 +890,7 @@ mod tests {
         editor.scene_hierarchy.delete_selection_requested = true;
         editor.process_deferred(&mut world);
 
-        assert_eq!(world.entity_count(), 1);
+        assert_eq!(world.entity_count(), 2);
         assert!(world.get::<EntityName>(e1).is_none());
         assert!(world.get::<EntityName>(e2).is_none());
         assert!(world.get::<EntityName>(keep).is_some());

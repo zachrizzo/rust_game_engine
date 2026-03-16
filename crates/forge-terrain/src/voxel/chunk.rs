@@ -1,33 +1,55 @@
 use super::Voxel;
 
+/// Legacy/default chunk resolution used by older call sites.
 pub const CHUNK_SIZE: usize = 16;
 
 pub struct VoxelChunk {
     pub position: glam::IVec3,
-    pub voxels: Box<[[[Voxel; CHUNK_SIZE]; CHUNK_SIZE]; CHUNK_SIZE]>,
+    pub voxels: Vec<Voxel>,
+    pub resolution: usize,
     pub mesh_dirty: bool,
 }
 
 impl VoxelChunk {
+    /// Construct a chunk at the default resolution (`CHUNK_SIZE`).
     pub fn new(position: glam::IVec3) -> Self {
+        Self::with_resolution(position, CHUNK_SIZE)
+    }
+
+    /// Construct a chunk with runtime-configurable resolution.
+    pub fn with_resolution(position: glam::IVec3, resolution: usize) -> Self {
+        let resolution = resolution.max(1);
+        let voxel_count = resolution * resolution * resolution;
         Self {
             position,
-            voxels: Box::new([[[Voxel::air(); CHUNK_SIZE]; CHUNK_SIZE]; CHUNK_SIZE]),
+            voxels: vec![Voxel::air(); voxel_count],
+            resolution,
             mesh_dirty: true,
         }
     }
 
-    pub fn get_voxel(&self, x: usize, y: usize, z: usize) -> Voxel {
-        if x < CHUNK_SIZE && y < CHUNK_SIZE && z < CHUNK_SIZE {
-            self.voxels[x][y][z]
+    pub fn resolution(&self) -> usize {
+        self.resolution
+    }
+
+    #[inline]
+    fn index(&self, x: usize, y: usize, z: usize) -> Option<usize> {
+        if x < self.resolution && y < self.resolution && z < self.resolution {
+            Some((x * self.resolution + y) * self.resolution + z)
         } else {
-            Voxel::air()
+            None
         }
     }
 
+    pub fn get_voxel(&self, x: usize, y: usize, z: usize) -> Voxel {
+        self.index(x, y, z)
+            .map(|idx| self.voxels[idx])
+            .unwrap_or_else(Voxel::air)
+    }
+
     pub fn set_voxel(&mut self, x: usize, y: usize, z: usize, voxel: Voxel) {
-        if x < CHUNK_SIZE && y < CHUNK_SIZE && z < CHUNK_SIZE {
-            self.voxels[x][y][z] = voxel;
+        if let Some(idx) = self.index(x, y, z) {
+            self.voxels[idx] = voxel;
             self.mesh_dirty = true;
         }
     }
@@ -96,5 +118,16 @@ mod tests {
         chunk.mesh_dirty = false;
         chunk.set_voxel(0, 0, 0, Voxel::solid(VoxelMaterialId::DIRT));
         assert!(chunk.mesh_dirty);
+    }
+
+    #[test]
+    fn test_chunk_runtime_resolution() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 8);
+        assert_eq!(chunk.resolution(), 8);
+
+        let dirt = Voxel::solid(VoxelMaterialId::DIRT);
+        chunk.set_voxel(7, 7, 7, dirt);
+        assert_eq!(chunk.get_voxel(7, 7, 7).material, VoxelMaterialId::DIRT);
+        assert!(chunk.get_voxel(8, 7, 7).is_air());
     }
 }

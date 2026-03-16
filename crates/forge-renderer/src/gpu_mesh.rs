@@ -1,6 +1,8 @@
 //! GPU-side mesh storage and upload.
 
 use std::collections::HashMap;
+use std::path::Path;
+
 use wgpu::util::DeviceExt;
 
 use crate::mesh::{Mesh, MeshRenderer, Vertex};
@@ -63,6 +65,45 @@ pub fn upload_mesh(device: &wgpu::Device, mesh: &Mesh, label: &str) -> GpuMesh {
     }
 }
 
+fn load_mesh_asset(path: &Path) -> Option<Mesh> {
+    let (document, buffers, _) = gltf::import(path).ok()?;
+
+    for mesh in document.meshes() {
+        for primitive in mesh.primitives() {
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+
+            let positions: Vec<[f32; 3]> = reader.read_positions()?.collect();
+            let normals: Vec<[f32; 3]> = reader
+                .read_normals()
+                .map(|values| values.collect())
+                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+            let tex_coords: Vec<[f32; 2]> = reader
+                .read_tex_coords(0)
+                .map(|values| values.into_f32().collect())
+                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+
+            let vertices: Vec<Vertex> = positions
+                .iter()
+                .enumerate()
+                .map(|(index, position)| Vertex {
+                    position: *position,
+                    normal: normals[index],
+                    uv: tex_coords[index],
+                })
+                .collect();
+
+            let indices: Vec<u32> = reader
+                .read_indices()
+                .map(|values| values.into_u32().collect())
+                .unwrap_or_else(|| (0..vertices.len() as u32).collect());
+
+            return Some(Mesh { vertices, indices });
+        }
+    }
+
+    None
+}
+
 /// System that queries MeshRenderers and uploads missing meshes (cube/plane/sphere primitives).
 pub fn mesh_upload_system(world: &mut World) {
     // Collect mesh names that need uploading.
@@ -103,7 +144,13 @@ pub fn mesh_upload_system(world: &mut World) {
             "cube" => Some(Mesh::cube()),
             "plane" => Some(Mesh::plane(10.0)),
             "sphere" => Some(Mesh::sphere(32, 16)),
-            _ => None,
+            _ => {
+                let path = Path::new(name);
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("gltf") | Some("glb") => load_mesh_asset(path),
+                    _ => None,
+                }
+            }
         };
 
         if let Some(mesh) = cpu_mesh {

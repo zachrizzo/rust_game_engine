@@ -3,6 +3,7 @@ pub mod config;
 pub mod generation;
 pub mod meshing_blocky;
 pub mod meshing_marching_cubes;
+pub mod settings;
 pub mod world;
 
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ impl Voxel {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct VoxelMaterial {
     pub id: VoxelMaterialId,
     pub name: String,

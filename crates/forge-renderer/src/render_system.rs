@@ -8,7 +8,7 @@ use crate::light::DirectionalLight;
 use crate::mesh::MeshRenderer;
 use crate::mesh::Vertex;
 use crate::renderer::RenderConfig;
-use crate::shadows::{CascadedShadowMap, ShadowConfig};
+use crate::shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowPassUniforms};
 use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 use forge_render_backend::GpuContext;
@@ -40,8 +40,10 @@ struct ObjectUniforms {
 pub struct RenderPipelineState {
     pub pipeline: wgpu::RenderPipeline,
     pub shadow_pipeline: Option<wgpu::RenderPipeline>,
+    pub shadow_depth_pipeline: Option<wgpu::RenderPipeline>,
     pub frame_bind_group_layout: wgpu::BindGroupLayout,
     pub object_bind_group_layout: wgpu::BindGroupLayout,
+    pub shadow_pass_bind_group_layout: Option<wgpu::BindGroupLayout>,
     pub frame_uniform_buffer: wgpu::Buffer,
 }
 
@@ -118,6 +120,90 @@ fn create_render_pipeline(
     })
 }
 
+fn create_shadow_depth_pipeline(
+    device: &wgpu::Device,
+    shadow_pass_bind_group_layout: &wgpu::BindGroupLayout,
+    object_bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow_depth_shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER_SRC.into()),
+    });
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow_depth_pipeline_layout"),
+        bind_group_layouts: &[shadow_pass_bind_group_layout, object_bind_group_layout],
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow_depth_pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow"),
+            buffers: &[Vertex::layout()],
+            compilation_options: Default::default(),
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        cache: None,
+        multiview_mask: None,
+    })
+}
+
+fn create_object_bind_group(
+    device: &wgpu::Device,
+    object_bind_group_layout: &wgpu::BindGroupLayout,
+    model: &Mat4,
+    base_color: [f32; 4],
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let normal_matrix = model.inverse().transpose();
+    let obj_uniforms = ObjectUniforms {
+        model: model.to_cols_array_2d(),
+        normal_matrix: normal_matrix.to_cols_array_2d(),
+        base_color,
+        material_params: [0.0, 0.5, 0.0, 0.0],
+    };
+
+    let obj_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("object_uniform_buffer"),
+        contents: bytemuck::cast_slice(&[obj_uniforms]),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+
+    let obj_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("object_bind_group"),
+        layout: object_bind_group_layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: obj_buffer.as_entire_binding(),
+        }],
+    });
+
+    (obj_buffer, obj_bind_group)
+}
+
 /// Initialize the render pipeline, bind group layouts, and frame uniform buffer.
 pub fn init_render_pipeline(
     device: &wgpu::Device,
@@ -181,15 +267,20 @@ pub fn init_render_pipeline(
     RenderPipelineState {
         pipeline,
         shadow_pipeline: None,
+        shadow_depth_pipeline: None,
         frame_bind_group_layout,
         object_bind_group_layout,
+        shadow_pass_bind_group_layout: None,
         frame_uniform_buffer,
     }
 }
 
 /// Main render system — called once per frame.
 pub fn render_system(world: &mut World) {
-    let render_config = world.resource::<RenderConfig>().cloned().unwrap_or_default();
+    let render_config = world
+        .resource::<RenderConfig>()
+        .cloned()
+        .unwrap_or_default();
     let shadows_requested = render_config.shadows_enabled;
 
     // Lazily init pipeline if not yet created.
@@ -275,11 +366,18 @@ pub fn render_system(world: &mut World) {
             Some(ctx) => ctx,
             None => return,
         };
-        (gpu_ctx.device.clone(), gpu_ctx.queue.clone(), gpu_ctx.surface_format)
+        (
+            gpu_ctx.device.clone(),
+            gpu_ctx.queue.clone(),
+            gpu_ctx.surface_format,
+        )
     };
 
     if shadows_active && !world.has_resource::<CascadedShadowMap>() {
-        let shadow_config = world.resource::<ShadowConfig>().cloned().unwrap_or_default();
+        let shadow_config = world
+            .resource::<ShadowConfig>()
+            .cloned()
+            .unwrap_or_default();
         let shadow_map = CascadedShadowMap::new(&device, &shadow_config);
         world.insert_resource(shadow_map);
     }
@@ -299,7 +397,11 @@ pub fn render_system(world: &mut World) {
     if shadows_active {
         let needs_shadow_pipeline = world
             .resource::<RenderPipelineState>()
-            .is_some_and(|state| state.shadow_pipeline.is_none());
+            .is_some_and(|state| {
+                state.shadow_pipeline.is_none()
+                    || state.shadow_depth_pipeline.is_none()
+                    || state.shadow_pass_bind_group_layout.is_none()
+            });
         if needs_shadow_pipeline {
             if let Some(shadow_map) = world.resource::<CascadedShadowMap>() {
                 let shadow_layout = shadow_map.bind_group_layout.clone();
@@ -318,8 +420,29 @@ pub fn render_system(world: &mut World) {
                     Some(&shadow_layout),
                     "fs_main_shadowed",
                 );
+                let shadow_pass_bind_group_layout =
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("shadow_pass_bind_group_layout"),
+                        entries: &[wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::VERTEX,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: wgpu::BufferBindingType::Uniform,
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                            count: None,
+                        }],
+                    });
+                let shadow_depth_pipeline = create_shadow_depth_pipeline(
+                    &device,
+                    &shadow_pass_bind_group_layout,
+                    &object_layout,
+                );
                 if let Some(state) = world.resource_mut::<RenderPipelineState>() {
                     state.shadow_pipeline = Some(shadow_pipeline);
+                    state.shadow_depth_pipeline = Some(shadow_depth_pipeline);
+                    state.shadow_pass_bind_group_layout = Some(shadow_pass_bind_group_layout);
                 }
             }
         }
@@ -392,8 +515,80 @@ pub fn render_system(world: &mut World) {
         } else {
             None
         };
-        let use_shadows =
-            shadows_active && pipeline_state.shadow_pipeline.is_some() && shadow_map.is_some();
+        let use_shadows = shadows_active
+            && pipeline_state.shadow_pipeline.is_some()
+            && pipeline_state.shadow_depth_pipeline.is_some()
+            && pipeline_state.shadow_pass_bind_group_layout.is_some()
+            && shadow_map.is_some();
+
+        if use_shadows {
+            let shadow_pipeline = pipeline_state.shadow_depth_pipeline.as_ref().unwrap();
+            let shadow_pass_bind_group_layout = pipeline_state
+                .shadow_pass_bind_group_layout
+                .as_ref()
+                .unwrap();
+            let shadow_map = shadow_map.unwrap();
+
+            for (cascade_index, cascade_view) in shadow_map.cascade_views.iter().enumerate() {
+                let shadow_uniforms = ShadowPassUniforms {
+                    light_view_proj: shadow_map.cascade_matrices[cascade_index].to_cols_array_2d(),
+                };
+                let shadow_pass_buffer =
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("shadow_pass_uniform_buffer"),
+                        contents: bytemuck::cast_slice(&[shadow_uniforms]),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                let shadow_pass_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow_pass_bind_group"),
+                    layout: shadow_pass_bind_group_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: shadow_pass_buffer.as_entire_binding(),
+                    }],
+                });
+
+                let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("shadow_depth_pass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: cascade_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+
+                shadow_pass.set_pipeline(shadow_pipeline);
+                shadow_pass.set_bind_group(0, &shadow_pass_bind_group, &[]);
+
+                for (mesh_name, model, base_color) in &draw_calls {
+                    let gpu_mesh = match mesh_storage.meshes.get(mesh_name.as_str()) {
+                        Some(m) => m,
+                        None => continue,
+                    };
+
+                    let (_obj_buffer, obj_bind_group) = create_object_bind_group(
+                        &device,
+                        &pipeline_state.object_bind_group_layout,
+                        model,
+                        *base_color,
+                    );
+                    shadow_pass.set_bind_group(1, &obj_bind_group, &[]);
+                    shadow_pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
+                    shadow_pass.set_index_buffer(
+                        gpu_mesh.index_buffer.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    shadow_pass.draw_indexed(0..gpu_mesh.num_indices, 0, 0..1);
+                }
+            }
+        }
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("forward_pbr_pass"),
@@ -425,7 +620,10 @@ pub fn render_system(world: &mut World) {
         });
 
         let pipeline = if use_shadows {
-            pipeline_state.shadow_pipeline.as_ref().unwrap_or(&pipeline_state.pipeline)
+            pipeline_state
+                .shadow_pipeline
+                .as_ref()
+                .unwrap_or(&pipeline_state.pipeline)
         } else {
             &pipeline_state.pipeline
         };
@@ -443,28 +641,12 @@ pub fn render_system(world: &mut World) {
                 None => continue,
             };
 
-            let normal_matrix = model.inverse().transpose();
-            let obj_uniforms = ObjectUniforms {
-                model: model.to_cols_array_2d(),
-                normal_matrix: normal_matrix.to_cols_array_2d(),
-                base_color: *base_color,
-                material_params: [0.0, 0.5, 0.0, 0.0], // default: non-metallic, mid roughness
-            };
-
-            let obj_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("object_uniform_buffer"),
-                contents: bytemuck::cast_slice(&[obj_uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-
-            let obj_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("object_bind_group"),
-                layout: &pipeline_state.object_bind_group_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: obj_buffer.as_entire_binding(),
-                }],
-            });
+            let (_obj_buffer, obj_bind_group) = create_object_bind_group(
+                &device,
+                &pipeline_state.object_bind_group_layout,
+                model,
+                *base_color,
+            );
 
             render_pass.set_bind_group(1, &obj_bind_group, &[]);
             render_pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));

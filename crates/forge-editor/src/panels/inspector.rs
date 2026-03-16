@@ -52,6 +52,45 @@ fn vec3_row(ui: &mut egui::Ui, label: &str, vals: &mut [f32; 3], speed: f32) -> 
     changed
 }
 
+pub(crate) fn sun_direction_from_angles(azimuth_deg: f32, elevation_deg: f32) -> forge_math::Vec3 {
+    let azimuth = azimuth_deg.to_radians();
+    let elevation = elevation_deg.to_radians();
+    let horizontal = elevation.cos();
+    forge_math::Vec3::new(
+        horizontal * azimuth.sin(),
+        elevation.sin(),
+        horizontal * azimuth.cos(),
+    )
+    .normalize()
+}
+
+pub(crate) fn sun_angles_from_transform(transform: &Transform) -> (f32, f32) {
+    let sun_dir = (-transform.forward()).normalize_or_zero();
+    if sun_dir.length_squared() <= f32::EPSILON {
+        return (0.0, 45.0);
+    }
+
+    let azimuth = sun_dir.x.atan2(sun_dir.z).to_degrees().rem_euclid(360.0);
+    let elevation = sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+    (azimuth, elevation)
+}
+
+pub(crate) fn set_directional_light_sun_angles(
+    transform: &mut Transform,
+    azimuth_deg: f32,
+    elevation_deg: f32,
+) {
+    let sun_dir = sun_direction_from_angles(azimuth_deg, elevation_deg);
+    let light_dir = -sun_dir;
+    transform.rotation = forge_math::Quat::from_rotation_arc(forge_math::Vec3::NEG_Z, light_dir);
+}
+
+pub(crate) fn default_directional_light_transform(translation: forge_math::Vec3) -> Transform {
+    let mut transform = Transform::from_translation(translation);
+    set_directional_light_sun_angles(&mut transform, 35.0, 50.0);
+    transform
+}
+
 impl InspectorPanel {
     pub fn new() -> Self {
         Self::default()
@@ -139,14 +178,23 @@ impl InspectorPanel {
                         clear_color = [cam.clear_color[0], cam.clear_color[1], cam.clear_color[2]];
                         clear_alpha = cam.clear_color[3];
                         match cam.projection {
-                            Projection::Perspective { fov, near: n, far: f } => {
+                            Projection::Perspective {
+                                fov,
+                                near: n,
+                                far: f,
+                            } => {
                                 proj_type_idx = 0;
                                 fov_deg = fov.to_degrees();
                                 near = n;
                                 far = f;
                             }
                             Projection::Orthographic {
-                                left: l, right: r, bottom: b, top: t, near: n, far: f,
+                                left: l,
+                                right: r,
+                                bottom: b,
+                                top: t,
+                                near: n,
+                                far: f,
                             } => {
                                 proj_type_idx = 1;
                                 ortho_left = l;
@@ -235,13 +283,21 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Near");
                                 cam_changed |= ui
-                                    .add(egui::DragValue::new(&mut near).speed(0.01).range(0.001..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut near)
+                                            .speed(0.01)
+                                            .range(0.001..=f32::MAX),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Far");
                                 cam_changed |= ui
-                                    .add(egui::DragValue::new(&mut far).speed(1.0).range(0.01..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut far)
+                                            .speed(1.0)
+                                            .range(0.01..=f32::MAX),
+                                    )
                                     .changed();
                             });
 
@@ -253,7 +309,11 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Clear Alpha");
                                 cam_changed |= ui
-                                    .add(egui::DragValue::new(&mut clear_alpha).speed(0.01).range(0.0..=1.0))
+                                    .add(
+                                        egui::DragValue::new(&mut clear_alpha)
+                                            .speed(0.01)
+                                            .range(0.0..=1.0),
+                                    )
                                     .changed();
                             });
                         });
@@ -261,7 +321,8 @@ impl InspectorPanel {
                     if cam_changed {
                         if let Some(cam) = world.get_mut::<Camera>(entity) {
                             cam.is_active = is_active;
-                            cam.clear_color = [clear_color[0], clear_color[1], clear_color[2], clear_alpha];
+                            cam.clear_color =
+                                [clear_color[0], clear_color[1], clear_color[2], clear_alpha];
                             cam.projection = if proj_type_idx == 0 {
                                 Projection::Perspective {
                                     fov: fov_deg.to_radians(),
@@ -309,15 +370,11 @@ impl InspectorPanel {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Mesh");
-                                mesh_changed |= ui
-                                    .text_edit_singleline(&mut mesh_name)
-                                    .changed();
+                                mesh_changed |= ui.text_edit_singleline(&mut mesh_name).changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Material");
-                                mesh_changed |= ui
-                                    .text_edit_singleline(&mut mat_name)
-                                    .changed();
+                                mesh_changed |= ui.text_edit_singleline(&mut mat_name).changed();
                             });
                         });
 
@@ -341,13 +398,19 @@ impl InspectorPanel {
                     let mut color = [1.0f32; 3];
                     let mut intensity = 1.0f32;
                     let mut shadows = true;
+                    let mut sun_azimuth = 0.0f32;
+                    let mut sun_elevation = 45.0f32;
                     if let Some(dl) = world.get::<DirectionalLight>(entity) {
                         color = dl.color;
                         intensity = dl.intensity;
                         shadows = dl.shadows;
                     }
+                    if let Some(transform) = world.get::<Transform>(entity) {
+                        (sun_azimuth, sun_elevation) = sun_angles_from_transform(transform);
+                    }
 
                     let mut light_changed = false;
+                    let mut sun_changed = false;
                     let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_LIGHT, "*");
@@ -374,6 +437,29 @@ impl InspectorPanel {
                                 ui.label("Shadows");
                                 light_changed |= ui.checkbox(&mut shadows, "").changed();
                             });
+                            ui.separator();
+                            ui.label("Sun Position");
+                            ui.small(
+                                "Directional lights use rotation for sky placement. Position only moves the editor handle.",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("Azimuth");
+                                sun_changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut sun_azimuth, 0.0..=360.0)
+                                            .suffix(" deg"),
+                                    )
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Elevation");
+                                sun_changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut sun_elevation, -90.0..=90.0)
+                                            .suffix(" deg"),
+                                    )
+                                    .changed();
+                            });
                         });
 
                     if light_changed {
@@ -381,6 +467,11 @@ impl InspectorPanel {
                             dl.color = color;
                             dl.intensity = intensity;
                             dl.shadows = shadows;
+                        }
+                    }
+                    if sun_changed {
+                        if let Some(transform) = world.get_mut::<Transform>(entity) {
+                            set_directional_light_sun_angles(transform, sun_azimuth, sun_elevation);
                         }
                     }
                     if remove {
@@ -596,19 +687,31 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Mass");
                                 rb_changed |= ui
-                                    .add(egui::DragValue::new(&mut mass).speed(0.1).range(0.0..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut mass)
+                                            .speed(0.1)
+                                            .range(0.0..=f32::MAX),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Linear Damping");
                                 rb_changed |= ui
-                                    .add(egui::DragValue::new(&mut linear_damping).speed(0.01).range(0.0..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut linear_damping)
+                                            .speed(0.01)
+                                            .range(0.0..=f32::MAX),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Angular Damping");
                                 rb_changed |= ui
-                                    .add(egui::DragValue::new(&mut angular_damping).speed(0.01).range(0.0..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut angular_damping)
+                                            .speed(0.01)
+                                            .range(0.0..=f32::MAX),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
@@ -665,12 +768,18 @@ impl InspectorPanel {
                                 shape_type_idx = 1;
                                 box_half = [half_extents.x, half_extents.y, half_extents.z];
                             }
-                            ColliderShape::Capsule { half_height, radius } => {
+                            ColliderShape::Capsule {
+                                half_height,
+                                radius,
+                            } => {
                                 shape_type_idx = 2;
                                 capsule_half_height = *half_height;
                                 capsule_radius = *radius;
                             }
-                            ColliderShape::Cylinder { half_height, radius } => {
+                            ColliderShape::Cylinder {
+                                half_height,
+                                radius,
+                            } => {
                                 shape_type_idx = 3;
                                 cylinder_half_height = *half_height;
                                 cylinder_radius = *radius;
@@ -726,26 +835,39 @@ impl InspectorPanel {
                                     ui.horizontal(|ui| {
                                         ui.label("Radius");
                                         col_changed |= ui
-                                            .add(egui::DragValue::new(&mut ball_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .add(
+                                                egui::DragValue::new(&mut ball_radius)
+                                                    .speed(0.01)
+                                                    .range(0.001..=f32::MAX),
+                                            )
                                             .changed();
                                     });
                                 }
                                 1 => {
                                     // Box
-                                    col_changed |= vec3_row(ui, "Half Extents", &mut box_half, 0.01);
+                                    col_changed |=
+                                        vec3_row(ui, "Half Extents", &mut box_half, 0.01);
                                 }
                                 2 => {
                                     // Capsule
                                     ui.horizontal(|ui| {
                                         ui.label("Half Height");
                                         col_changed |= ui
-                                            .add(egui::DragValue::new(&mut capsule_half_height).speed(0.01).range(0.001..=f32::MAX))
+                                            .add(
+                                                egui::DragValue::new(&mut capsule_half_height)
+                                                    .speed(0.01)
+                                                    .range(0.001..=f32::MAX),
+                                            )
                                             .changed();
                                     });
                                     ui.horizontal(|ui| {
                                         ui.label("Radius");
                                         col_changed |= ui
-                                            .add(egui::DragValue::new(&mut capsule_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .add(
+                                                egui::DragValue::new(&mut capsule_radius)
+                                                    .speed(0.01)
+                                                    .range(0.001..=f32::MAX),
+                                            )
                                             .changed();
                                     });
                                 }
@@ -754,13 +876,21 @@ impl InspectorPanel {
                                     ui.horizontal(|ui| {
                                         ui.label("Half Height");
                                         col_changed |= ui
-                                            .add(egui::DragValue::new(&mut cylinder_half_height).speed(0.01).range(0.001..=f32::MAX))
+                                            .add(
+                                                egui::DragValue::new(&mut cylinder_half_height)
+                                                    .speed(0.01)
+                                                    .range(0.001..=f32::MAX),
+                                            )
                                             .changed();
                                     });
                                     ui.horizontal(|ui| {
                                         ui.label("Radius");
                                         col_changed |= ui
-                                            .add(egui::DragValue::new(&mut cylinder_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .add(
+                                                egui::DragValue::new(&mut cylinder_radius)
+                                                    .speed(0.01)
+                                                    .range(0.001..=f32::MAX),
+                                            )
                                             .changed();
                                     });
                                 }
@@ -770,13 +900,21 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Friction");
                                 col_changed |= ui
-                                    .add(egui::DragValue::new(&mut friction).speed(0.01).range(0.0..=f32::MAX))
+                                    .add(
+                                        egui::DragValue::new(&mut friction)
+                                            .speed(0.01)
+                                            .range(0.0..=f32::MAX),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Restitution");
                                 col_changed |= ui
-                                    .add(egui::DragValue::new(&mut restitution).speed(0.01).range(0.0..=1.0))
+                                    .add(
+                                        egui::DragValue::new(&mut restitution)
+                                            .speed(0.01)
+                                            .range(0.0..=1.0),
+                                    )
                                     .changed();
                             });
                             ui.horizontal(|ui| {
@@ -788,7 +926,9 @@ impl InspectorPanel {
                     if col_changed {
                         if let Some(col) = world.get_mut::<Collider>(entity) {
                             col.shape = match shape_type_idx {
-                                0 => ColliderShape::Ball { radius: ball_radius },
+                                0 => ColliderShape::Ball {
+                                    radius: ball_radius,
+                                },
                                 1 => ColliderShape::Box {
                                     half_extents: forge_math::Vec3::new(
                                         box_half[0],
@@ -838,9 +978,8 @@ impl InspectorPanel {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Path");
-                                script_changed |= ui
-                                    .text_edit_singleline(&mut script_path)
-                                    .changed();
+                                script_changed |=
+                                    ui.text_edit_singleline(&mut script_path).changed();
                                 if ui.small_button("Browse...").clicked() {
                                     // TODO: Open file dialog to pick .rhai script
                                 }
@@ -906,5 +1045,33 @@ impl InspectorPanel {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        default_directional_light_transform, set_directional_light_sun_angles,
+        sun_angles_from_transform, sun_direction_from_angles,
+    };
+
+    #[test]
+    fn sun_angles_round_trip_through_transform_rotation() {
+        let mut transform = forge_math::Transform::default();
+        set_directional_light_sun_angles(&mut transform, 140.0, 35.0);
+
+        let (azimuth, elevation) = sun_angles_from_transform(&transform);
+        assert!((azimuth - 140.0).abs() < 0.01);
+        assert!((elevation - 35.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn default_directional_light_points_down_from_sky() {
+        let transform = default_directional_light_transform(forge_math::Vec3::new(0.0, 10.0, 0.0));
+        let sun_direction = -transform.forward();
+        let expected = sun_direction_from_angles(35.0, 50.0);
+
+        assert!(sun_direction.y > 0.0);
+        assert!(sun_direction.distance(expected) < 0.0001);
     }
 }

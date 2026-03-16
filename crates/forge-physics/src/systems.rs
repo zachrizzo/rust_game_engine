@@ -288,10 +288,7 @@ mod tests {
         ));
 
         insert_physics_bodies(&mut world);
-        assert!(world
-            .resource::<PhysicsWorld>()
-            .unwrap()
-            .contains(entity));
+        assert!(world.resource::<PhysicsWorld>().unwrap().contains(entity));
 
         world.remove::<Collider>(entity);
         cleanup_physics_bodies(&mut world);

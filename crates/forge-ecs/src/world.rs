@@ -926,7 +926,10 @@ mod tests {
         let table = &world.tables[archetype.table_id().0];
         let column = table.get_column(comp_id).unwrap();
 
-        assert_eq!(column.get_ticks(location.table_row).unwrap().changed, expected_tick);
+        assert_eq!(
+            column.get_ticks(location.table_row).unwrap().changed,
+            expected_tick
+        );
         assert_eq!(world.get::<Health>(entity).unwrap().0, 2);
     }
 

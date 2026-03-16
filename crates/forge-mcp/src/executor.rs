@@ -3,6 +3,10 @@
 use forge_ecs::{Entity, QueryState, World};
 use forge_scene::spawner::EntityName;
 use forge_scripting::ScriptEngine;
+use forge_terrain::voxel::config::MeshingMode;
+use forge_terrain::{
+    VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings,
+};
 
 use crate::bridge::{EngineCommand, EngineResponse};
 
@@ -10,6 +14,22 @@ use crate::bridge::{EngineCommand, EngineResponse};
 pub struct LogBuffer {
     pub entries: Vec<String>,
     pub max_entries: usize,
+}
+
+/// MCP-side serialized voxel world authoring state.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VoxelWorldAuthoringState {
+    pub settings: VoxelWorldSettings,
+    pub regeneration_count: u64,
+}
+
+impl Default for VoxelWorldAuthoringState {
+    fn default() -> Self {
+        Self {
+            settings: VoxelWorldSettings::default(),
+            regeneration_count: 0,
+        }
+    }
 }
 
 impl LogBuffer {
@@ -88,67 +108,239 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         }
         EngineCommand::GetLogs { count } => execute_get_logs(world, count),
         EngineCommand::RunRhai { code } => execute_run_rhai(world, &code),
-        EngineCommand::CreateVoxelWorld {
-            seed,
-            meshing,
-            smoothness,
-        } => EngineResponse::success(serde_json::json!({
-            "status": "voxel_world_created",
-            "seed": seed,
-            "meshing": meshing,
-            "smoothness": smoothness,
-        })),
+        EngineCommand::CreateVoxelWorld { settings } => execute_create_voxel_world(world, settings),
+        EngineCommand::GetVoxelWorld => execute_get_voxel_world(world),
+        EngineCommand::UpdateVoxelWorld { settings } => execute_update_voxel_world(world, settings),
+        EngineCommand::RegenerateVoxelWorld => execute_regenerate_voxel_world(world),
         EngineCommand::SetVoxel {
-            x,
-            y,
-            z,
+            pos,
             material,
             density,
-        } => EngineResponse::success(serde_json::json!({
-            "status": "voxel_set",
-            "position": [x, y, z],
-            "material": material,
-            "density": density,
-        })),
-        EngineCommand::FillRegion { min, max, material } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "region_filled",
-                "min": min,
-                "max": max,
-                "material": material,
-            }))
-        }
+        } => execute_append_voxel_edit(
+            world,
+            VoxelEditOp::SetVoxel {
+                pos,
+                material,
+                density,
+            },
+        ),
+        EngineCommand::FillRegion {
+            min,
+            max,
+            material,
+            density,
+        } => execute_append_voxel_edit(
+            world,
+            VoxelEditOp::FillRegion {
+                min,
+                max,
+                material,
+                density,
+            },
+        ),
         EngineCommand::SculptSphere {
             center,
             radius,
             material,
-        } => EngineResponse::success(serde_json::json!({
-            "status": "sphere_sculpted",
-            "center": center,
-            "radius": radius,
-            "material": material,
-        })),
+            density,
+        } => execute_append_voxel_edit(
+            world,
+            VoxelEditOp::SculptSphere {
+                center,
+                radius,
+                material,
+                density,
+            },
+        ),
         EngineCommand::AddVoxelMaterial {
             name,
             color,
             hardness,
             rarity,
             emissive,
-        } => EngineResponse::success(serde_json::json!({
-            "status": "material_added",
-            "name": name,
-            "color": color,
-            "hardness": hardness,
-            "rarity": rarity,
-            "emissive": emissive,
-        })),
+        } => execute_add_voxel_material(world, name, color, hardness, rarity, emissive),
         EngineCommand::SetMeshingMode { mode, smoothness } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "meshing_mode_set",
-                "mode": mode,
-                "smoothness": smoothness,
-            }))
+            execute_set_voxel_meshing_mode(world, mode, smoothness)
         }
+    }
+}
+
+fn voxel_world_entity(world: &World) -> Option<Entity> {
+    let mut voxel_query = QueryState::<(Entity, &VoxelWorldSettings)>::new(world);
+    if let Some((entity, _)) = voxel_query.collect(world).into_iter().next() {
+        return Some(entity);
+    }
+
+    let mut name_query = QueryState::<(Entity, &EntityName)>::new(world);
+    name_query
+        .collect(world)
+        .into_iter()
+        .find(|(_, name)| name.0 == VOXEL_WORLD_ENTITY_NAME)
+        .map(|(entity, _)| entity)
+}
+
+fn store_voxel_world_settings(world: &mut World, settings: &VoxelWorldSettings) {
+    if let Some(entity) = voxel_world_entity(world) {
+        if world.get::<EntityName>(entity).map(|name| name.0.as_str())
+            != Some(VOXEL_WORLD_ENTITY_NAME)
+        {
+            world.insert(entity, EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        }
+        world.insert(entity, settings.clone());
+    } else {
+        let entity = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        world.insert(entity, settings.clone());
+    }
+}
+
+fn response_with_voxel_state(status: &str, state: &VoxelWorldAuthoringState) -> EngineResponse {
+    EngineResponse::success(serde_json::json!({
+        "status": status,
+        "settings": serde_json::to_value(&state.settings).unwrap_or_else(|_| serde_json::json!({})),
+        "edit_count": state.settings.edits.len(),
+        "regeneration_count": state.regeneration_count,
+    }))
+}
+
+fn load_voxel_world_state(world: &mut World) -> Result<VoxelWorldAuthoringState, EngineResponse> {
+    if let Some(state) = world.resource::<VoxelWorldAuthoringState>() {
+        return Ok(state.clone());
+    }
+
+    let Some(entity) = voxel_world_entity(world) else {
+        return Err(EngineResponse::error_with_suggestion(
+            "VOXEL_WORLD_NOT_FOUND",
+            "No voxel world has been created yet.",
+            "Use forge_create_voxel_world first.",
+        ));
+    };
+    let settings = world
+        .get::<VoxelWorldSettings>(entity)
+        .cloned()
+        .unwrap_or_default();
+    let state = VoxelWorldAuthoringState {
+        settings,
+        regeneration_count: 0,
+    };
+    world.insert_resource(state.clone());
+    Ok(state)
+}
+
+fn update_voxel_world_state(
+    world: &mut World,
+    f: impl FnOnce(&mut VoxelWorldAuthoringState),
+) -> Result<VoxelWorldAuthoringState, EngineResponse> {
+    let mut state = load_voxel_world_state(world)?;
+    f(&mut state);
+    store_voxel_world_settings(world, &state.settings);
+    world.insert_resource(state.clone());
+    Ok(state)
+}
+
+fn execute_create_voxel_world(world: &mut World, settings: VoxelWorldSettings) -> EngineResponse {
+    let state = VoxelWorldAuthoringState {
+        settings,
+        regeneration_count: 1,
+    };
+    store_voxel_world_settings(world, &state.settings);
+    world.insert_resource(state.clone());
+    response_with_voxel_state("voxel_world_created", &state)
+}
+
+fn execute_get_voxel_world(world: &mut World) -> EngineResponse {
+    match load_voxel_world_state(world) {
+        Ok(state) => response_with_voxel_state("voxel_world_loaded", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_update_voxel_world(world: &mut World, settings: VoxelWorldSettings) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        state.settings = settings;
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => response_with_voxel_state("voxel_world_updated", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_regenerate_voxel_world(world: &mut World) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => response_with_voxel_state("voxel_world_regenerated", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_append_voxel_edit(world: &mut World, edit: VoxelEditOp) -> EngineResponse {
+    let edit_value = serde_json::to_value(&edit).unwrap_or_else(|_| serde_json::json!({}));
+    match update_voxel_world_state(world, |state| {
+        state.settings.edits.push(edit);
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => EngineResponse::success(serde_json::json!({
+            "status": "voxel_edit_applied",
+            "edit": edit_value,
+            "settings": serde_json::to_value(&state.settings).unwrap_or_else(|_| serde_json::json!({})),
+            "edit_count": state.settings.edits.len(),
+            "regeneration_count": state.regeneration_count,
+        })),
+        Err(err) => err,
+    }
+}
+
+fn execute_add_voxel_material(
+    world: &mut World,
+    name: String,
+    color: [f32; 3],
+    hardness: f32,
+    rarity: f32,
+    emissive: bool,
+) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        let next_id = state
+            .settings
+            .materials
+            .iter()
+            .map(|material| material.id.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        state.settings.materials.push(VoxelMaterial {
+            id: VoxelMaterialId(next_id),
+            name,
+            color,
+            hardness,
+            rarity,
+            emissive,
+            transparent: false,
+        });
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => response_with_voxel_state("material_added", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_set_voxel_meshing_mode(
+    world: &mut World,
+    mode: String,
+    smoothness: f32,
+) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        state.settings.meshing_mode = match mode.to_ascii_lowercase().as_str() {
+            "blocky" => MeshingMode::Blocky,
+            "marching_cubes" | "marching cubes" | "surface_nets" | "surface nets" => {
+                MeshingMode::MarchingCubes
+            }
+            _ => state.settings.meshing_mode,
+        };
+        state.settings.smoothness = smoothness.clamp(0.0, 1.0);
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => response_with_voxel_state("meshing_mode_set", &state),
+        Err(err) => err,
     }
 }
 
@@ -461,5 +653,80 @@ mod tests {
         let resp = execute_command(&mut world, EngineCommand::RunRhai { code });
         assert!(resp.is_success());
         assert!(!world.is_alive(entity));
+    }
+
+    #[test]
+    fn test_voxel_world_create_and_get() {
+        let mut world = World::new();
+        let settings = VoxelWorldSettings {
+            chunk_load_radius: 4,
+            voxel_size: 0.5,
+            world_gen: forge_terrain::WorldGenConfig {
+                seed: 123,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let create = execute_command(&mut world, EngineCommand::CreateVoxelWorld { settings });
+        assert!(create.is_success());
+
+        let get = execute_command(&mut world, EngineCommand::GetVoxelWorld);
+        assert!(get.is_success());
+        if let EngineResponse::Success(data) = get {
+            assert_eq!(data["settings"]["chunk_load_radius"], 4);
+            assert_eq!(data["settings"]["world_gen"]["seed"], 123);
+            assert_eq!(data["edit_count"], 0);
+        } else {
+            panic!("Expected success");
+        }
+    }
+
+    #[test]
+    fn test_voxel_edit_appends_to_persisted_log() {
+        let mut world = World::new();
+        execute_command(
+            &mut world,
+            EngineCommand::CreateVoxelWorld {
+                settings: VoxelWorldSettings {
+                    world_gen: forge_terrain::WorldGenConfig {
+                        seed: 7,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            },
+        );
+
+        let edit = execute_command(
+            &mut world,
+            EngineCommand::SetVoxel {
+                pos: [1, 2, 3],
+                material: "Stone".to_string(),
+                density: 0.75,
+            },
+        );
+        assert!(edit.is_success());
+
+        let get = execute_command(&mut world, EngineCommand::GetVoxelWorld);
+        assert!(get.is_success());
+        if let EngineResponse::Success(data) = get {
+            assert_eq!(data["edit_count"], 1);
+            let edit: VoxelEditOp =
+                serde_json::from_value(data["settings"]["edits"][0].clone()).expect("valid edit");
+            match edit {
+                VoxelEditOp::SetVoxel {
+                    pos,
+                    material,
+                    density,
+                } => {
+                    assert_eq!(pos, [1, 2, 3]);
+                    assert_eq!(material, "Stone");
+                    assert!((density - 0.75).abs() < f32::EPSILON);
+                }
+                other => panic!("expected set voxel edit, got {:?}", other),
+            }
+        } else {
+            panic!("Expected success");
+        }
     }
 }

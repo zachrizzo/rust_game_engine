@@ -60,10 +60,7 @@ mod tests {
             .iter()
             .flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes()))
             .collect();
-        let idx_bytes: Vec<u8> = indices
-            .iter()
-            .flat_map(|i| i.to_le_bytes())
-            .collect();
+        let idx_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         // Pad idx_bytes to 4-byte alignment.
         let mut bin_data = Vec::new();
         bin_data.extend_from_slice(&pos_bytes); // 36 bytes
@@ -96,8 +93,12 @@ mod tests {
   "scene": 0
 }}"#,
             bin_data.len(),
-            pos_max[0], pos_max[1], pos_max[2],
-            pos_min[0], pos_min[1], pos_min[2]
+            pos_max[0],
+            pos_max[1],
+            pos_max[2],
+            pos_min[0],
+            pos_min[1],
+            pos_min[2]
         );
 
         // Pad JSON to 4-byte alignment with spaces (GLB spec).
@@ -114,7 +115,7 @@ mod tests {
         let mut glb = Vec::with_capacity(total_len as usize);
 
         // GLB Header
-        glb.extend_from_slice(b"glTF");           // magic
+        glb.extend_from_slice(b"glTF"); // magic
         glb.extend_from_slice(&2u32.to_le_bytes()); // version
         glb.extend_from_slice(&total_len.to_le_bytes()); // length
 

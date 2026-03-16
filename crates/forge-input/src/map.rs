@@ -51,8 +51,7 @@ impl InputMap {
         self.axes.clear();
 
         for name in self.action_bindings.keys() {
-            self.actions
-                .insert(name.clone(), InputAction::new(name));
+            self.actions.insert(name.clone(), InputAction::new(name));
         }
         for name in self.axis_bindings.keys() {
             self.axes.insert(name.clone(), InputAxis::new(name));

@@ -48,10 +48,7 @@ impl EnvironmentPanel {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Time of Day");
-                    ui.add(
-                        egui::Slider::new(&mut self.time_of_day, 0.0..=24.0)
-                            .suffix("h"),
-                    );
+                    ui.add(egui::Slider::new(&mut self.time_of_day, 0.0..=24.0).suffix("h"));
                 });
             });
 
@@ -67,7 +64,11 @@ impl EnvironmentPanel {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Intensity");
-                    ui.add(egui::DragValue::new(&mut self.sun_intensity).speed(0.01).range(0.0..=10.0));
+                    ui.add(
+                        egui::DragValue::new(&mut self.sun_intensity)
+                            .speed(0.01)
+                            .range(0.0..=10.0),
+                    );
                 });
             });
 
@@ -83,10 +84,7 @@ impl EnvironmentPanel {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Density");
-                    ui.add(
-                        egui::Slider::new(&mut self.fog_density, 0.0..=0.1)
-                            .logarithmic(true),
-                    );
+                    ui.add(egui::Slider::new(&mut self.fog_density, 0.0..=0.1).logarithmic(true));
                 });
                 ui.horizontal(|ui| {
                     ui.label("Color");
@@ -106,7 +104,11 @@ impl EnvironmentPanel {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Intensity");
-                    ui.add(egui::DragValue::new(&mut self.ambient_intensity).speed(0.01).range(0.0..=2.0));
+                    ui.add(
+                        egui::DragValue::new(&mut self.ambient_intensity)
+                            .speed(0.01)
+                            .range(0.0..=2.0),
+                    );
                 });
             });
     }

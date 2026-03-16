@@ -109,6 +109,7 @@ impl SceneSpawner {
         s.register::<forge_renderer::PointLight>("PointLight");
         s.register::<forge_renderer::SpotLight>("SpotLight");
         s.register::<forge_renderer::AmbientLight>("AmbientLight");
+        s.register::<forge_terrain::voxel::settings::VoxelWorldSettings>("VoxelWorldSettings");
         s
     }
 

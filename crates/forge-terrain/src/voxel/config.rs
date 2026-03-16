@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+/// Physical world-space span of a chunk edge (meters/units).
+pub const CHUNK_WORLD_SPAN: f32 = 16.0;
+/// Lower bound for runtime chunk resolution.
+pub const MIN_CHUNK_RESOLUTION: usize = 2;
+
 /// Which meshing algorithm to use for voxel chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MeshingMode {
@@ -14,7 +19,8 @@ impl Default for MeshingMode {
 }
 
 /// Configuration for ore vein placement.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OreConfig {
     pub material_id: u16,
     pub min_depth: i32,
@@ -24,8 +30,22 @@ pub struct OreConfig {
     pub threshold: f32,
 }
 
+impl Default for OreConfig {
+    fn default() -> Self {
+        Self {
+            material_id: 1,
+            min_depth: 0,
+            max_depth: 32,
+            vein_size: 0.05,
+            frequency: 0.1,
+            threshold: 0.7,
+        }
+    }
+}
+
 /// Configuration for a biome.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BiomeConfig {
     pub name: String,
     pub surface_material: u16,
@@ -39,7 +59,7 @@ impl Default for BiomeConfig {
     fn default() -> Self {
         Self {
             name: "Plains".into(),
-            surface_material: 3, // GRASS
+            surface_material: 3,     // GRASS
             sub_surface_material: 2, // DIRT
             tree_density: 0.02,
             min_height: 0.3,
@@ -49,7 +69,8 @@ impl Default for BiomeConfig {
 }
 
 /// Configuration for world generation.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorldGenConfig {
     pub seed: u64,
     pub sea_level: i32,
@@ -110,7 +131,8 @@ impl Default for WorldGenConfig {
 }
 
 /// Top-level configuration for the voxel world.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VoxelWorldConfig {
     pub chunk_load_radius: u32,
     pub meshing_mode: MeshingMode,
@@ -121,6 +143,33 @@ pub struct VoxelWorldConfig {
     pub voxel_scale: f32,
 }
 
+impl VoxelWorldConfig {
+    #[inline]
+    fn normalized_voxel_scale(&self) -> f32 {
+        if self.voxel_scale.is_finite() && self.voxel_scale > 0.0 {
+            self.voxel_scale
+        } else {
+            1.0
+        }
+    }
+
+    /// Fixed world-space span per chunk edge.
+    pub fn chunk_world_span(&self) -> f32 {
+        CHUNK_WORLD_SPAN
+    }
+
+    /// Runtime voxel resolution per chunk edge.
+    pub fn chunk_resolution(&self) -> usize {
+        let raw = (self.chunk_world_span() / self.normalized_voxel_scale()).round();
+        raw.max(MIN_CHUNK_RESOLUTION as f32) as usize
+    }
+
+    /// Actual voxel size used at runtime after snapping to integer chunk resolution.
+    pub fn effective_voxel_scale(&self) -> f32 {
+        self.chunk_world_span() / self.chunk_resolution() as f32
+    }
+}
+
 impl Default for VoxelWorldConfig {
     fn default() -> Self {
         Self {
@@ -129,5 +178,48 @@ impl Default for VoxelWorldConfig {
             world_gen: WorldGenConfig::default(),
             voxel_scale: 1.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_resolution_and_scale() {
+        let cfg = VoxelWorldConfig::default();
+        assert_eq!(cfg.chunk_resolution(), 16);
+        assert!((cfg.effective_voxel_scale() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_small_voxel_scale_increases_resolution() {
+        let cfg = VoxelWorldConfig {
+            voxel_scale: 0.25,
+            ..Default::default()
+        };
+        assert_eq!(cfg.chunk_resolution(), 64);
+        assert!((cfg.effective_voxel_scale() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_resolution_has_floor_and_invalid_scale_fallback() {
+        let cfg_zero = VoxelWorldConfig {
+            voxel_scale: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(cfg_zero.chunk_resolution(), 16);
+
+        let cfg_nan = VoxelWorldConfig {
+            voxel_scale: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(cfg_nan.chunk_resolution(), 16);
+
+        let cfg_large = VoxelWorldConfig {
+            voxel_scale: 999.0,
+            ..Default::default()
+        };
+        assert_eq!(cfg_large.chunk_resolution(), MIN_CHUNK_RESOLUTION);
     }
 }

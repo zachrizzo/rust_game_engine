@@ -1,6 +1,7 @@
 //! McpBridge — channel-based communication between MCP server and engine.
 
 use crossbeam_channel::{Receiver, Sender};
+pub use forge_terrain::{VoxelEditOp, VoxelWorldSettings};
 use serde::{Deserialize, Serialize};
 
 /// Commands the MCP server can send to the engine.
@@ -55,14 +56,15 @@ pub enum EngineCommand {
         code: String,
     },
     CreateVoxelWorld {
-        seed: u64,
-        meshing: String,
-        smoothness: f32,
+        settings: VoxelWorldSettings,
     },
+    GetVoxelWorld,
+    UpdateVoxelWorld {
+        settings: VoxelWorldSettings,
+    },
+    RegenerateVoxelWorld,
     SetVoxel {
-        x: i32,
-        y: i32,
-        z: i32,
+        pos: [i32; 3],
         material: String,
         density: f32,
     },
@@ -70,11 +72,13 @@ pub enum EngineCommand {
         min: [i32; 3],
         max: [i32; 3],
         material: String,
+        density: f32,
     },
     SculptSphere {
         center: [f32; 3],
         radius: f32,
         material: String,
+        density: f32,
     },
     AddVoxelMaterial {
         name: String,

@@ -1,8 +1,8 @@
 //! The App — high-level builder for constructing and running a Forge engine application.
 
 use forge_core::Time;
-use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
 use forge_ecs::system::into_boxed_system;
+use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
 
 use crate::plugin::{Plugin, PluginGroup};
 use crate::runner::{DefaultRunner, Runner};

@@ -1,11 +1,7 @@
-//! World panel — terrain editing interface for heightmap and voxel worlds.
+//! World panel — voxel world authoring UI.
 
-/// The type of world being edited.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WorldType {
-    Heightmap,
-    Voxel,
-}
+use forge_terrain::voxel::config::{BiomeConfig, MeshingMode, OreConfig};
+use forge_terrain::{VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings};
 
 /// Sculpting tool selection.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,218 +41,338 @@ impl SculptTool {
     }
 }
 
-/// Meshing algorithm selection for the UI.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MeshingModeUI {
-    Blocky,
-    MarchingCubes,
-    SurfaceNets,
-}
-
-impl MeshingModeUI {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Blocky => "Blocky",
-            Self::MarchingCubes => "Marching Cubes",
-            Self::SurfaceNets => "Surface Nets",
-        }
-    }
-
-    pub fn all() -> &'static [MeshingModeUI] {
-        &[Self::Blocky, Self::MarchingCubes, Self::SurfaceNets]
-    }
-}
-
-/// A material entry in the world panel's material list.
-pub struct MaterialEntry {
-    pub name: String,
-    pub color: [f32; 3],
-    pub hardness: f32,
-    pub rarity: f32,
-    pub emissive: bool,
-    pub transparent: bool,
-}
-
-/// World editor panel state — main terrain editing interface.
 pub struct WorldPanel {
-    // World type
-    pub world_type: WorldType,
-
-    // Voxel settings
-    pub meshing_mode: MeshingModeUI,
-    pub smoothness: f32,
-    pub render_distance: u32,
-    pub voxel_size: f32,
-
-    // Generation
-    pub seed: u64,
-    pub terrain_height: f32,
-    pub terrain_amplitude: f32,
-    pub cave_density: f32,
-    pub tree_density: f32,
+    pub settings: VoxelWorldSettings,
     pub generate_requested: bool,
-
-    // Sculpt
     pub active_tool: Option<SculptTool>,
     pub brush_size: f32,
     pub brush_strength: f32,
     pub paint_material_index: usize,
-
-    // Materials list
-    pub materials: Vec<MaterialEntry>,
-    pub add_material_name: String,
-    pub add_material_color: [f32; 3],
+    add_material_name: String,
+    add_material_color: [f32; 3],
 }
 
 impl WorldPanel {
     pub fn new() -> Self {
         Self {
-            world_type: WorldType::Voxel,
-            meshing_mode: MeshingModeUI::MarchingCubes,
-            smoothness: 0.5,
-            render_distance: 8,
-            voxel_size: 1.0,
-            seed: 42,
-            terrain_height: 64.0,
-            terrain_amplitude: 32.0,
-            cave_density: 0.3,
-            tree_density: 0.1,
+            settings: VoxelWorldSettings::default(),
             generate_requested: false,
             active_tool: None,
             brush_size: 3.0,
             brush_strength: 0.5,
             paint_material_index: 0,
-            materials: default_materials(),
             add_material_name: String::new(),
             add_material_color: [0.5, 0.5, 0.5],
         }
     }
 
+    pub fn sync_from_settings(&mut self, settings: &VoxelWorldSettings) {
+        self.settings = settings.clone();
+        if self.paint_material_index >= self.settings.materials.len()
+            && !self.settings.materials.is_empty()
+        {
+            self.paint_material_index = self.settings.materials.len() - 1;
+        }
+    }
+
+    pub fn snapshot_settings(&self) -> VoxelWorldSettings {
+        self.settings.clone()
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("World");
+        ui.heading("Voxel World");
         ui.separator();
 
-        // ── World Type ──
-        egui::CollapsingHeader::new("World Type")
+        egui::CollapsingHeader::new("Derived")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(format!("Chunk Span: {:.1} units", 16.0));
+                ui.label(format!(
+                    "Chunk Resolution: {} samples",
+                    self.settings.chunk_resolution()
+                ));
+                ui.label(format!(
+                    "Effective Voxel Size: {:.3}",
+                    self.settings.effective_voxel_scale()
+                ));
+                ui.label(format!(
+                    "Vertical Chunks: {}",
+                    self.settings.vertical_chunk_count()
+                ));
+                ui.label(format!(
+                    "Estimated Chunk Count: {}",
+                    self.settings.estimated_chunk_count()
+                ));
+            });
+
+        ui.separator();
+
+        egui::CollapsingHeader::new("Voxel Settings")
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Type");
-                    egui::ComboBox::from_id_salt("world_type")
-                        .selected_text(match self.world_type {
-                            WorldType::Heightmap => "Heightmap",
-                            WorldType::Voxel => "Voxel",
+                    ui.label("Meshing");
+                    egui::ComboBox::from_id_salt("voxel_meshing_mode")
+                        .selected_text(match self.settings.meshing_mode {
+                            MeshingMode::Blocky => "Blocky",
+                            MeshingMode::MarchingCubes => "Marching Cubes",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.world_type, WorldType::Heightmap, "Heightmap");
-                            ui.selectable_value(&mut self.world_type, WorldType::Voxel, "Voxel");
+                            ui.selectable_value(
+                                &mut self.settings.meshing_mode,
+                                MeshingMode::Blocky,
+                                "Blocky",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.meshing_mode,
+                                MeshingMode::MarchingCubes,
+                                "Marching Cubes",
+                            );
                         });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Smoothness");
+                    ui.add(egui::Slider::new(&mut self.settings.smoothness, 0.0..=1.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Render Radius");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.chunk_load_radius)
+                            .range(0..=32)
+                            .suffix(" chunks"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Voxel Size");
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.voxel_size, 0.25..=2.0)
+                            .text("detail only"),
+                    );
                 });
             });
 
         ui.separator();
 
-        // ── Voxel Settings ──
-        if self.world_type == WorldType::Voxel {
-            egui::CollapsingHeader::new("Voxel Settings")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Meshing Mode");
-                        egui::ComboBox::from_id_salt("meshing_mode")
-                            .selected_text(self.meshing_mode.label())
-                            .show_ui(ui, |ui| {
-                                for mode in MeshingModeUI::all() {
-                                    ui.selectable_value(&mut self.meshing_mode, *mode, mode.label());
-                                }
-                            });
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Smoothness");
-                        ui.add(egui::Slider::new(&mut self.smoothness, 0.0..=1.0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Render Distance");
-                        ui.add(
-                            egui::DragValue::new(&mut self.render_distance)
-                                .range(1..=32)
-                                .suffix(" chunks"),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Voxel Size");
-                        ui.add(egui::Slider::new(&mut self.voxel_size, 0.25..=2.0).text("smaller = smoother"));
-                    });
-                });
-
-            ui.separator();
-        }
-
-        // ── Generation ──
         egui::CollapsingHeader::new("Generation")
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Seed");
-                    let mut seed_i64 = self.seed as i64;
-                    if ui.add(egui::DragValue::new(&mut seed_i64).speed(1.0)).changed() {
-                        self.seed = seed_i64 as u64;
+                    let mut seed_i64 = self.settings.world_gen.seed as i64;
+                    if ui
+                        .add(egui::DragValue::new(&mut seed_i64).speed(1.0))
+                        .changed()
+                    {
+                        self.settings.world_gen.seed = seed_i64.max(0) as u64;
                     }
                     if ui.button("Random").clicked() {
-                        // Simple pseudo-random seed from system time.
-                        self.seed = std::time::SystemTime::now()
+                        self.settings.world_gen.seed = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos() as u64 % 999_999)
-                            .unwrap_or(12345);
+                            .map(|duration| duration.as_nanos() as u64)
+                            .unwrap_or(42);
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Terrain Height");
+                    ui.label("Sea Level");
+                    ui.add(egui::DragValue::new(&mut self.settings.world_gen.sea_level));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Base Height");
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.base_height,
+                        0..=256,
+                    ));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Height Amplitude");
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.height_amplitude,
+                        0..=128,
+                    ));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Terrain Frequency");
                     ui.add(
-                        egui::Slider::new(&mut self.terrain_height, 1.0..=256.0),
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_frequency)
+                            .speed(0.001)
+                            .range(0.001..=1.0),
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Amplitude");
+                    ui.label("Terrain Octaves");
                     ui.add(
-                        egui::Slider::new(&mut self.terrain_amplitude, 0.0..=128.0),
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_octaves)
+                            .range(1..=12),
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Cave Density");
-                    ui.add(egui::Slider::new(&mut self.cave_density, 0.0..=1.0));
+                    ui.label("Lacunarity");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_lacunarity)
+                            .speed(0.05)
+                            .range(1.0..=6.0),
+                    );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Tree Density");
-                    ui.add(egui::Slider::new(&mut self.tree_density, 0.0..=1.0));
+                    ui.label("Persistence");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_persistence)
+                            .speed(0.01)
+                            .range(0.0..=1.0),
+                    );
                 });
-                ui.add_space(4.0);
-                if ui.button("Generate World").clicked() {
-                    self.generate_requested = true;
+                ui.horizontal(|ui| {
+                    ui.label("Cave Frequency");
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.cave_frequency)
+                            .speed(0.001)
+                            .range(0.0..=1.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Cave Threshold");
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.cave_threshold,
+                        0.0..=1.0,
+                    ));
+                });
+            });
+
+        ui.separator();
+
+        egui::CollapsingHeader::new("Biomes")
+            .default_open(false)
+            .show(ui, |ui| {
+                let mut delete_index = None;
+                for (index, biome) in self.settings.world_gen.biomes.iter_mut().enumerate() {
+                    ui.push_id(("biome", index), |ui| {
+                        egui::CollapsingHeader::new(format!("Biome {}", index + 1))
+                            .default_open(index == 0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut biome.name);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Surface Material");
+                                    ui.add(
+                                        egui::DragValue::new(&mut biome.surface_material)
+                                            .range(0..=u16::MAX),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Sub Surface Material");
+                                    ui.add(
+                                        egui::DragValue::new(&mut biome.sub_surface_material)
+                                            .range(0..=u16::MAX),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Tree Density");
+                                    ui.add(egui::Slider::new(&mut biome.tree_density, 0.0..=1.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Min Height");
+                                    ui.add(egui::Slider::new(&mut biome.min_height, 0.0..=1.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Max Height");
+                                    ui.add(egui::Slider::new(&mut biome.max_height, 0.0..=1.0));
+                                });
+                                if ui.button("Delete Biome").clicked() {
+                                    delete_index = Some(index);
+                                }
+                            });
+                    });
+                }
+                if let Some(index) = delete_index {
+                    self.settings.world_gen.biomes.remove(index);
+                }
+                if ui.button("Add Biome").clicked() {
+                    self.settings.world_gen.biomes.push(BiomeConfig::default());
                 }
             });
 
         ui.separator();
 
-        // ── Sculpt Tools ──
+        egui::CollapsingHeader::new("Ores")
+            .default_open(false)
+            .show(ui, |ui| {
+                let mut delete_index = None;
+                for (index, ore) in self.settings.world_gen.ores.iter_mut().enumerate() {
+                    ui.push_id(("ore", index), |ui| {
+                        egui::CollapsingHeader::new(format!("Ore {}", index + 1))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Material Id");
+                                    ui.add(
+                                        egui::DragValue::new(&mut ore.material_id)
+                                            .range(0..=u16::MAX),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Min Depth");
+                                    ui.add(egui::DragValue::new(&mut ore.min_depth));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Max Depth");
+                                    ui.add(egui::DragValue::new(&mut ore.max_depth));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Vein Size");
+                                    ui.add(
+                                        egui::DragValue::new(&mut ore.vein_size)
+                                            .speed(0.01)
+                                            .range(0.0..=1.0),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Frequency");
+                                    ui.add(
+                                        egui::DragValue::new(&mut ore.frequency)
+                                            .speed(0.01)
+                                            .range(0.0..=2.0),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Threshold");
+                                    ui.add(egui::Slider::new(&mut ore.threshold, 0.0..=1.0));
+                                });
+                                if ui.button("Delete Ore").clicked() {
+                                    delete_index = Some(index);
+                                }
+                            });
+                    });
+                }
+                if let Some(index) = delete_index {
+                    self.settings.world_gen.ores.remove(index);
+                }
+                if ui.button("Add Ore").clicked() {
+                    self.settings.world_gen.ores.push(OreConfig {
+                        material_id: VoxelMaterialId::STONE.0,
+                        min_depth: 0,
+                        max_depth: 32,
+                        vein_size: 0.05,
+                        frequency: 0.1,
+                        threshold: 0.75,
+                    });
+                }
+            });
+
+        ui.separator();
+
         egui::CollapsingHeader::new("Sculpt Tools")
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for tool in SculptTool::all() {
                         let selected = self.active_tool == Some(*tool);
                         if ui.selectable_label(selected, tool.label()).clicked() {
-                            if selected {
-                                self.active_tool = None;
-                            } else {
-                                self.active_tool = Some(*tool);
-                            }
+                            self.active_tool = if selected { None } else { Some(*tool) };
                         }
                     }
                 });
-
-                ui.add_space(4.0);
-
                 ui.horizontal(|ui| {
                     ui.label("Brush Size");
                     ui.add(egui::Slider::new(&mut self.brush_size, 0.5..=20.0));
@@ -265,89 +381,153 @@ impl WorldPanel {
                     ui.label("Brush Strength");
                     ui.add(egui::Slider::new(&mut self.brush_strength, 0.01..=1.0));
                 });
+            });
 
-                if self.active_tool == Some(SculptTool::Paint) && !self.materials.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label("Paint Material");
-                        let current_name = self
-                            .materials
-                            .get(self.paint_material_index)
-                            .map(|m| m.name.as_str())
-                            .unwrap_or("None");
-                        egui::ComboBox::from_id_salt("paint_material")
-                            .selected_text(current_name)
-                            .show_ui(ui, |ui| {
-                                for (i, mat) in self.materials.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.paint_material_index,
-                                        i,
-                                        &mat.name,
-                                    );
+        ui.separator();
+
+        egui::CollapsingHeader::new("Edits")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Add Set").clicked() {
+                        self.settings.edits.push(VoxelEditOp::SetVoxel {
+                            pos: [0, 0, 0],
+                            material: "Stone".into(),
+                            density: 1.0,
+                        });
+                    }
+                    if ui.button("Add Fill").clicked() {
+                        self.settings.edits.push(VoxelEditOp::FillRegion {
+                            min: [0, 0, 0],
+                            max: [4, 4, 4],
+                            material: "Stone".into(),
+                            density: 1.0,
+                        });
+                    }
+                    if ui.button("Add Sphere").clicked() {
+                        self.settings.edits.push(VoxelEditOp::SculptSphere {
+                            center: [8.0, 8.0, 8.0],
+                            radius: 4.0,
+                            material: "Stone".into(),
+                            density: 1.0,
+                        });
+                    }
+                });
+
+                let mut delete_index = None;
+                for (index, edit) in self.settings.edits.iter_mut().enumerate() {
+                    ui.push_id(("edit", index), |ui| {
+                        egui::CollapsingHeader::new(match edit {
+                            VoxelEditOp::SetVoxel { .. } => format!("Set {}", index + 1),
+                            VoxelEditOp::FillRegion { .. } => format!("Fill {}", index + 1),
+                            VoxelEditOp::SculptSphere { .. } => format!("Sphere {}", index + 1),
+                        })
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            match edit {
+                                VoxelEditOp::SetVoxel {
+                                    pos,
+                                    material,
+                                    density,
+                                } => {
+                                    edit_i32_triplet(ui, "Position", pos);
+                                    edit_material(ui, material);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Density");
+                                        ui.add(egui::Slider::new(density, 0.0..=1.0));
+                                    });
                                 }
-                            });
+                                VoxelEditOp::FillRegion {
+                                    min,
+                                    max,
+                                    material,
+                                    density,
+                                } => {
+                                    edit_i32_triplet(ui, "Min", min);
+                                    edit_i32_triplet(ui, "Max", max);
+                                    edit_material(ui, material);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Density");
+                                        ui.add(egui::Slider::new(density, 0.0..=1.0));
+                                    });
+                                }
+                                VoxelEditOp::SculptSphere {
+                                    center,
+                                    radius,
+                                    material,
+                                    density,
+                                } => {
+                                    edit_f32_triplet(ui, "Center", center);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Radius");
+                                        ui.add(
+                                            egui::DragValue::new(radius)
+                                                .speed(0.1)
+                                                .range(0.0..=256.0),
+                                        );
+                                    });
+                                    edit_material(ui, material);
+                                    ui.horizontal(|ui| {
+                                        ui.label("Density");
+                                        ui.add(egui::Slider::new(density, 0.0..=1.0));
+                                    });
+                                }
+                            }
+                            if ui.button("Delete Edit").clicked() {
+                                delete_index = Some(index);
+                            }
+                        });
                     });
+                }
+                if let Some(index) = delete_index {
+                    self.settings.edits.remove(index);
                 }
             });
 
         ui.separator();
 
-        // ── Materials ──
         egui::CollapsingHeader::new("Materials")
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 let mut delete_index = None;
-
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .show(ui, |ui| {
-                        for (i, mat) in self.materials.iter_mut().enumerate() {
-                            ui.push_id(i, |ui| {
-                                egui::CollapsingHeader::new(&mat.name)
-                                    .default_open(false)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label("Color");
-                                            ui.color_edit_button_rgb(&mut mat.color);
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Hardness");
-                                            ui.add(
-                                                egui::DragValue::new(&mut mat.hardness)
-                                                    .speed(0.01)
-                                                    .range(0.0..=10.0),
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.label("Rarity");
-                                            ui.add(
-                                                egui::DragValue::new(&mut mat.rarity)
-                                                    .speed(0.01)
-                                                    .range(0.0..=1.0),
-                                            );
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.checkbox(&mut mat.emissive, "Emissive");
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.checkbox(&mut mat.transparent, "Transparent");
-                                        });
-                                        if ui.button("Delete").clicked() {
-                                            delete_index = Some(i);
-                                        }
-                                    });
+                for (index, material) in self.settings.materials.iter_mut().enumerate() {
+                    ui.push_id(("material", index), |ui| {
+                        egui::CollapsingHeader::new(material.name.clone())
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut material.name);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Color");
+                                    ui.color_edit_button_rgb(&mut material.color);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Hardness");
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.hardness)
+                                            .speed(0.1)
+                                            .range(0.0..=10.0),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Rarity");
+                                    ui.add(egui::Slider::new(&mut material.rarity, 0.0..=1.0));
+                                });
+                                ui.checkbox(&mut material.emissive, "Emissive");
+                                ui.checkbox(&mut material.transparent, "Transparent");
+                                if ui.button("Delete Material").clicked() {
+                                    delete_index = Some(index);
+                                }
                             });
-                        }
                     });
-
-                if let Some(idx) = delete_index {
-                    self.materials.remove(idx);
-                    if self.paint_material_index >= self.materials.len() && !self.materials.is_empty()
-                    {
-                        self.paint_material_index = self.materials.len() - 1;
-                    }
                 }
 
-                ui.add_space(4.0);
+                if let Some(index) = delete_index {
+                    self.settings.materials.remove(index);
+                }
+
                 ui.separator();
                 ui.label("Add Material");
                 ui.horizontal(|ui| {
@@ -358,12 +538,22 @@ impl WorldPanel {
                     ui.label("Color");
                     ui.color_edit_button_rgb(&mut self.add_material_color);
                 });
-                if ui.button("Add Material").clicked() && !self.add_material_name.is_empty() {
-                    self.materials.push(MaterialEntry {
-                        name: self.add_material_name.clone(),
+                if ui.button("Add Material").clicked() && !self.add_material_name.trim().is_empty()
+                {
+                    let next_id = self
+                        .settings
+                        .materials
+                        .iter()
+                        .map(|material| material.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    self.settings.materials.push(VoxelMaterial {
+                        id: VoxelMaterialId(next_id),
+                        name: self.add_material_name.trim().to_string(),
                         color: self.add_material_color,
                         hardness: 1.0,
-                        rarity: 0.5,
+                        rarity: 0.0,
                         emissive: false,
                         transparent: false,
                     });
@@ -371,6 +561,11 @@ impl WorldPanel {
                     self.add_material_color = [0.5, 0.5, 0.5];
                 }
             });
+
+        ui.separator();
+        if ui.button("Generate World").clicked() {
+            self.generate_requested = true;
+        }
     }
 }
 
@@ -380,103 +575,27 @@ impl Default for WorldPanel {
     }
 }
 
-fn default_materials() -> Vec<MaterialEntry> {
-    vec![
-        MaterialEntry {
-            name: "Air".into(),
-            color: [0.0, 0.0, 0.0],
-            hardness: 0.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-        },
-        MaterialEntry {
-            name: "Stone".into(),
-            color: [0.5, 0.5, 0.5],
-            hardness: 5.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Dirt".into(),
-            color: [0.45, 0.3, 0.15],
-            hardness: 1.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Grass".into(),
-            color: [0.2, 0.6, 0.15],
-            hardness: 1.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Sand".into(),
-            color: [0.85, 0.8, 0.55],
-            hardness: 0.5,
-            rarity: 0.1,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Water".into(),
-            color: [0.1, 0.3, 0.8],
-            hardness: 0.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-        },
-        MaterialEntry {
-            name: "Iron Ore".into(),
-            color: [0.6, 0.45, 0.35],
-            hardness: 6.0,
-            rarity: 0.3,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Gold Ore".into(),
-            color: [0.9, 0.75, 0.2],
-            hardness: 4.0,
-            rarity: 0.6,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Diamond".into(),
-            color: [0.6, 0.9, 0.95],
-            hardness: 10.0,
-            rarity: 0.9,
-            emissive: false,
-            transparent: true,
-        },
-        MaterialEntry {
-            name: "Wood".into(),
-            color: [0.55, 0.35, 0.15],
-            hardness: 2.0,
-            rarity: 0.05,
-            emissive: false,
-            transparent: false,
-        },
-        MaterialEntry {
-            name: "Leaves".into(),
-            color: [0.15, 0.5, 0.1],
-            hardness: 0.3,
-            rarity: 0.05,
-            emissive: false,
-            transparent: true,
-        },
-        MaterialEntry {
-            name: "Lava".into(),
-            color: [0.95, 0.3, 0.05],
-            hardness: 0.0,
-            rarity: 0.4,
-            emissive: true,
-            transparent: false,
-        },
-    ]
+fn edit_i32_triplet(ui: &mut egui::Ui, label: &str, value: &mut [i32; 3]) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        for axis in value.iter_mut() {
+            ui.add(egui::DragValue::new(axis));
+        }
+    });
+}
+
+fn edit_f32_triplet(ui: &mut egui::Ui, label: &str, value: &mut [f32; 3]) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        for axis in value.iter_mut() {
+            ui.add(egui::DragValue::new(axis).speed(0.1));
+        }
+    });
+}
+
+fn edit_material(ui: &mut egui::Ui, material: &mut String) {
+    ui.horizontal(|ui| {
+        ui.label("Material");
+        ui.text_edit_singleline(material);
+    });
 }

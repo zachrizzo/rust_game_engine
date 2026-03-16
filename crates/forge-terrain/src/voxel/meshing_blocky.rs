@@ -1,6 +1,6 @@
-use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex, CHUNK_SIZE};
-use super::VoxelMaterial;
 use super::Voxel;
+use super::VoxelMaterial;
+use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
 
 struct Face {
     normal: [f32; 3],
@@ -9,21 +9,74 @@ struct Face {
 
 const FACES: [Face; 6] = [
     // +X
-    Face { normal: [1.0, 0.0, 0.0], vertices: [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]] },
+    Face {
+        normal: [1.0, 0.0, 0.0],
+        vertices: [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+    },
     // -X
-    Face { normal: [-1.0, 0.0, 0.0], vertices: [[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]] },
+    Face {
+        normal: [-1.0, 0.0, 0.0],
+        vertices: [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+    },
     // +Y
-    Face { normal: [0.0, 1.0, 0.0], vertices: [[0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]] },
+    Face {
+        normal: [0.0, 1.0, 0.0],
+        vertices: [
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ],
+    },
     // -Y
-    Face { normal: [0.0, -1.0, 0.0], vertices: [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]] },
+    Face {
+        normal: [0.0, -1.0, 0.0],
+        vertices: [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        ],
+    },
     // +Z
-    Face { normal: [0.0, 0.0, 1.0], vertices: [[1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]] },
+    Face {
+        normal: [0.0, 0.0, 1.0],
+        vertices: [
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+    },
     // -Z
-    Face { normal: [0.0, 0.0, -1.0], vertices: [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]] },
+    Face {
+        normal: [0.0, 0.0, -1.0],
+        vertices: [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+    },
 ];
 
 const NEIGHBOR_OFFSETS: [[i32; 3]; 6] = [
-    [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
 ];
 
 /// Mesh a chunk with neighbor awareness to eliminate seams at chunk boundaries.
@@ -36,14 +89,14 @@ pub fn mesh_chunk_blocky_with_neighbors(
     voxel_scale: f32,
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
-    let cs = CHUNK_SIZE as i32;
+    let cs = chunk.resolution() as i32;
     let base_x = chunk.position.x * cs;
     let base_y = chunk.position.y * cs;
     let base_z = chunk.position.z * cs;
 
-    for x in 0..CHUNK_SIZE {
-        for y in 0..CHUNK_SIZE {
-            for z in 0..CHUNK_SIZE {
+    for x in 0..cs as usize {
+        for y in 0..cs as usize {
+            for z in 0..cs as usize {
                 let voxel = chunk.get_voxel(x, y, z);
                 if voxel.is_air() {
                     continue;
@@ -60,11 +113,7 @@ pub fn mesh_chunk_blocky_with_neighbors(
 
                 for (face_idx, offset) in NEIGHBOR_OFFSETS.iter().enumerate() {
                     // Check neighbor using WORLD coordinates (crosses chunk boundaries)
-                    let neighbor = get_world_voxel(
-                        wx + offset[0],
-                        wy + offset[1],
-                        wz + offset[2],
-                    );
+                    let neighbor = get_world_voxel(wx + offset[0], wy + offset[1], wz + offset[2]);
 
                     if !neighbor.is_air() {
                         continue; // neighbor is solid — don't draw this face
@@ -102,4 +151,33 @@ pub fn mesh_chunk_blocky_with_neighbors(
 /// Legacy function without neighbor awareness (for backward compatibility).
 pub fn mesh_chunk_blocky(chunk: &VoxelChunk, materials: &[VoxelMaterial]) -> ChunkMesh {
     mesh_chunk_blocky_with_neighbors(chunk, materials, |_x, _y, _z| Voxel::air(), 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::VoxelMaterialId;
+    use crate::voxel::default_materials;
+
+    #[test]
+    fn test_blocky_meshing_uses_runtime_resolution_for_world_offset() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::new(1, 0, 0), 4);
+        chunk.set_voxel(0, 0, 0, Voxel::solid(VoxelMaterialId::STONE));
+
+        let materials = default_materials();
+        let mesh =
+            mesh_chunk_blocky_with_neighbors(&chunk, &materials, |_x, _y, _z| Voxel::air(), 1.0);
+        assert!(!mesh.vertices.is_empty());
+
+        let min_x = mesh
+            .vertices
+            .iter()
+            .map(|v| v.position[0])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (min_x - 4.0).abs() < 1e-6,
+            "expected chunk world offset to use runtime resolution (4), got {}",
+            min_x
+        );
+    }
 }

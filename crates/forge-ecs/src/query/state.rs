@@ -124,7 +124,14 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
                 }
 
                 let item = unsafe {
-                    Q::fetch(table_ptr, entity, row, &self.fetch_state, last_run, this_run)
+                    Q::fetch(
+                        table_ptr,
+                        entity,
+                        row,
+                        &self.fetch_state,
+                        last_run,
+                        this_run,
+                    )
                 };
                 func(item);
             }

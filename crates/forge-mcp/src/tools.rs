@@ -1,6 +1,7 @@
 //! MCP tool definitions — each tool maps JSON input to an EngineCommand.
 
 use crate::bridge::EngineCommand;
+use forge_terrain::VoxelWorldSettings;
 
 /// Trait for MCP tool definitions.
 pub trait McpTool: Send + Sync {
@@ -478,38 +479,97 @@ impl McpTool for CreateVoxelWorldTool {
         "forge_create_voxel_world"
     }
     fn description(&self) -> &str {
-        "Create a new voxel world with procedural terrain generation."
+        "Create a new voxel world from a full serialized voxel settings object."
     }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "seed": { "type": "integer", "description": "World generation seed" },
-                "meshing": { "type": "string", "description": "Meshing mode: blocky, marching_cubes, or surface_nets", "default": "marching_cubes" },
-                "smoothness": { "type": "number", "description": "Mesh smoothness (0.0-1.0)", "default": 0.5 }
+                "settings": {
+                    "type": "object",
+                    "description": "Serialized voxel world settings (includes world_gen, materials, and edits)."
+                }
             },
-            "required": ["seed"]
+            "required": ["settings"]
         })
     }
     fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
-        let seed = input
-            .get("seed")
-            .and_then(|v| v.as_u64())
-            .ok_or("Missing required parameter: seed")?;
-        let meshing = input
-            .get("meshing")
-            .and_then(|v| v.as_str())
-            .unwrap_or("marching_cubes")
-            .to_string();
-        let smoothness = input
-            .get("smoothness")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.5) as f32;
-        Ok(EngineCommand::CreateVoxelWorld {
-            seed,
-            meshing,
-            smoothness,
+        let settings_value = input
+            .get("settings")
+            .cloned()
+            .ok_or("Missing required parameter: settings")?;
+        let settings = serde_json::from_value::<VoxelWorldSettings>(settings_value)
+            .map_err(|err| format!("Invalid voxel settings: {err}"))?;
+        Ok(EngineCommand::CreateVoxelWorld { settings })
+    }
+}
+
+pub struct GetVoxelWorldTool;
+impl McpTool for GetVoxelWorldTool {
+    fn name(&self) -> &str {
+        "forge_get_voxel_world"
+    }
+    fn description(&self) -> &str {
+        "Get the current serialized voxel world settings and persisted edit log."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
         })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::GetVoxelWorld)
+    }
+}
+
+pub struct UpdateVoxelWorldTool;
+impl McpTool for UpdateVoxelWorldTool {
+    fn name(&self) -> &str {
+        "forge_update_voxel_world"
+    }
+    fn description(&self) -> &str {
+        "Update the current voxel world settings with a full serialized settings object."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "settings": {
+                    "type": "object",
+                    "description": "Serialized voxel world settings (includes world_gen, materials, and edits)."
+                }
+            },
+            "required": ["settings"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let settings_value = input
+            .get("settings")
+            .cloned()
+            .ok_or("Missing required parameter: settings")?;
+        let settings = serde_json::from_value::<VoxelWorldSettings>(settings_value)
+            .map_err(|err| format!("Invalid voxel settings: {err}"))?;
+        Ok(EngineCommand::UpdateVoxelWorld { settings })
+    }
+}
+
+pub struct RegenerateVoxelWorldTool;
+impl McpTool for RegenerateVoxelWorldTool {
+    fn name(&self) -> &str {
+        "forge_regenerate_voxel_world"
+    }
+    fn description(&self) -> &str {
+        "Regenerate the voxel world from current settings and persisted edits."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::RegenerateVoxelWorld)
     }
 }
 
@@ -525,19 +585,32 @@ impl McpTool for SetVoxelTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "x": { "type": "integer", "description": "X coordinate" },
-                "y": { "type": "integer", "description": "Y coordinate" },
-                "z": { "type": "integer", "description": "Z coordinate" },
+                "pos": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Voxel position [x, y, z]"
+                },
                 "material": { "type": "string", "description": "Material name (e.g. 'Stone', 'Dirt')" },
                 "density": { "type": "number", "description": "Voxel density (0.0-1.0)", "default": 1.0 }
             },
-            "required": ["x", "y", "z", "material"]
+            "required": ["pos", "material"]
         })
     }
     fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
-        let x = input.get("x").and_then(|v| v.as_i64()).ok_or("Missing required parameter: x")? as i32;
-        let y = input.get("y").and_then(|v| v.as_i64()).ok_or("Missing required parameter: y")? as i32;
-        let z = input.get("z").and_then(|v| v.as_i64()).ok_or("Missing required parameter: z")? as i32;
+        let pos_arr = input
+            .get("pos")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: pos")?;
+        if pos_arr.len() != 3 {
+            return Err("pos must be an array of 3 integers".to_string());
+        }
+        let pos = [
+            pos_arr[0].as_i64().ok_or("pos[0] must be integer")? as i32,
+            pos_arr[1].as_i64().ok_or("pos[1] must be integer")? as i32,
+            pos_arr[2].as_i64().ok_or("pos[2] must be integer")? as i32,
+        ];
         let material = input
             .get("material")
             .and_then(|v| v.as_str())
@@ -545,9 +618,7 @@ impl McpTool for SetVoxelTool {
             .to_string();
         let density = input.get("density").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
         Ok(EngineCommand::SetVoxel {
-            x,
-            y,
-            z,
+            pos,
             material,
             density,
         })
@@ -580,14 +651,21 @@ impl McpTool for FillRegionTool {
                     "maxItems": 3,
                     "description": "Maximum corner [x, y, z]"
                 },
-                "material": { "type": "string", "description": "Material name" }
+                "material": { "type": "string", "description": "Material name" },
+                "density": { "type": "number", "description": "Voxel density (0.0-1.0)", "default": 1.0 }
             },
             "required": ["min", "max", "material"]
         })
     }
     fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
-        let min_arr = input.get("min").and_then(|v| v.as_array()).ok_or("Missing required parameter: min")?;
-        let max_arr = input.get("max").and_then(|v| v.as_array()).ok_or("Missing required parameter: max")?;
+        let min_arr = input
+            .get("min")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: min")?;
+        let max_arr = input
+            .get("max")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: max")?;
         if min_arr.len() != 3 || max_arr.len() != 3 {
             return Err("min and max must be arrays of 3 integers".to_string());
         }
@@ -606,7 +684,13 @@ impl McpTool for FillRegionTool {
             .and_then(|v| v.as_str())
             .ok_or("Missing required parameter: material")?
             .to_string();
-        Ok(EngineCommand::FillRegion { min, max, material })
+        let density = input.get("density").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        Ok(EngineCommand::FillRegion {
+            min,
+            max,
+            material,
+            density,
+        })
     }
 }
 
@@ -630,13 +714,17 @@ impl McpTool for SculptSphereTool {
                     "description": "Center position [x, y, z]"
                 },
                 "radius": { "type": "number", "description": "Sphere radius" },
-                "material": { "type": "string", "description": "Material name to fill with" }
+                "material": { "type": "string", "description": "Material name to fill with" },
+                "density": { "type": "number", "description": "Voxel density (0.0-1.0)", "default": 1.0 }
             },
             "required": ["center", "radius", "material"]
         })
     }
     fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
-        let center_arr = input.get("center").and_then(|v| v.as_array()).ok_or("Missing required parameter: center")?;
+        let center_arr = input
+            .get("center")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: center")?;
         if center_arr.len() != 3 {
             return Err("center must be an array of 3 numbers".to_string());
         }
@@ -654,10 +742,12 @@ impl McpTool for SculptSphereTool {
             .and_then(|v| v.as_str())
             .ok_or("Missing required parameter: material")?
             .to_string();
+        let density = input.get("density").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
         Ok(EngineCommand::SculptSphere {
             center,
             radius,
             material,
+            density,
         })
     }
 }
@@ -695,7 +785,10 @@ impl McpTool for AddVoxelMaterialTool {
             .and_then(|v| v.as_str())
             .ok_or("Missing required parameter: name")?
             .to_string();
-        let color_arr = input.get("color").and_then(|v| v.as_array()).ok_or("Missing required parameter: color")?;
+        let color_arr = input
+            .get("color")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: color")?;
         if color_arr.len() != 3 {
             return Err("color must be an array of 3 numbers".to_string());
         }
@@ -704,9 +797,15 @@ impl McpTool for AddVoxelMaterialTool {
             color_arr[1].as_f64().ok_or("color[1] must be number")? as f32,
             color_arr[2].as_f64().ok_or("color[2] must be number")? as f32,
         ];
-        let hardness = input.get("hardness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let hardness = input
+            .get("hardness")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0) as f32;
         let rarity = input.get("rarity").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-        let emissive = input.get("emissive").and_then(|v| v.as_bool()).unwrap_or(false);
+        let emissive = input
+            .get("emissive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Ok(EngineCommand::AddVoxelMaterial {
             name,
             color,
@@ -741,7 +840,10 @@ impl McpTool for SetMeshingModeTool {
             .and_then(|v| v.as_str())
             .ok_or("Missing required parameter: mode")?
             .to_string();
-        let smoothness = input.get("smoothness").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+        let smoothness = input
+            .get("smoothness")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5) as f32;
         Ok(EngineCommand::SetMeshingMode { mode, smoothness })
     }
 }
@@ -767,6 +869,9 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(GetLogsTool),
         Box::new(RunRhaiTool),
         Box::new(CreateVoxelWorldTool),
+        Box::new(GetVoxelWorldTool),
+        Box::new(UpdateVoxelWorldTool),
+        Box::new(RegenerateVoxelWorldTool),
         Box::new(SetVoxelTool),
         Box::new(FillRegionTool),
         Box::new(SculptSphereTool),
@@ -853,6 +958,25 @@ mod tests {
         match cmd {
             EngineCommand::RunRhai { code } => assert_eq!(code, "print(\"hello\");"),
             _ => panic!("Expected RunRhai command"),
+        }
+    }
+
+    #[test]
+    fn test_create_voxel_world_tool_build_command() {
+        let tool = CreateVoxelWorldTool;
+        let input = serde_json::json!({
+            "settings": {
+                "chunk_load_radius": 6,
+                "world_gen": { "seed": 99 }
+            }
+        });
+        let cmd = tool.build_command(input).unwrap();
+        match cmd {
+            EngineCommand::CreateVoxelWorld { settings } => {
+                assert_eq!(settings.chunk_load_radius, 6);
+                assert_eq!(settings.world_gen.seed, 99);
+            }
+            _ => panic!("Expected CreateVoxelWorld command"),
         }
     }
 

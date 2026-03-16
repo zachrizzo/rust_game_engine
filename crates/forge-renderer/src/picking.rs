@@ -18,8 +18,8 @@ pub fn pick_entity(ray: &Ray, world: &World) -> Option<(Entity, f32, Vec3)> {
     let mut best: Option<(Entity, f32, Vec3)> = None;
 
     for (entity, mesh_renderer, transform) in results {
-        if let Some(mesh) = mesh_storage
-            .and_then(|storage| storage.cpu_meshes.get(&mesh_renderer.mesh))
+        if let Some(mesh) =
+            mesh_storage.and_then(|storage| storage.cpu_meshes.get(&mesh_renderer.mesh))
         {
             let (aabb_min, aabb_max) = mesh_aabb(mesh);
 

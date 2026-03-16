@@ -1,5 +1,6 @@
-use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex, CHUNK_SIZE};
+use super::Voxel;
 use super::VoxelMaterial;
+use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
 
 const ISO_LEVEL: f32 = 0.5;
 
@@ -327,12 +328,7 @@ const EDGE_CORNERS: [[usize; 2]; 12] = [
     [3, 7],
 ];
 
-fn interpolate_vertex(
-    p1: [f32; 3],
-    p2: [f32; 3],
-    v1: f32,
-    v2: f32,
-) -> [f32; 3] {
+fn interpolate_vertex(p1: [f32; 3], p2: [f32; 3], v1: f32, v2: f32) -> [f32; 3] {
     if (v2 - v1).abs() < 1e-6 {
         return p1;
     }
@@ -358,21 +354,31 @@ fn compute_normal(v0: [f32; 3], v1: [f32; 3], v2: [f32; 3]) -> [f32; 3] {
     }
 }
 
-pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial], voxel_scale: f32) -> ChunkMesh {
+pub fn mesh_chunk_marching_cubes_with_neighbors(
+    chunk: &VoxelChunk,
+    materials: &[VoxelMaterial],
+    get_world_voxel: impl Fn(i32, i32, i32) -> Voxel,
+    voxel_scale: f32,
+) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
-    let cs = CHUNK_SIZE;
-    let offset_x = chunk.position.x as f32 * cs as f32;
-    let offset_y = chunk.position.y as f32 * cs as f32;
-    let offset_z = chunk.position.z as f32 * cs as f32;
+    let cs = chunk.resolution();
+    let cs_i32 = cs as i32;
+    let base_x = chunk.position.x * cs_i32;
+    let base_y = chunk.position.y * cs_i32;
+    let base_z = chunk.position.z * cs_i32;
 
-    for x in 0..cs - 1 {
-        for y in 0..cs - 1 {
-            for z in 0..cs - 1 {
+    for x in 0..cs {
+        for y in 0..cs {
+            for z in 0..cs {
                 let mut corner_densities = [0.0f32; 8];
                 let mut corner_materials = [super::VoxelMaterialId::AIR; 8];
 
                 for (i, off) in CORNER_OFFSETS.iter().enumerate() {
-                    let voxel = chunk.get_voxel(x + off[0], y + off[1], z + off[2]);
+                    let voxel = get_world_voxel(
+                        base_x + x as i32 + off[0] as i32,
+                        base_y + y as i32 + off[1] as i32,
+                        base_z + z as i32 + off[2] as i32,
+                    );
                     corner_densities[i] = voxel.density;
                     corner_materials[i] = voxel.material;
                 }
@@ -412,21 +418,17 @@ pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial]
                     if edge_flags & (1 << edge) != 0 {
                         let [c0, c1] = EDGE_CORNERS[edge];
                         let p0 = [
-                            (offset_x + (x + CORNER_OFFSETS[c0][0]) as f32) * voxel_scale,
-                            (offset_y + (y + CORNER_OFFSETS[c0][1]) as f32) * voxel_scale,
-                            (offset_z + (z + CORNER_OFFSETS[c0][2]) as f32) * voxel_scale,
+                            (base_x + x as i32 + CORNER_OFFSETS[c0][0] as i32) as f32 * voxel_scale,
+                            (base_y + y as i32 + CORNER_OFFSETS[c0][1] as i32) as f32 * voxel_scale,
+                            (base_z + z as i32 + CORNER_OFFSETS[c0][2] as i32) as f32 * voxel_scale,
                         ];
                         let p1 = [
-                            (offset_x + (x + CORNER_OFFSETS[c1][0]) as f32) * voxel_scale,
-                            (offset_y + (y + CORNER_OFFSETS[c1][1]) as f32) * voxel_scale,
-                            (offset_z + (z + CORNER_OFFSETS[c1][2]) as f32) * voxel_scale,
+                            (base_x + x as i32 + CORNER_OFFSETS[c1][0] as i32) as f32 * voxel_scale,
+                            (base_y + y as i32 + CORNER_OFFSETS[c1][1] as i32) as f32 * voxel_scale,
+                            (base_z + z as i32 + CORNER_OFFSETS[c1][2] as i32) as f32 * voxel_scale,
                         ];
-                        edge_verts[edge] = interpolate_vertex(
-                            p0,
-                            p1,
-                            corner_densities[c0],
-                            corner_densities[c1],
-                        );
+                        edge_verts[edge] =
+                            interpolate_vertex(p0, p1, corner_densities[c0], corner_densities[c1]);
                     }
                 }
 
@@ -466,4 +468,64 @@ pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial]
     }
 
     mesh
+}
+
+/// Legacy entrypoint without world-neighbor sampling.
+/// Prefer `mesh_chunk_marching_cubes_with_neighbors` to avoid boundary seams.
+pub fn mesh_chunk_marching_cubes(
+    chunk: &VoxelChunk,
+    materials: &[VoxelMaterial],
+    voxel_scale: f32,
+) -> ChunkMesh {
+    let cs_i32 = chunk.resolution() as i32;
+    let base_x = chunk.position.x * cs_i32;
+    let base_y = chunk.position.y * cs_i32;
+    let base_z = chunk.position.z * cs_i32;
+    let cs = chunk.resolution() as i32;
+
+    mesh_chunk_marching_cubes_with_neighbors(
+        chunk,
+        materials,
+        |wx, wy, wz| {
+            let lx = wx - base_x;
+            let ly = wy - base_y;
+            let lz = wz - base_z;
+            if lx >= 0 && lx < cs && ly >= 0 && ly < cs && lz >= 0 && lz < cs {
+                chunk.get_voxel(lx as usize, ly as usize, lz as usize)
+            } else {
+                Voxel::air()
+            }
+        },
+        voxel_scale,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voxel::VoxelMaterialId;
+    use crate::voxel::default_materials;
+
+    #[test]
+    fn test_marching_cubes_meshes_chunk_boundary_cell_with_neighbor_sampling() {
+        let chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 4);
+        let materials = default_materials();
+        let mesh = mesh_chunk_marching_cubes_with_neighbors(
+            &chunk,
+            &materials,
+            |wx, _wy, _wz| {
+                if wx <= 3 {
+                    Voxel::solid(VoxelMaterialId::STONE)
+                } else {
+                    Voxel::air()
+                }
+            },
+            1.0,
+        );
+
+        assert!(
+            !mesh.vertices.is_empty(),
+            "expected boundary-crossing isosurface to produce triangles"
+        );
+    }
 }

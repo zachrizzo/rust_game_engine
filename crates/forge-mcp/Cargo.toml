@@ -9,6 +9,7 @@ forge-scene = { workspace = true }
 forge-asset = { workspace = true }
 forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
+forge-terrain = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

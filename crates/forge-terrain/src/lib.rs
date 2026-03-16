@@ -9,7 +9,8 @@ pub mod voxel;
 
 pub use voxel::{
     Voxel, VoxelMaterial, VoxelMaterialId,
-    chunk::{ChunkMesh, VoxelChunk, VoxelVertex, CHUNK_SIZE},
+    chunk::{CHUNK_SIZE, ChunkMesh, VoxelChunk, VoxelVertex},
     config::{MeshingMode, VoxelWorldConfig, WorldGenConfig},
+    settings::{VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelWorldSettings},
     world::VoxelWorld,
 };

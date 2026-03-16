@@ -100,14 +100,18 @@ impl ViewportPanel {
                 if ui.button("[] Stop").clicked() {
                     self.play_requested = Some(false);
                 }
-                let pause_label = if self.is_paused { ">> Resume" } else { "|| Pause" };
+                let pause_label = if self.is_paused {
+                    ">> Resume"
+                } else {
+                    "|| Pause"
+                };
                 if ui.button(pause_label).clicked() {
                     self.pause_requested = true;
                 }
             } else {
                 // Play button with green tint
-                let play_btn = egui::Button::new("> Play")
-                    .fill(egui::Color32::from_rgb(30, 80, 30));
+                let play_btn =
+                    egui::Button::new("> Play").fill(egui::Color32::from_rgb(30, 80, 30));
                 if ui.add(play_btn).clicked() {
                     self.play_requested = Some(true);
                 }

@@ -955,7 +955,9 @@ impl Scene3D {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Bgra8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let cv = c.create_view(&Default::default());
@@ -979,7 +981,12 @@ impl Scene3D {
         d: &wgpu::Device,
         w: u32,
         h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+    ) -> (
+        wgpu::Texture,
+        wgpu::TextureView,
+        wgpu::Texture,
+        wgpu::TextureView,
+    ) {
         let w = w.max(1);
         let h = h.max(1);
         let make = |label| {
@@ -994,7 +1001,8 @@ impl Scene3D {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Bgra8UnormSrgb,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let v = t.create_view(&Default::default());
@@ -1098,7 +1106,8 @@ impl Scene3D {
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
 
         // Write SkyUniforms — derive sun direction from light direction
-        let sun_dir = Vec3::new(-light_dir_vec[0], -light_dir_vec[1], -light_dir_vec[2]).normalize();
+        let sun_dir =
+            Vec3::new(-light_dir_vec[0], -light_dir_vec[1], -light_dir_vec[2]).normalize();
         let inv_view_proj = (proj * view).inverse();
         let sky_uniforms = SkyUniforms {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -2269,8 +2278,7 @@ fn apply_forge_theme(ctx: &egui::Context) {
     // Text colors
     v.widgets.noninteractive.fg_stroke =
         egui::Stroke::new(1.0, egui::Color32::from_rgb(155, 155, 167));
-    v.widgets.inactive.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 232, 237));
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 232, 237));
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 255, 255));
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
 
@@ -2285,8 +2293,7 @@ fn apply_forge_theme(ctx: &egui::Context) {
     // Subtle borders
     v.widgets.noninteractive.bg_stroke =
         egui::Stroke::new(0.5, egui::Color32::from_rgb(42, 43, 50));
-    v.widgets.inactive.bg_stroke =
-        egui::Stroke::new(0.5, egui::Color32::from_rgb(54, 55, 64));
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(0.5, egui::Color32::from_rgb(54, 55, 64));
 
     style.visuals = v;
 
@@ -2419,7 +2426,8 @@ impl App {
         // Insert ScriptEngine resource so scripts can compile/run.
         w.insert_resource(forge_scripting::ScriptEngine::new());
 
-        let project_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let project_root =
+            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let hot_reload = HotReloadState::new(&project_root);
 
         Self {
@@ -2844,7 +2852,9 @@ impl App {
                                 let entities: Vec<Entity> = query
                                     .collect(&self.world)
                                     .into_iter()
-                                    .filter(|(_, s)| s.path.ends_with(&path_str) || path_str.ends_with(&s.path))
+                                    .filter(|(_, s)| {
+                                        s.path.ends_with(&path_str) || path_str.ends_with(&s.path)
+                                    })
                                     .map(|(e, _)| e)
                                     .collect();
                                 for entity in entities {
@@ -2857,7 +2867,11 @@ impl App {
                                 }
                             }
                             Err(e) => {
-                                tracing::error!("Failed to recompile script {}: {}", path.display(), e);
+                                tracing::error!(
+                                    "Failed to recompile script {}: {}",
+                                    path.display(),
+                                    e
+                                );
                             }
                         }
                     }
