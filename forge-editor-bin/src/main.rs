@@ -1280,12 +1280,8 @@ impl Scene3D {
                         contents: bytemuck::cast_slice(&mesh.indices),
                         usage: wgpu::BufferUsages::INDEX,
                     });
-                    let chunk_world_pos = glam::Vec3::new(
-                        pos.x as f32 * chunk_size,
-                        pos.y as f32 * chunk_size,
-                        pos.z as f32 * chunk_size,
-                    );
-                    let model = glam::Mat4::from_translation(chunk_world_pos);
+                    // Vertices are already in world space — use identity matrix
+                    let model = glam::Mat4::IDENTITY;
                     let normal_mat = model.inverse().transpose();
                     let obj_uniforms = ObjectUniforms {
                         model: model.to_cols_array_2d(),
@@ -1528,13 +1524,8 @@ impl Scene3D {
                         usage: wgpu::BufferUsages::INDEX,
                     });
 
-                    // Chunk world position
-                    let chunk_world_pos = Vec3::new(
-                        pos.x as f32 * chunk_size,
-                        pos.y as f32 * chunk_size,
-                        pos.z as f32 * chunk_size,
-                    );
-                    let model = Mat4::from_translation(chunk_world_pos);
+                    // Vertices are already in world space — use identity matrix
+                    let model = Mat4::IDENTITY;
                     let normal_mat = model.inverse().transpose();
 
                     // Use the first vertex's color as the base color for the chunk,
