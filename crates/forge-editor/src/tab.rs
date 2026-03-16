@@ -19,6 +19,8 @@ pub enum EditorTab {
     Profiler,
     /// Environment settings (sky, fog, ambient).
     Environment,
+    /// World/terrain editor (heightmap, voxel).
+    World,
 }
 
 impl EditorTab {
@@ -32,6 +34,7 @@ impl EditorTab {
             Self::Console => "Console",
             Self::Profiler => "Profiler",
             Self::Environment => "Environment",
+            Self::World => "World",
         }
     }
 
@@ -45,6 +48,7 @@ impl EditorTab {
             Self::Console,
             Self::Profiler,
             Self::Environment,
+            Self::World,
         ]
     }
 }
@@ -61,7 +65,7 @@ mod tests {
 
     #[test]
     fn test_all_tabs() {
-        assert_eq!(EditorTab::all().len(), 7);
+        assert_eq!(EditorTab::all().len(), 8);
     }
 
     #[test]

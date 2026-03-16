@@ -8,7 +8,7 @@ use egui_dock::DockState;
 use crate::command::UndoStack;
 use crate::panels::{
     AssetBrowserPanel, ConsolePanel, EnvironmentPanel, InspectorPanel, ProfilerPanel,
-    SceneHierarchyPanel, ViewportPanel,
+    SceneHierarchyPanel, ViewportPanel, WorldPanel,
 };
 use crate::panels::scene_hierarchy::EntityPreset;
 use crate::play_mode::{PlayMode, PlayModeState};
@@ -50,6 +50,7 @@ pub struct EditorApp {
     pub console: ConsolePanel,
     pub profiler: ProfilerPanel,
     pub environment: EnvironmentPanel,
+    pub world_panel: WorldPanel,
 
     /// Pending editor actions to process after the UI frame.
     pub pending: PendingActions,
@@ -81,6 +82,7 @@ impl EditorApp {
             console: ConsolePanel::new(),
             profiler: ProfilerPanel::new(),
             environment: EnvironmentPanel::new(),
+            world_panel: WorldPanel::new(),
             pending: PendingActions::default(),
             current_scene_path: None,
             play_mode: PlayModeState::new(),
@@ -450,6 +452,7 @@ impl EditorApp {
             console: &mut self.console,
             profiler: &mut self.profiler,
             environment: &mut self.environment,
+            world_panel: &mut self.world_panel,
             selection: &mut self.selection,
             world,
         };
@@ -675,6 +678,7 @@ struct EditorTabViewer<'a> {
     console: &'a mut ConsolePanel,
     profiler: &'a mut ProfilerPanel,
     environment: &'a mut EnvironmentPanel,
+    world_panel: &'a mut WorldPanel,
     selection: &'a mut SelectionState,
     world: &'a mut World,
 }
@@ -697,6 +701,7 @@ impl egui_dock::TabViewer for EditorTabViewer<'_> {
             EditorTab::Console => self.console.ui(ui),
             EditorTab::Profiler => self.profiler.ui(ui),
             EditorTab::Environment => self.environment.ui(ui),
+            EditorTab::World => self.world_panel.ui(ui),
         }
     }
 }

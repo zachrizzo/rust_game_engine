@@ -470,6 +470,282 @@ impl McpTool for RunRhaiTool {
     }
 }
 
+// ── Voxel tools ──
+
+pub struct CreateVoxelWorldTool;
+impl McpTool for CreateVoxelWorldTool {
+    fn name(&self) -> &str {
+        "forge_create_voxel_world"
+    }
+    fn description(&self) -> &str {
+        "Create a new voxel world with procedural terrain generation."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "seed": { "type": "integer", "description": "World generation seed" },
+                "meshing": { "type": "string", "description": "Meshing mode: blocky, marching_cubes, or surface_nets", "default": "marching_cubes" },
+                "smoothness": { "type": "number", "description": "Mesh smoothness (0.0-1.0)", "default": 0.5 }
+            },
+            "required": ["seed"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let seed = input
+            .get("seed")
+            .and_then(|v| v.as_u64())
+            .ok_or("Missing required parameter: seed")?;
+        let meshing = input
+            .get("meshing")
+            .and_then(|v| v.as_str())
+            .unwrap_or("marching_cubes")
+            .to_string();
+        let smoothness = input
+            .get("smoothness")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5) as f32;
+        Ok(EngineCommand::CreateVoxelWorld {
+            seed,
+            meshing,
+            smoothness,
+        })
+    }
+}
+
+pub struct SetVoxelTool;
+impl McpTool for SetVoxelTool {
+    fn name(&self) -> &str {
+        "forge_set_voxel"
+    }
+    fn description(&self) -> &str {
+        "Set a single voxel at the given coordinates to a material."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "x": { "type": "integer", "description": "X coordinate" },
+                "y": { "type": "integer", "description": "Y coordinate" },
+                "z": { "type": "integer", "description": "Z coordinate" },
+                "material": { "type": "string", "description": "Material name (e.g. 'Stone', 'Dirt')" },
+                "density": { "type": "number", "description": "Voxel density (0.0-1.0)", "default": 1.0 }
+            },
+            "required": ["x", "y", "z", "material"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let x = input.get("x").and_then(|v| v.as_i64()).ok_or("Missing required parameter: x")? as i32;
+        let y = input.get("y").and_then(|v| v.as_i64()).ok_or("Missing required parameter: y")? as i32;
+        let z = input.get("z").and_then(|v| v.as_i64()).ok_or("Missing required parameter: z")? as i32;
+        let material = input
+            .get("material")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: material")?
+            .to_string();
+        let density = input.get("density").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        Ok(EngineCommand::SetVoxel {
+            x,
+            y,
+            z,
+            material,
+            density,
+        })
+    }
+}
+
+pub struct FillRegionTool;
+impl McpTool for FillRegionTool {
+    fn name(&self) -> &str {
+        "forge_fill_region"
+    }
+    fn description(&self) -> &str {
+        "Fill a rectangular region with a material."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "min": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Minimum corner [x, y, z]"
+                },
+                "max": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Maximum corner [x, y, z]"
+                },
+                "material": { "type": "string", "description": "Material name" }
+            },
+            "required": ["min", "max", "material"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let min_arr = input.get("min").and_then(|v| v.as_array()).ok_or("Missing required parameter: min")?;
+        let max_arr = input.get("max").and_then(|v| v.as_array()).ok_or("Missing required parameter: max")?;
+        if min_arr.len() != 3 || max_arr.len() != 3 {
+            return Err("min and max must be arrays of 3 integers".to_string());
+        }
+        let min = [
+            min_arr[0].as_i64().ok_or("min[0] must be integer")? as i32,
+            min_arr[1].as_i64().ok_or("min[1] must be integer")? as i32,
+            min_arr[2].as_i64().ok_or("min[2] must be integer")? as i32,
+        ];
+        let max = [
+            max_arr[0].as_i64().ok_or("max[0] must be integer")? as i32,
+            max_arr[1].as_i64().ok_or("max[1] must be integer")? as i32,
+            max_arr[2].as_i64().ok_or("max[2] must be integer")? as i32,
+        ];
+        let material = input
+            .get("material")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: material")?
+            .to_string();
+        Ok(EngineCommand::FillRegion { min, max, material })
+    }
+}
+
+pub struct SculptSphereTool;
+impl McpTool for SculptSphereTool {
+    fn name(&self) -> &str {
+        "forge_sculpt_sphere"
+    }
+    fn description(&self) -> &str {
+        "Sculpt a sphere of material at the given center and radius."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "center": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Center position [x, y, z]"
+                },
+                "radius": { "type": "number", "description": "Sphere radius" },
+                "material": { "type": "string", "description": "Material name to fill with" }
+            },
+            "required": ["center", "radius", "material"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let center_arr = input.get("center").and_then(|v| v.as_array()).ok_or("Missing required parameter: center")?;
+        if center_arr.len() != 3 {
+            return Err("center must be an array of 3 numbers".to_string());
+        }
+        let center = [
+            center_arr[0].as_f64().ok_or("center[0] must be number")? as f32,
+            center_arr[1].as_f64().ok_or("center[1] must be number")? as f32,
+            center_arr[2].as_f64().ok_or("center[2] must be number")? as f32,
+        ];
+        let radius = input
+            .get("radius")
+            .and_then(|v| v.as_f64())
+            .ok_or("Missing required parameter: radius")? as f32;
+        let material = input
+            .get("material")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: material")?
+            .to_string();
+        Ok(EngineCommand::SculptSphere {
+            center,
+            radius,
+            material,
+        })
+    }
+}
+
+pub struct AddVoxelMaterialTool;
+impl McpTool for AddVoxelMaterialTool {
+    fn name(&self) -> &str {
+        "forge_add_voxel_material"
+    }
+    fn description(&self) -> &str {
+        "Add a new voxel material type to the world."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Material name" },
+                "color": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "RGB color [0.0-1.0, 0.0-1.0, 0.0-1.0]"
+                },
+                "hardness": { "type": "number", "description": "Mining hardness", "default": 1.0 },
+                "rarity": { "type": "number", "description": "Generation rarity (0.0-1.0)", "default": 0.5 },
+                "emissive": { "type": "boolean", "description": "Whether material emits light", "default": false }
+            },
+            "required": ["name", "color"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let color_arr = input.get("color").and_then(|v| v.as_array()).ok_or("Missing required parameter: color")?;
+        if color_arr.len() != 3 {
+            return Err("color must be an array of 3 numbers".to_string());
+        }
+        let color = [
+            color_arr[0].as_f64().ok_or("color[0] must be number")? as f32,
+            color_arr[1].as_f64().ok_or("color[1] must be number")? as f32,
+            color_arr[2].as_f64().ok_or("color[2] must be number")? as f32,
+        ];
+        let hardness = input.get("hardness").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        let rarity = input.get("rarity").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+        let emissive = input.get("emissive").and_then(|v| v.as_bool()).unwrap_or(false);
+        Ok(EngineCommand::AddVoxelMaterial {
+            name,
+            color,
+            hardness,
+            rarity,
+            emissive,
+        })
+    }
+}
+
+pub struct SetMeshingModeTool;
+impl McpTool for SetMeshingModeTool {
+    fn name(&self) -> &str {
+        "forge_set_meshing_mode"
+    }
+    fn description(&self) -> &str {
+        "Set the voxel meshing algorithm and smoothness."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "mode": { "type": "string", "description": "Meshing mode: blocky, marching_cubes, or surface_nets" },
+                "smoothness": { "type": "number", "description": "Mesh smoothness (0.0-1.0)", "default": 0.5 }
+            },
+            "required": ["mode"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let mode = input
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: mode")?
+            .to_string();
+        let smoothness = input.get("smoothness").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+        Ok(EngineCommand::SetMeshingMode { mode, smoothness })
+    }
+}
+
 /// Returns all built-in MCP tools.
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     vec![
@@ -490,6 +766,12 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(ScreenshotTool),
         Box::new(GetLogsTool),
         Box::new(RunRhaiTool),
+        Box::new(CreateVoxelWorldTool),
+        Box::new(SetVoxelTool),
+        Box::new(FillRegionTool),
+        Box::new(SculptSphereTool),
+        Box::new(AddVoxelMaterialTool),
+        Box::new(SetMeshingModeTool),
     ]
 }
 

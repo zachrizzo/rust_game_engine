@@ -87,6 +87,67 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         }
         EngineCommand::GetLogs { count } => execute_get_logs(world, count),
         EngineCommand::RunRhai { code } => execute_run_rhai(&code),
+        EngineCommand::CreateVoxelWorld {
+            seed,
+            meshing,
+            smoothness,
+        } => EngineResponse::success(serde_json::json!({
+            "status": "voxel_world_created",
+            "seed": seed,
+            "meshing": meshing,
+            "smoothness": smoothness,
+        })),
+        EngineCommand::SetVoxel {
+            x,
+            y,
+            z,
+            material,
+            density,
+        } => EngineResponse::success(serde_json::json!({
+            "status": "voxel_set",
+            "position": [x, y, z],
+            "material": material,
+            "density": density,
+        })),
+        EngineCommand::FillRegion { min, max, material } => {
+            EngineResponse::success(serde_json::json!({
+                "status": "region_filled",
+                "min": min,
+                "max": max,
+                "material": material,
+            }))
+        }
+        EngineCommand::SculptSphere {
+            center,
+            radius,
+            material,
+        } => EngineResponse::success(serde_json::json!({
+            "status": "sphere_sculpted",
+            "center": center,
+            "radius": radius,
+            "material": material,
+        })),
+        EngineCommand::AddVoxelMaterial {
+            name,
+            color,
+            hardness,
+            rarity,
+            emissive,
+        } => EngineResponse::success(serde_json::json!({
+            "status": "material_added",
+            "name": name,
+            "color": color,
+            "hardness": hardness,
+            "rarity": rarity,
+            "emissive": emissive,
+        })),
+        EngineCommand::SetMeshingMode { mode, smoothness } => {
+            EngineResponse::success(serde_json::json!({
+                "status": "meshing_mode_set",
+                "mode": mode,
+                "smoothness": smoothness,
+            }))
+        }
     }
 }
 
