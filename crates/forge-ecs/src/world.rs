@@ -68,11 +68,13 @@ impl World {
         let entity = self.entities.alloc();
         let archetype = self.archetypes.get_mut(ArchetypeId::EMPTY);
         let row = archetype.push_entity(entity);
+        let table_row = self.tables[TableId(0).0].allocate_row();
+        debug_assert_eq!(row, table_row);
         self.entities.set_location(
             entity,
             EntityLocation {
                 archetype_id: ArchetypeId::EMPTY,
-                table_row: row,
+                table_row,
             },
         );
         entity
@@ -866,6 +868,66 @@ mod tests {
         let mut sum = 0u32;
         query.for_each(&world, |h| sum += h.0);
         assert_eq!(sum, 60);
+    }
+
+    #[test]
+    fn test_spawn_empty_tracks_empty_table_row() {
+        let mut world = World::new();
+        let entity = world.spawn_empty();
+
+        assert!(world.despawn(entity));
+        assert_eq!(world.entity_count(), 0);
+    }
+
+    #[test]
+    fn test_spawn_empty_insert_component() {
+        let mut world = World::new();
+        let entity = world.spawn_empty();
+
+        assert!(world.insert(entity, Health(7)));
+        assert_eq!(world.get::<Health>(entity).unwrap().0, 7);
+    }
+
+    #[test]
+    fn test_query_refreshes_fetch_state_when_component_registers_late() {
+        let mut world = World::new();
+        let mut query = QueryState::<&Health>::new(&world);
+
+        world.spawn(Health(99));
+
+        let results = query.collect(&world);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, 99);
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate mutable access")]
+    fn test_query_rejects_duplicate_mutable_access() {
+        let mut world = World::new();
+        world.spawn(Position { x: 1.0, y: 2.0 });
+
+        let _ = QueryState::<(&mut Position, &mut Position)>::new(&world);
+    }
+
+    #[test]
+    fn test_mutable_query_updates_component_ticks() {
+        let mut world = World::new();
+        let entity = world.spawn(Health(1));
+        let expected_tick = world.change_tick();
+
+        let mut query = QueryState::<&mut Health>::new(&world);
+        query.for_each_mut(&mut world, |health| {
+            health.0 += 1;
+        });
+
+        let comp_id = world.component_id::<Health>().unwrap();
+        let location = world.entities.get_location(entity).unwrap();
+        let archetype = world.archetypes.get(location.archetype_id);
+        let table = &world.tables[archetype.table_id().0];
+        let column = table.get_column(comp_id).unwrap();
+
+        assert_eq!(column.get_ticks(location.table_row).unwrap().changed, expected_tick);
+        assert_eq!(world.get::<Health>(entity).unwrap().0, 2);
     }
 
     #[test]

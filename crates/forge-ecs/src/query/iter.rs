@@ -2,13 +2,13 @@
 
 use crate::change_detection::Tick;
 use crate::component::Components;
-use crate::query::fetch::WorldQuery;
+use crate::query::fetch::ReadOnlyWorldQuery;
 use crate::query::filter::QueryFilter;
 use crate::storage::archetype::{ArchetypeId, Archetypes};
 use crate::storage::table::Table;
 
 /// Iterator over query results.
-pub struct QueryIter<'w, Q: WorldQuery, F: QueryFilter = ()> {
+pub struct QueryIter<'w, Q: ReadOnlyWorldQuery, F: QueryFilter = ()> {
     archetypes: &'w Archetypes,
     tables: &'w [Table],
     components: &'w Components,
@@ -23,7 +23,7 @@ pub struct QueryIter<'w, Q: WorldQuery, F: QueryFilter = ()> {
     _filter: std::marker::PhantomData<F>,
 }
 
-impl<'w, Q: WorldQuery, F: QueryFilter> QueryIter<'w, Q, F> {
+impl<'w, Q: ReadOnlyWorldQuery, F: QueryFilter> QueryIter<'w, Q, F> {
     pub fn new(
         archetypes: &'w Archetypes,
         tables: &'w [Table],
@@ -48,7 +48,7 @@ impl<'w, Q: WorldQuery, F: QueryFilter> QueryIter<'w, Q, F> {
     }
 }
 
-impl<'w, Q: WorldQuery, F: QueryFilter> Iterator for QueryIter<'w, Q, F> {
+impl<'w, Q: ReadOnlyWorldQuery, F: QueryFilter> Iterator for QueryIter<'w, Q, F> {
     type Item = Q::Item<'w>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -76,7 +76,16 @@ impl<'w, Q: WorldQuery, F: QueryFilter> Iterator for QueryIter<'w, Q, F> {
             }
 
             let entity = archetype.entity_at(row);
-            let item = unsafe { Q::fetch(table, entity, row, self.fetch_state) };
+            let item = unsafe {
+                Q::fetch(
+                    std::ptr::from_ref(table).cast_mut(),
+                    entity,
+                    row,
+                    self.fetch_state,
+                    self.last_run,
+                    self.this_run,
+                )
+            };
             return Some(item);
         }
     }

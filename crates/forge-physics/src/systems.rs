@@ -28,10 +28,41 @@ pub fn physics_update_system(world: &mut World) {
         return;
     }
 
+    cleanup_physics_bodies(world);
     insert_physics_bodies(world);
     sync_transforms_to_physics(world);
     step_physics(world);
     sync_physics_to_transforms(world);
+}
+
+/// Removes physics bodies whose entities are gone or missing required components.
+pub fn cleanup_physics_bodies(world: &mut World) {
+    let entities: Vec<forge_ecs::Entity> = match world.resource::<PhysicsWorld>() {
+        Some(pw) => pw.entity_to_body.keys().copied().collect(),
+        None => return,
+    };
+
+    if entities.is_empty() {
+        return;
+    }
+
+    let mut to_remove: Vec<forge_ecs::Entity> = Vec::new();
+    for entity in entities {
+        if !world.is_alive(entity)
+            || !world.has::<RigidBody>(entity)
+            || !world.has::<Collider>(entity)
+            || !world.has::<Transform>(entity)
+        {
+            to_remove.push(entity);
+        }
+    }
+
+    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+        for entity in to_remove {
+            tracing::debug!(?entity, "Removing physics body");
+            pw.remove_entity(entity);
+        }
+    }
 }
 
 /// Inserts physics bodies for entities that have RigidBody + Collider components
@@ -108,13 +139,23 @@ pub fn step_physics(world: &mut World) {
     }
 
     if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
-        for (entity, force, _torque) in &forces {
+        for (entity, force, torque) in &forces {
             pw.apply_force(*entity, *force);
+            pw.apply_torque(*entity, *torque);
         }
-        for (entity, impulse, _torque_impulse) in &impulses {
+        for (entity, impulse, torque_impulse) in &impulses {
             pw.apply_impulse(*entity, *impulse);
+            pw.apply_torque_impulse(*entity, *torque_impulse);
         }
         pw.step();
+    }
+
+    // Impulses are one-shot: clear after applying.
+    for (entity, _impulse, _torque_impulse) in impulses {
+        if let Some(external) = world.get_mut::<ExternalImpulse>(entity) {
+            external.impulse = Vec3::ZERO;
+            external.torque_impulse = Vec3::ZERO;
+        }
     }
 }
 
@@ -172,7 +213,7 @@ pub fn sync_physics_to_transforms(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{Collider, ColliderShape, RigidBody};
+    use crate::components::{Collider, ColliderShape, ExternalImpulse, RigidBody};
 
     #[test]
     fn physics_update_system_skips_when_inactive() {
@@ -229,6 +270,71 @@ mod tests {
             t.translation.y < 10.0,
             "Body should have fallen: y={}",
             t.translation.y
+        );
+    }
+
+    #[test]
+    fn physics_cleans_up_missing_components() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld::with_default_gravity());
+
+        let entity = world.spawn((
+            RigidBody::default(),
+            Collider {
+                shape: ColliderShape::Ball { radius: 1.0 },
+                ..Default::default()
+            },
+            Transform::default(),
+        ));
+
+        insert_physics_bodies(&mut world);
+        assert!(world
+            .resource::<PhysicsWorld>()
+            .unwrap()
+            .contains(entity));
+
+        world.remove::<Collider>(entity);
+        cleanup_physics_bodies(&mut world);
+
+        assert!(
+            !world.resource::<PhysicsWorld>().unwrap().contains(entity),
+            "Physics body should be removed when Collider is missing"
+        );
+    }
+
+    #[test]
+    fn physics_impulse_is_one_shot_and_applies_torque() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld::with_default_gravity());
+        world.insert_resource(PhysicsActive);
+
+        let entity = world.spawn((
+            RigidBody::default(),
+            Collider {
+                shape: ColliderShape::Ball { radius: 1.0 },
+                ..Default::default()
+            },
+            Transform::default(),
+            ExternalImpulse {
+                impulse: Vec3::new(1.0, 0.0, 0.0),
+                torque_impulse: Vec3::new(0.0, 1.0, 0.0),
+            },
+        ));
+
+        insert_physics_bodies(&mut world);
+        step_physics(&mut world);
+
+        let ei = world.get::<ExternalImpulse>(entity).unwrap();
+        assert_eq!(ei.impulse, Vec3::ZERO);
+        assert_eq!(ei.torque_impulse, Vec3::ZERO);
+
+        let pw = world.resource::<PhysicsWorld>().unwrap();
+        let handle = pw.entity_to_body.get(&entity).unwrap();
+        let body = pw.rigid_body_set.get(*handle).unwrap();
+        let angvel = body.angvel();
+        assert!(
+            angvel.y.abs() > 0.0,
+            "Torque impulse should change angular velocity"
         );
     }
 }

@@ -53,15 +53,20 @@ impl VoxelWorld {
     }
 
     pub fn generate_terrain(&mut self) {
-        let radius = self.config.chunk_load_radius as i32;
+        let vs = self.config.voxel_scale;
+        // Auto-adjust radius: with smaller voxels we need more chunks to cover
+        // the same world-space area
+        let effective_radius = (self.config.chunk_load_radius as f32 / vs).ceil() as i32;
+        // Also increase Y range proportionally so the full terrain height fits
+        let y_chunks = (4.0 / vs).ceil() as i32;
         let gen_config = self.config.world_gen.clone();
 
-        for cx in -radius..=radius {
-            for cy in 0..4 {
-                for cz in -radius..=radius {
+        for cx in -effective_radius..=effective_radius {
+            for cy in 0..y_chunks {
+                for cz in -effective_radius..=effective_radius {
                     let pos = glam::IVec3::new(cx, cy, cz);
                     if !self.chunks.contains_key(&pos) {
-                        let chunk = generate_chunk(pos, &gen_config);
+                        let chunk = generate_chunk(pos, &gen_config, vs);
                         self.chunks.insert(pos, chunk);
                     }
                 }
@@ -71,29 +76,21 @@ impl VoxelWorld {
 
     pub fn mesh_chunk(&self, chunk_pos: &glam::IVec3) -> Option<ChunkMesh> {
         let chunk = self.chunks.get(chunk_pos)?;
-        let mut mesh = match self.config.meshing_mode {
+        let vs = self.config.voxel_scale;
+        let mesh = match self.config.meshing_mode {
             MeshingMode::Blocky => {
                 // Use neighbor-aware meshing to eliminate seams at chunk boundaries
                 super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
                     chunk,
                     &self.materials,
                     |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                    vs,
                 )
             }
             MeshingMode::MarchingCubes => {
-                super::meshing_marching_cubes::mesh_chunk_marching_cubes(chunk, &self.materials)
+                super::meshing_marching_cubes::mesh_chunk_marching_cubes(chunk, &self.materials, vs)
             }
         };
-
-        // Apply voxel scale to all vertex positions
-        let scale = self.config.voxel_scale;
-        if (scale - 1.0).abs() > 0.001 {
-            for v in &mut mesh.vertices {
-                v.position[0] *= scale;
-                v.position[1] *= scale;
-                v.position[2] *= scale;
-            }
-        }
 
         Some(mesh)
     }

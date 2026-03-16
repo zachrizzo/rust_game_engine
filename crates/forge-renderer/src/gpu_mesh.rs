@@ -17,12 +17,14 @@ pub struct GpuMesh {
 /// Storage for all uploaded GPU meshes, keyed by name.
 pub struct GpuMeshStorage {
     pub meshes: HashMap<String, GpuMesh>,
+    pub cpu_meshes: HashMap<String, Mesh>,
 }
 
 impl GpuMeshStorage {
     pub fn new() -> Self {
         Self {
             meshes: HashMap::new(),
+            cpu_meshes: HashMap::new(),
         }
     }
 }
@@ -86,14 +88,14 @@ pub fn mesh_upload_system(world: &mut World) {
     };
     let device = &gpu_ctx.device;
 
-    let mut new_meshes: Vec<(String, GpuMesh)> = Vec::new();
+    let mut new_meshes: Vec<(String, GpuMesh, Mesh)> = Vec::new();
 
     for name in &needed {
         if already_uploaded.contains(name) {
             continue;
         }
         // Check if we already queued it this frame.
-        if new_meshes.iter().any(|(n, _)| n == name) {
+        if new_meshes.iter().any(|(n, _, _)| n == name) {
             continue;
         }
 
@@ -106,15 +108,16 @@ pub fn mesh_upload_system(world: &mut World) {
 
         if let Some(mesh) = cpu_mesh {
             let gpu_mesh = upload_mesh(device, &mesh, name);
-            new_meshes.push((name.clone(), gpu_mesh));
+            new_meshes.push((name.clone(), gpu_mesh, mesh));
         }
     }
 
     // Insert new meshes into storage.
     if !new_meshes.is_empty() {
         if let Some(storage) = world.resource_mut::<GpuMeshStorage>() {
-            for (name, gpu_mesh) in new_meshes {
-                storage.meshes.insert(name, gpu_mesh);
+            for (name, gpu_mesh, cpu_mesh) in new_meshes {
+                storage.meshes.insert(name.clone(), gpu_mesh);
+                storage.cpu_meshes.insert(name, cpu_mesh);
             }
         }
     }

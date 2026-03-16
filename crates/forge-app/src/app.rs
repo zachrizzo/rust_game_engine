@@ -1,7 +1,8 @@
 //! The App — high-level builder for constructing and running a Forge engine application.
 
 use forge_core::Time;
-use forge_ecs::{IntoSystem, Schedule, World, stage_label};
+use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
+use forge_ecs::system::into_boxed_system;
 
 use crate::plugin::{Plugin, PluginGroup};
 use crate::runner::{DefaultRunner, Runner};
@@ -18,6 +19,10 @@ pub struct App {
     world: World,
     /// The system schedule.
     schedule: Schedule,
+    /// Startup systems to run exactly once.
+    startup_systems: Vec<BoxedSystem>,
+    /// Whether startup systems have already run.
+    startup_ran: bool,
     /// Whether the app has been requested to exit.
     exit_requested: bool,
     /// Names of plugins that have been added (to prevent double-add).
@@ -33,6 +38,8 @@ impl App {
         Self {
             world,
             schedule: Schedule::new(),
+            startup_systems: Vec::new(),
+            startup_ran: false,
             exit_requested: false,
             plugin_names: Vec::new(),
         }
@@ -87,8 +94,7 @@ impl App {
 
     /// Adds a startup system that runs exactly once on the first update.
     pub fn add_startup_system<P>(&mut self, system: impl IntoSystem<P>) -> &mut Self {
-        self.schedule
-            .add_system_to_stage(stage_label::FIRST, system);
+        self.startup_systems.push(into_boxed_system(system));
         self
     }
 
@@ -113,6 +119,14 @@ impl App {
         // Update the Time resource.
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update();
+        }
+
+        if !self.startup_ran {
+            for system in &mut self.startup_systems {
+                system.run(&mut self.world);
+            }
+            self.startup_systems.clear();
+            self.startup_ran = true;
         }
 
         // Run all systems in the schedule.
@@ -180,6 +194,7 @@ impl Default for App {
 mod tests {
     use super::*;
     use crate::plugin::Plugin;
+    use forge_ecs::stage_label;
 
     #[test]
     fn test_app_new_has_time() {
@@ -206,6 +221,25 @@ mod tests {
         assert_eq!(app.world().resource::<u32>(), Some(&1));
         app.update();
         assert_eq!(app.world().resource::<u32>(), Some(&2));
+    }
+
+    #[test]
+    fn test_startup_system_runs_once() {
+        let mut app = App::new();
+        app.insert_resource(0u32);
+
+        app.add_startup_system(|world: &mut World| {
+            *world.resource_mut::<u32>().unwrap() += 100;
+        });
+        app.add_system(|world: &mut World| {
+            *world.resource_mut::<u32>().unwrap() += 1;
+        });
+
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&101));
+
+        app.update();
+        assert_eq!(app.world().resource::<u32>(), Some(&102));
     }
 
     #[test]

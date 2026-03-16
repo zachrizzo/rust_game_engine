@@ -8,12 +8,14 @@ use rhai::Engine;
 #[derive(Debug, Clone)]
 pub enum ScriptCommand {
     SetTranslation {
+        /// Raw entity bits (index + generation) encoded in an i64.
         entity_id: i64,
         x: f64,
         y: f64,
         z: f64,
     },
     SetRotation {
+        /// Raw entity bits (index + generation) encoded in an i64.
         entity_id: i64,
         x: f64,
         y: f64,
@@ -21,12 +23,14 @@ pub enum ScriptCommand {
         w: f64,
     },
     ApplyImpulse {
+        /// Raw entity bits (index + generation) encoded in an i64.
         entity_id: i64,
         x: f64,
         y: f64,
         z: f64,
     },
     ApplyForce {
+        /// Raw entity bits (index + generation) encoded in an i64.
         entity_id: i64,
         x: f64,
         y: f64,
@@ -36,6 +40,7 @@ pub enum ScriptCommand {
         name: String,
     },
     DespawnEntity {
+        /// Raw entity bits (index + generation) encoded in an i64.
         entity_id: i64,
     },
 }

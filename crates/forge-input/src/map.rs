@@ -1,7 +1,7 @@
 //! InputMap — maps action/axis names to physical input bindings.
 
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::action::InputAction;
 use crate::axis::InputAxis;
@@ -35,7 +35,7 @@ pub enum AxisBinding {
 /// Store this as a resource in the ECS world. Each frame, call
 /// [`InputMap::update`] with the current [`InputState`] to refresh
 /// action/axis values.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize)]
 pub struct InputMap {
     action_bindings: FxHashMap<String, Vec<ActionBinding>>,
     axis_bindings: FxHashMap<String, Vec<AxisBinding>>,
@@ -46,6 +46,19 @@ pub struct InputMap {
 }
 
 impl InputMap {
+    fn rebuild_runtime_state(&mut self) {
+        self.actions.clear();
+        self.axes.clear();
+
+        for name in self.action_bindings.keys() {
+            self.actions
+                .insert(name.clone(), InputAction::new(name));
+        }
+        for name in self.axis_bindings.keys() {
+            self.axes.insert(name.clone(), InputAxis::new(name));
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -161,6 +174,29 @@ impl InputMap {
     }
 }
 
+impl<'de> Deserialize<'de> for InputMap {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct InputMapData {
+            action_bindings: FxHashMap<String, Vec<ActionBinding>>,
+            axis_bindings: FxHashMap<String, Vec<AxisBinding>>,
+        }
+
+        let data = InputMapData::deserialize(deserializer)?;
+        let mut map = InputMap {
+            action_bindings: data.action_bindings,
+            axis_bindings: data.axis_bindings,
+            actions: FxHashMap::default(),
+            axes: FxHashMap::default(),
+        };
+        map.rebuild_runtime_state();
+        Ok(map)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +290,24 @@ mod tests {
         ));
         map.update(&input);
         assert_eq!(map.axis_value("LookX"), 0.5);
+    }
+
+    #[test]
+    fn test_deserialize_rebuilds_runtime_state() {
+        let mut map = InputMap::new();
+        map.bind_key_action("Jump", KeyCode::Space);
+        map.bind_key_axis("MoveX", KeyCode::A, KeyCode::D);
+
+        let ron_str = ron::to_string(&map).unwrap();
+        let mut loaded: InputMap = ron::from_str(&ron_str).unwrap();
+
+        let mut input = InputState::new();
+        input.process_event(&crate::state::RawInputEvent::KeyPressed(KeyCode::Space));
+        loaded.update(&input);
+        assert!(loaded.action_pressed("Jump"));
+
+        input.process_event(&crate::state::RawInputEvent::KeyPressed(KeyCode::D));
+        loaded.update(&input);
+        assert_eq!(loaded.axis_value("MoveX"), 1.0);
     }
 }

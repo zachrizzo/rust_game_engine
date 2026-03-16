@@ -1,6 +1,7 @@
 //! Entity picking via ray-AABB broad phase and ray-triangle narrow phase.
 
 use crate::editor_camera::Ray;
+use crate::gpu_mesh::GpuMeshStorage;
 use crate::mesh::{Mesh, MeshRenderer};
 use forge_ecs::{Entity, QueryState, World};
 use forge_math::Transform;
@@ -12,27 +13,47 @@ use glam::Vec3;
 pub fn pick_entity(ray: &Ray, world: &World) -> Option<(Entity, f32, Vec3)> {
     let mut query = QueryState::<(Entity, &MeshRenderer, &Transform)>::new(world);
     let results = query.collect(world);
+    let mesh_storage = world.resource::<GpuMeshStorage>();
 
     let mut best: Option<(Entity, f32, Vec3)> = None;
 
     for (entity, mesh_renderer, transform) in results {
-        let half = mesh_half_extents(&mesh_renderer.mesh);
-        let aabb_min = -half;
-        let aabb_max = half;
+        if let Some(mesh) = mesh_storage
+            .and_then(|storage| storage.cpu_meshes.get(&mesh_renderer.mesh))
+        {
+            let (aabb_min, aabb_max) = mesh_aabb(mesh);
 
-        let model = transform.to_matrix();
-        let (world_min, world_max) = transform_aabb(aabb_min, aabb_max, &model);
+            let model = transform.to_matrix();
+            let (world_min, world_max) = transform_aabb(aabb_min, aabb_max, &model);
 
-        // Broad phase: ray-AABB
-        if ray_aabb_intersect(ray, world_min, world_max).is_none() {
-            continue;
-        }
+            // Broad phase: ray-AABB
+            if ray_aabb_intersect(ray, world_min, world_max).is_none() {
+                continue;
+            }
 
-        // Narrow phase: ray-triangle against actual mesh geometry
-        let mesh = mesh_for_name(&mesh_renderer.mesh);
-        if let Some((t, hit)) = ray_mesh_intersect(ray, &mesh, &model) {
-            if best.as_ref().map_or(true, |b| t < b.1) {
-                best = Some((entity, t, hit));
+            // Narrow phase: ray-triangle against actual mesh geometry
+            if let Some((t, hit)) = ray_mesh_intersect(ray, mesh, &model) {
+                if best.as_ref().map_or(true, |b| t < b.1) {
+                    best = Some((entity, t, hit));
+                }
+            }
+        } else {
+            let mesh = mesh_for_name(&mesh_renderer.mesh);
+            let (aabb_min, aabb_max) = mesh_aabb(&mesh);
+
+            let model = transform.to_matrix();
+            let (world_min, world_max) = transform_aabb(aabb_min, aabb_max, &model);
+
+            // Broad phase: ray-AABB
+            if ray_aabb_intersect(ray, world_min, world_max).is_none() {
+                continue;
+            }
+
+            // Narrow phase: ray-triangle against actual mesh geometry
+            if let Some((t, hit)) = ray_mesh_intersect(ray, &mesh, &model) {
+                if best.as_ref().map_or(true, |b| t < b.1) {
+                    best = Some((entity, t, hit));
+                }
             }
         }
     }
@@ -40,14 +61,20 @@ pub fn pick_entity(ray: &Ray, world: &World) -> Option<(Entity, f32, Vec3)> {
     best
 }
 
-/// Returns the half-extents for known mesh primitives.
-fn mesh_half_extents(mesh_name: &str) -> Vec3 {
-    let lower = mesh_name.to_lowercase();
-    if lower.contains("plane") {
-        Vec3::new(5.0, 0.01, 5.0)
-    } else {
-        Vec3::splat(1.0)
+/// Compute local-space AABB for a mesh.
+fn mesh_aabb(mesh: &Mesh) -> (Vec3, Vec3) {
+    if mesh.vertices.is_empty() {
+        return (Vec3::ZERO, Vec3::ZERO);
     }
+
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    for v in &mesh.vertices {
+        let pos = Vec3::from(v.position);
+        min = min.min(pos);
+        max = max.max(pos);
+    }
+    (min, max)
 }
 
 /// Get a CPU mesh for a given mesh name (for picking purposes).

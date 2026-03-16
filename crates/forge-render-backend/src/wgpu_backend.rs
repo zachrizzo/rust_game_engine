@@ -121,11 +121,7 @@ impl RenderBackend for WgpuBackend {
             },
             mip_level_count: desc.mip_level_count,
             sample_count: desc.sample_count,
-            dimension: if desc.depth_or_array_layers > 1 && desc.height == 1 {
-                wgpu::TextureDimension::D1
-            } else {
-                wgpu::TextureDimension::D2
-            },
+            dimension: infer_texture_dimension(desc),
             format: desc.format.to_wgpu(),
             usage: desc.usage.to_wgpu(),
             view_formats: &[],
@@ -327,5 +323,51 @@ impl RenderBackend for WgpuBackend {
 
     fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+}
+
+fn infer_texture_dimension(desc: &TextureDescriptor) -> wgpu::TextureDimension {
+    if desc.height == 1 && desc.depth_or_array_layers == 1 {
+        wgpu::TextureDimension::D1
+    } else {
+        wgpu::TextureDimension::D2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infer_dimension_for_1d() {
+        let desc = TextureDescriptor {
+            width: 256,
+            height: 1,
+            depth_or_array_layers: 1,
+            ..Default::default()
+        };
+        assert_eq!(infer_texture_dimension(&desc), wgpu::TextureDimension::D1);
+    }
+
+    #[test]
+    fn infer_dimension_for_1d_array() {
+        let desc = TextureDescriptor {
+            width: 256,
+            height: 1,
+            depth_or_array_layers: 4,
+            ..Default::default()
+        };
+        assert_eq!(infer_texture_dimension(&desc), wgpu::TextureDimension::D2);
+    }
+
+    #[test]
+    fn infer_dimension_for_2d_or_array() {
+        let desc = TextureDescriptor {
+            width: 256,
+            height: 128,
+            depth_or_array_layers: 6,
+            ..Default::default()
+        };
+        assert_eq!(infer_texture_dimension(&desc), wgpu::TextureDimension::D2);
     }
 }

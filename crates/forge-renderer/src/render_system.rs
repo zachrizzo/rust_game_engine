@@ -2,15 +2,17 @@
 
 use wgpu::util::DeviceExt;
 
-use crate::camera::{Camera, projection_matrix, view_matrix};
+use crate::camera::{Camera, Projection, projection_matrix, view_matrix};
 use crate::gpu_mesh::GpuMeshStorage;
 use crate::light::DirectionalLight;
 use crate::mesh::MeshRenderer;
 use crate::mesh::Vertex;
+use crate::renderer::RenderConfig;
+use crate::shadows::{CascadedShadowMap, ShadowConfig};
 use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 use forge_render_backend::GpuContext;
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 
 /// Uniform data sent once per frame (camera + lighting).
 #[repr(C)]
@@ -37,6 +39,7 @@ struct ObjectUniforms {
 /// Holds the render pipeline and associated GPU resources.
 pub struct RenderPipelineState {
     pub pipeline: wgpu::RenderPipeline,
+    pub shadow_pipeline: Option<wgpu::RenderPipeline>,
     pub frame_bind_group_layout: wgpu::BindGroupLayout,
     pub object_bind_group_layout: wgpu::BindGroupLayout,
     pub frame_uniform_buffer: wgpu::Buffer,
@@ -45,16 +48,81 @@ pub struct RenderPipelineState {
 /// Shader source embedded at compile time.
 const SHADER_SRC: &str = include_str!("../../../assets/shaders/forward_pbr.wgsl");
 
-/// Initialize the render pipeline, bind group layouts, and frame uniform buffer.
-pub fn init_render_pipeline(
+fn create_render_pipeline(
     device: &wgpu::Device,
     surface_format: wgpu::TextureFormat,
-) -> RenderPipelineState {
+    frame_bind_group_layout: &wgpu::BindGroupLayout,
+    object_bind_group_layout: &wgpu::BindGroupLayout,
+    shadow_bind_group_layout: Option<&wgpu::BindGroupLayout>,
+    fragment_entry: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("forward_pbr_shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER_SRC.into()),
     });
 
+    let mut bind_group_layouts: Vec<&wgpu::BindGroupLayout> =
+        vec![frame_bind_group_layout, object_bind_group_layout];
+    if let Some(shadow_layout) = shadow_bind_group_layout {
+        bind_group_layouts.push(shadow_layout);
+    }
+
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("forward_pbr_pipeline_layout"),
+        bind_group_layouts: &bind_group_layouts,
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("forward_pbr_pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Vertex::layout()],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fragment_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::Less,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
+        cache: None,
+        multiview_mask: None,
+    })
+}
+
+/// Initialize the render pipeline, bind group layouts, and frame uniform buffer.
+pub fn init_render_pipeline(
+    device: &wgpu::Device,
+    surface_format: wgpu::TextureFormat,
+) -> RenderPipelineState {
     // Frame uniforms bind group layout (group 0).
     let frame_bind_group_layout =
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -87,55 +155,14 @@ pub fn init_render_pipeline(
             }],
         });
 
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("forward_pbr_pipeline_layout"),
-        bind_group_layouts: &[&frame_bind_group_layout, &object_bind_group_layout],
-        immediate_size: 0,
-    });
-
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("forward_pbr_pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Vertex::layout()],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: surface_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
-            polygon_mode: wgpu::PolygonMode::Fill,
-            unclipped_depth: false,
-            conservative: false,
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::Less,
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: 1,
-            mask: !0,
-            alpha_to_coverage_enabled: false,
-        },
-        cache: None,
-        multiview_mask: None,
-    });
+    let pipeline = create_render_pipeline(
+        device,
+        surface_format,
+        &frame_bind_group_layout,
+        &object_bind_group_layout,
+        None,
+        "fs_main",
+    );
 
     let frame_uniforms = FrameUniforms {
         view_proj: Mat4::IDENTITY.to_cols_array_2d(),
@@ -153,6 +180,7 @@ pub fn init_render_pipeline(
 
     RenderPipelineState {
         pipeline,
+        shadow_pipeline: None,
         frame_bind_group_layout,
         object_bind_group_layout,
         frame_uniform_buffer,
@@ -161,6 +189,9 @@ pub fn init_render_pipeline(
 
 /// Main render system — called once per frame.
 pub fn render_system(world: &mut World) {
+    let render_config = world.resource::<RenderConfig>().cloned().unwrap_or_default();
+    let shadows_requested = render_config.shadows_enabled;
+
     // Lazily init pipeline if not yet created.
     if !world.has_resource::<RenderPipelineState>() {
         let gpu_ctx = match world.resource::<GpuContext>() {
@@ -174,7 +205,7 @@ pub fn render_system(world: &mut World) {
     }
 
     // Gather camera data.
-    let (view_proj, camera_pos) = {
+    let (view_proj, camera_inv_vp, camera_pos, clear_color, camera_near, camera_far) = {
         let mut query = QueryState::<(&Camera, &Transform)>::new(world);
         let results = query.collect(world);
         let (cam, cam_transform) = match results.into_iter().find(|(c, _)| c.is_active) {
@@ -186,11 +217,23 @@ pub fn render_system(world: &mut World) {
         let aspect = gpu_ctx.aspect_ratio();
         let view = view_matrix(cam_transform);
         let proj = projection_matrix(&cam.projection, aspect);
-        (proj * view, cam_transform.translation)
+        let view_proj = proj * view;
+        let (near, far) = match cam.projection {
+            Projection::Perspective { near, far, .. } => (near, far),
+            Projection::Orthographic { near, far, .. } => (near, far),
+        };
+        (
+            view_proj,
+            view_proj.inverse(),
+            cam_transform.translation,
+            cam.clear_color,
+            near,
+            far,
+        )
     };
 
     // Gather directional light data.
-    let (light_dir, light_color) = {
+    let (light_dir, light_color, light_dir_vec3, light_casts_shadows) = {
         let mut query = QueryState::<(&DirectionalLight, &Transform)>::new(world);
         let results = query.collect(world);
         match results.into_iter().next() {
@@ -204,14 +247,19 @@ pub fn render_system(world: &mut World) {
                         light.color[2],
                         light.intensity,
                     ),
+                    dir,
+                    light.shadows,
                 )
             }
             None => (
                 Vec4::new(0.0, -1.0, -0.5, 0.0),
                 Vec4::new(1.0, 1.0, 1.0, 1.0),
+                Vec3::new(0.0, -1.0, -0.5),
+                false,
             ),
         }
     };
+    let shadows_active = shadows_requested && light_casts_shadows;
 
     // Write frame uniforms.
     let frame_uniforms = FrameUniforms {
@@ -222,12 +270,60 @@ pub fn render_system(world: &mut World) {
         ambient: [0.15, 0.15, 0.2, 1.0],
     };
 
-    let gpu_ctx = match world.resource::<GpuContext>() {
-        Some(ctx) => ctx,
-        None => return,
+    let (device, queue, surface_format) = {
+        let gpu_ctx = match world.resource::<GpuContext>() {
+            Some(ctx) => ctx,
+            None => return,
+        };
+        (gpu_ctx.device.clone(), gpu_ctx.queue.clone(), gpu_ctx.surface_format)
     };
-    let queue = gpu_ctx.queue.clone();
-    let device = gpu_ctx.device.clone();
+
+    if shadows_active && !world.has_resource::<CascadedShadowMap>() {
+        let shadow_config = world.resource::<ShadowConfig>().cloned().unwrap_or_default();
+        let shadow_map = CascadedShadowMap::new(&device, &shadow_config);
+        world.insert_resource(shadow_map);
+    }
+
+    if shadows_active {
+        if let Some(shadow_map) = world.resource_mut::<CascadedShadowMap>() {
+            shadow_map.update(
+                &queue,
+                camera_inv_vp,
+                camera_near,
+                camera_far,
+                light_dir_vec3,
+            );
+        }
+    }
+
+    if shadows_active {
+        let needs_shadow_pipeline = world
+            .resource::<RenderPipelineState>()
+            .is_some_and(|state| state.shadow_pipeline.is_none());
+        if needs_shadow_pipeline {
+            if let Some(shadow_map) = world.resource::<CascadedShadowMap>() {
+                let shadow_layout = shadow_map.bind_group_layout.clone();
+                let (frame_layout, object_layout) = {
+                    let state = world.resource::<RenderPipelineState>().unwrap();
+                    (
+                        state.frame_bind_group_layout.clone(),
+                        state.object_bind_group_layout.clone(),
+                    )
+                };
+                let shadow_pipeline = create_render_pipeline(
+                    &device,
+                    surface_format,
+                    &frame_layout,
+                    &object_layout,
+                    Some(&shadow_layout),
+                    "fs_main_shadowed",
+                );
+                if let Some(state) = world.resource_mut::<RenderPipelineState>() {
+                    state.shadow_pipeline = Some(shadow_pipeline);
+                }
+            }
+        }
+    }
 
     let pipeline_state = world.resource::<RenderPipelineState>().unwrap();
     queue.write_buffer(
@@ -291,6 +387,13 @@ pub fn render_system(world: &mut World) {
         let gpu_ctx = world.resource::<GpuContext>().unwrap();
         let pipeline_state = world.resource::<RenderPipelineState>().unwrap();
         let mesh_storage = world.resource::<GpuMeshStorage>().unwrap();
+        let shadow_map = if shadows_active {
+            world.resource::<CascadedShadowMap>()
+        } else {
+            None
+        };
+        let use_shadows =
+            shadows_active && pipeline_state.shadow_pipeline.is_some() && shadow_map.is_some();
 
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("forward_pbr_pass"),
@@ -299,10 +402,10 @@ pub fn render_system(world: &mut World) {
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.02,
-                        g: 0.02,
-                        b: 0.05,
-                        a: 1.0,
+                        r: clear_color[0] as f64,
+                        g: clear_color[1] as f64,
+                        b: clear_color[2] as f64,
+                        a: clear_color[3] as f64,
                     }),
                     store: wgpu::StoreOp::Store,
                 },
@@ -321,8 +424,18 @@ pub fn render_system(world: &mut World) {
             multiview_mask: None,
         });
 
-        render_pass.set_pipeline(&pipeline_state.pipeline);
+        let pipeline = if use_shadows {
+            pipeline_state.shadow_pipeline.as_ref().unwrap_or(&pipeline_state.pipeline)
+        } else {
+            &pipeline_state.pipeline
+        };
+        render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &frame_bind_group, &[]);
+        if use_shadows {
+            if let Some(shadow_map) = shadow_map {
+                render_pass.set_bind_group(2, &shadow_map.bind_group, &[]);
+            }
+        }
 
         for (mesh_name, model, base_color) in &draw_calls {
             let gpu_mesh = match mesh_storage.meshes.get(mesh_name.as_str()) {

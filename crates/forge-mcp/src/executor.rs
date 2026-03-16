@@ -2,6 +2,7 @@
 
 use forge_ecs::{Entity, QueryState, World};
 use forge_scene::spawner::EntityName;
+use forge_scripting::ScriptEngine;
 
 use crate::bridge::{EngineCommand, EngineResponse};
 
@@ -86,7 +87,7 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             }))
         }
         EngineCommand::GetLogs { count } => execute_get_logs(world, count),
-        EngineCommand::RunRhai { code } => execute_run_rhai(&code),
+        EngineCommand::RunRhai { code } => execute_run_rhai(world, &code),
         EngineCommand::CreateVoxelWorld {
             seed,
             meshing,
@@ -312,19 +313,34 @@ fn execute_stop(world: &mut World) -> EngineResponse {
 
 // ── RunRhai ──
 
-fn execute_run_rhai(code: &str) -> EngineResponse {
-    let engine = forge_scripting::ScriptEngine::new();
-    match engine.compile(code) {
-        Ok(ast) => {
-            let mut scope = rhai::Scope::new();
-            match engine.eval_ast_with_scope(&mut scope, &ast) {
-                Ok(result) => EngineResponse::success(serde_json::json!({
-                    "result": format!("{:?}", result),
-                })),
-                Err(e) => EngineResponse::error("SCRIPT_ERROR", e.to_string()),
-            }
+fn execute_run_rhai(world: &mut World, code: &str) -> EngineResponse {
+    if world.resource::<ScriptEngine>().is_none() {
+        world.insert_resource(ScriptEngine::new());
+    }
+
+    let (result, commands) = {
+        let engine = world
+            .resource::<ScriptEngine>()
+            .expect("ScriptEngine resource should exist");
+        let ast = match engine.compile(code) {
+            Ok(ast) => ast,
+            Err(e) => return EngineResponse::error("SCRIPT_COMPILE_ERROR", e.to_string()),
+        };
+
+        let mut scope = rhai::Scope::new();
+        let result = engine.eval_ast_with_scope(&mut scope, &ast);
+        let commands = forge_scripting::systems::drain_script_commands(engine);
+        (result, commands)
+    };
+
+    match result {
+        Ok(result) => {
+            forge_scripting::systems::apply_script_commands(world, &commands);
+            EngineResponse::success(serde_json::json!({
+                "result": format!("{:?}", result),
+            }))
         }
-        Err(e) => EngineResponse::error("SCRIPT_COMPILE_ERROR", e.to_string()),
+        Err(e) => EngineResponse::error("SCRIPT_ERROR", e.to_string()),
     }
 }
 
@@ -431,5 +447,19 @@ mod tests {
         let mut world = World::new();
         let resp = execute_command(&mut world, EngineCommand::Play);
         assert!(resp.is_success());
+    }
+
+    #[test]
+    fn test_run_rhai_executes_against_world() {
+        let mut world = World::new();
+        world.insert_resource(ScriptEngine::new());
+
+        let entity = world.spawn(EntityName("Target".to_string()));
+        let entity_id = entity.to_bits() as i64;
+
+        let code = format!("despawn_entity({});", entity_id);
+        let resp = execute_command(&mut world, EngineCommand::RunRhai { code });
+        assert!(resp.is_success());
+        assert!(!world.is_alive(entity));
     }
 }

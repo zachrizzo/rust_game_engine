@@ -2,9 +2,12 @@
 
 use std::sync::Arc;
 
+use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
+use forge_input::state::RawInputEvent;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes};
 
 use crate::descriptor::WindowDescriptor;
@@ -119,17 +122,43 @@ impl ApplicationHandler for WinitAppHandler {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                // Convert winit key events to forge input events if InputState is available.
-                let _ = (event.physical_key, event.state);
-                // Input integration is handled by the input plugin — we just note the pattern here.
-                // The window crate exposes raw winit events; the input plugin translates them.
-                let _ = event;
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    if let Some(key) = map_physical_key(event.physical_key) {
+                        let raw = match event.state {
+                            ElementState::Pressed => RawInputEvent::KeyPressed(key),
+                            ElementState::Released => RawInputEvent::KeyReleased(key),
+                        };
+                        input.process_event(&raw);
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let _ = (state, button);
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    if let Some(button) = map_mouse_button(button) {
+                        let raw = match state {
+                            ElementState::Pressed => RawInputEvent::MousePressed(button),
+                            ElementState::Released => RawInputEvent::MouseReleased(button),
+                        };
+                        input.process_event(&raw);
+                    }
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let _ = position;
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    input.process_event(&RawInputEvent::MouseMoved {
+                        x: position.x,
+                        y: position.y,
+                    });
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    let (dx, dy) = match delta {
+                        MouseScrollDelta::LineDelta(x, y) => (x as f64, y as f64),
+                        MouseScrollDelta::PixelDelta(pos) => (pos.x, pos.y),
+                    };
+                    input.process_event(&RawInputEvent::MouseScroll { dx, dy });
+                }
             }
             WindowEvent::RedrawRequested => {
                 self.app.update();
@@ -153,6 +182,134 @@ impl ApplicationHandler for WinitAppHandler {
             window.request_redraw();
         }
     }
+}
+
+fn map_physical_key(physical_key: PhysicalKey) -> Option<ForgeKeyCode> {
+    match physical_key {
+        PhysicalKey::Code(code) => map_key_code(code),
+        PhysicalKey::Unidentified(_) => None,
+    }
+}
+
+fn map_key_code(code: WinitKeyCode) -> Option<ForgeKeyCode> {
+    Some(match code {
+        WinitKeyCode::KeyA => ForgeKeyCode::A,
+        WinitKeyCode::KeyB => ForgeKeyCode::B,
+        WinitKeyCode::KeyC => ForgeKeyCode::C,
+        WinitKeyCode::KeyD => ForgeKeyCode::D,
+        WinitKeyCode::KeyE => ForgeKeyCode::E,
+        WinitKeyCode::KeyF => ForgeKeyCode::F,
+        WinitKeyCode::KeyG => ForgeKeyCode::G,
+        WinitKeyCode::KeyH => ForgeKeyCode::H,
+        WinitKeyCode::KeyI => ForgeKeyCode::I,
+        WinitKeyCode::KeyJ => ForgeKeyCode::J,
+        WinitKeyCode::KeyK => ForgeKeyCode::K,
+        WinitKeyCode::KeyL => ForgeKeyCode::L,
+        WinitKeyCode::KeyM => ForgeKeyCode::M,
+        WinitKeyCode::KeyN => ForgeKeyCode::N,
+        WinitKeyCode::KeyO => ForgeKeyCode::O,
+        WinitKeyCode::KeyP => ForgeKeyCode::P,
+        WinitKeyCode::KeyQ => ForgeKeyCode::Q,
+        WinitKeyCode::KeyR => ForgeKeyCode::R,
+        WinitKeyCode::KeyS => ForgeKeyCode::S,
+        WinitKeyCode::KeyT => ForgeKeyCode::T,
+        WinitKeyCode::KeyU => ForgeKeyCode::U,
+        WinitKeyCode::KeyV => ForgeKeyCode::V,
+        WinitKeyCode::KeyW => ForgeKeyCode::W,
+        WinitKeyCode::KeyX => ForgeKeyCode::X,
+        WinitKeyCode::KeyY => ForgeKeyCode::Y,
+        WinitKeyCode::KeyZ => ForgeKeyCode::Z,
+        WinitKeyCode::Digit0 => ForgeKeyCode::Key0,
+        WinitKeyCode::Digit1 => ForgeKeyCode::Key1,
+        WinitKeyCode::Digit2 => ForgeKeyCode::Key2,
+        WinitKeyCode::Digit3 => ForgeKeyCode::Key3,
+        WinitKeyCode::Digit4 => ForgeKeyCode::Key4,
+        WinitKeyCode::Digit5 => ForgeKeyCode::Key5,
+        WinitKeyCode::Digit6 => ForgeKeyCode::Key6,
+        WinitKeyCode::Digit7 => ForgeKeyCode::Key7,
+        WinitKeyCode::Digit8 => ForgeKeyCode::Key8,
+        WinitKeyCode::Digit9 => ForgeKeyCode::Key9,
+        WinitKeyCode::F1 => ForgeKeyCode::F1,
+        WinitKeyCode::F2 => ForgeKeyCode::F2,
+        WinitKeyCode::F3 => ForgeKeyCode::F3,
+        WinitKeyCode::F4 => ForgeKeyCode::F4,
+        WinitKeyCode::F5 => ForgeKeyCode::F5,
+        WinitKeyCode::F6 => ForgeKeyCode::F6,
+        WinitKeyCode::F7 => ForgeKeyCode::F7,
+        WinitKeyCode::F8 => ForgeKeyCode::F8,
+        WinitKeyCode::F9 => ForgeKeyCode::F9,
+        WinitKeyCode::F10 => ForgeKeyCode::F10,
+        WinitKeyCode::F11 => ForgeKeyCode::F11,
+        WinitKeyCode::F12 => ForgeKeyCode::F12,
+        WinitKeyCode::ShiftLeft => ForgeKeyCode::ShiftLeft,
+        WinitKeyCode::ShiftRight => ForgeKeyCode::ShiftRight,
+        WinitKeyCode::ControlLeft => ForgeKeyCode::ControlLeft,
+        WinitKeyCode::ControlRight => ForgeKeyCode::ControlRight,
+        WinitKeyCode::AltLeft => ForgeKeyCode::AltLeft,
+        WinitKeyCode::AltRight => ForgeKeyCode::AltRight,
+        WinitKeyCode::SuperLeft => ForgeKeyCode::SuperLeft,
+        WinitKeyCode::SuperRight => ForgeKeyCode::SuperRight,
+        WinitKeyCode::ArrowUp => ForgeKeyCode::Up,
+        WinitKeyCode::ArrowDown => ForgeKeyCode::Down,
+        WinitKeyCode::ArrowLeft => ForgeKeyCode::Left,
+        WinitKeyCode::ArrowRight => ForgeKeyCode::Right,
+        WinitKeyCode::Home => ForgeKeyCode::Home,
+        WinitKeyCode::End => ForgeKeyCode::End,
+        WinitKeyCode::PageUp => ForgeKeyCode::PageUp,
+        WinitKeyCode::PageDown => ForgeKeyCode::PageDown,
+        WinitKeyCode::Insert => ForgeKeyCode::Insert,
+        WinitKeyCode::Delete => ForgeKeyCode::Delete,
+        WinitKeyCode::Space => ForgeKeyCode::Space,
+        WinitKeyCode::Enter => ForgeKeyCode::Enter,
+        WinitKeyCode::Backspace => ForgeKeyCode::Backspace,
+        WinitKeyCode::Tab => ForgeKeyCode::Tab,
+        WinitKeyCode::Escape => ForgeKeyCode::Escape,
+        WinitKeyCode::Comma => ForgeKeyCode::Comma,
+        WinitKeyCode::Period => ForgeKeyCode::Period,
+        WinitKeyCode::Slash => ForgeKeyCode::Slash,
+        WinitKeyCode::Backslash => ForgeKeyCode::Backslash,
+        WinitKeyCode::Semicolon => ForgeKeyCode::Semicolon,
+        WinitKeyCode::Quote => ForgeKeyCode::Apostrophe,
+        WinitKeyCode::BracketLeft => ForgeKeyCode::BracketLeft,
+        WinitKeyCode::BracketRight => ForgeKeyCode::BracketRight,
+        WinitKeyCode::Minus => ForgeKeyCode::Minus,
+        WinitKeyCode::Equal => ForgeKeyCode::Equal,
+        WinitKeyCode::Backquote => ForgeKeyCode::Grave,
+        WinitKeyCode::Numpad0 => ForgeKeyCode::Numpad0,
+        WinitKeyCode::Numpad1 => ForgeKeyCode::Numpad1,
+        WinitKeyCode::Numpad2 => ForgeKeyCode::Numpad2,
+        WinitKeyCode::Numpad3 => ForgeKeyCode::Numpad3,
+        WinitKeyCode::Numpad4 => ForgeKeyCode::Numpad4,
+        WinitKeyCode::Numpad5 => ForgeKeyCode::Numpad5,
+        WinitKeyCode::Numpad6 => ForgeKeyCode::Numpad6,
+        WinitKeyCode::Numpad7 => ForgeKeyCode::Numpad7,
+        WinitKeyCode::Numpad8 => ForgeKeyCode::Numpad8,
+        WinitKeyCode::Numpad9 => ForgeKeyCode::Numpad9,
+        WinitKeyCode::NumpadAdd => ForgeKeyCode::NumpadAdd,
+        WinitKeyCode::NumpadSubtract => ForgeKeyCode::NumpadSubtract,
+        WinitKeyCode::NumpadMultiply => ForgeKeyCode::NumpadMultiply,
+        WinitKeyCode::NumpadDivide => ForgeKeyCode::NumpadDivide,
+        WinitKeyCode::NumpadEnter => ForgeKeyCode::NumpadEnter,
+        WinitKeyCode::NumpadDecimal => ForgeKeyCode::NumpadDecimal,
+        WinitKeyCode::CapsLock => ForgeKeyCode::CapsLock,
+        WinitKeyCode::NumLock => ForgeKeyCode::NumLock,
+        WinitKeyCode::ScrollLock => ForgeKeyCode::ScrollLock,
+        WinitKeyCode::PrintScreen => ForgeKeyCode::PrintScreen,
+        WinitKeyCode::Pause => ForgeKeyCode::Pause,
+        WinitKeyCode::IntlBackslash => ForgeKeyCode::Backslash,
+        _ => return None,
+    })
+}
+
+fn map_mouse_button(button: WinitMouseButton) -> Option<ForgeMouseButton> {
+    Some(match button {
+        WinitMouseButton::Left => ForgeMouseButton::Left,
+        WinitMouseButton::Right => ForgeMouseButton::Right,
+        WinitMouseButton::Middle => ForgeMouseButton::Middle,
+        WinitMouseButton::Back => ForgeMouseButton::Back,
+        WinitMouseButton::Forward => ForgeMouseButton::Forward,
+        WinitMouseButton::Other(id) => ForgeMouseButton::Other(id),
+    })
 }
 
 /// Converts a winit `ElementState` to a bool (pressed = true).

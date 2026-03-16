@@ -1,5 +1,6 @@
 //! WorldQuery trait and implementations for fetching component data.
 
+use crate::change_detection::Tick;
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
 use crate::storage::archetype::Archetype;
@@ -34,12 +35,17 @@ pub unsafe trait WorldQuery {
     /// - `table_row` must be valid.
     /// - The table must belong to a matching archetype.
     unsafe fn fetch<'w>(
-        table: &'w Table,
+        table: *mut Table,
         entity: Entity,
         table_row: usize,
         state: &Self::State,
+        last_run: Tick,
+        this_run: Tick,
     ) -> Self::Item<'w>;
 }
+
+/// Marker trait for queries that only read from the world.
+pub unsafe trait ReadOnlyWorldQuery: WorldQuery {}
 
 unsafe impl<T: Component> WorldQuery for &T {
     type Item<'w> = &'w T;
@@ -66,17 +72,22 @@ unsafe impl<T: Component> WorldQuery for &T {
     }
 
     unsafe fn fetch<'w>(
-        table: &'w Table,
+        table: *mut Table,
         _entity: Entity,
         table_row: usize,
         state: &Self::State,
+        _last_run: Tick,
+        _this_run: Tick,
     ) -> Self::Item<'w> {
+        let table = unsafe { &*table };
         let comp_id = state.unwrap();
         let column = table.get_column(comp_id).unwrap();
         let ptr = unsafe { column.get_data_unchecked(table_row) };
         unsafe { &*(ptr as *const T) }
     }
 }
+
+unsafe impl<T: Component> ReadOnlyWorldQuery for &T {}
 
 /// Fetch implementation for `&mut T` — mutable component access.
 unsafe impl<T: Component> WorldQuery for &mut T {
@@ -104,15 +115,20 @@ unsafe impl<T: Component> WorldQuery for &mut T {
     }
 
     unsafe fn fetch<'w>(
-        table: &'w Table,
+        table: *mut Table,
         _entity: Entity,
         table_row: usize,
         state: &Self::State,
+        _last_run: Tick,
+        this_run: Tick,
     ) -> Self::Item<'w> {
+        let table = unsafe { &mut *table };
         let comp_id = state.unwrap();
-        let column = table.get_column(comp_id).unwrap();
-        // SAFETY: We have exclusive world access when using &mut T queries.
-        let ptr = unsafe { column.get_data_unchecked(table_row) } as *mut T;
+        let column = table.get_column_mut(comp_id).unwrap();
+        if let Some(ticks) = column.get_ticks_mut(table_row) {
+            ticks.set_changed(this_run);
+        }
+        let ptr = unsafe { column.get_data_unchecked_mut(table_row) } as *mut T;
         unsafe { &mut *ptr }
     }
 }
@@ -139,17 +155,22 @@ unsafe impl<T: Component> WorldQuery for Option<&T> {
     }
 
     unsafe fn fetch<'w>(
-        table: &'w Table,
+        table: *mut Table,
         _entity: Entity,
         table_row: usize,
         state: &Self::State,
+        _last_run: Tick,
+        _this_run: Tick,
     ) -> Self::Item<'w> {
+        let table = unsafe { &*table };
         let comp_id = (*state)?;
         let column = table.get_column(comp_id)?;
         let ptr = unsafe { column.get_data_unchecked(table_row) };
         Some(unsafe { &*(ptr as *const T) })
     }
 }
+
+unsafe impl<T: Component> ReadOnlyWorldQuery for Option<&T> {}
 
 /// Fetch implementation for `Entity` — returns the entity id itself.
 unsafe impl WorldQuery for Entity {
@@ -171,14 +192,18 @@ unsafe impl WorldQuery for Entity {
     fn init_state(_components: &Components) -> Self::State {}
 
     unsafe fn fetch<'w>(
-        _table: &'w Table,
+        _table: *mut Table,
         entity: Entity,
         _table_row: usize,
         _state: &Self::State,
+        _last_run: Tick,
+        _this_run: Tick,
     ) -> Self::Item<'w> {
         entity
     }
 }
+
+unsafe impl ReadOnlyWorldQuery for Entity {}
 
 // Implement WorldQuery for tuples.
 macro_rules! impl_world_query_tuple {
@@ -209,13 +234,15 @@ macro_rules! impl_world_query_tuple {
 
             #[allow(non_snake_case)]
             unsafe fn fetch<'w>(
-                table: &'w Table,
+                table: *mut Table,
                 entity: Entity,
                 table_row: usize,
                 state: &Self::State,
+                last_run: Tick,
+                this_run: Tick,
             ) -> Self::Item<'w> {
                 let ($($T,)+) = state;
-                unsafe { ($($T::fetch(table, entity, table_row, $T),)+) }
+                unsafe { ($($T::fetch(table, entity, table_row, $T, last_run, this_run),)+) }
             }
         }
     };
@@ -229,3 +256,18 @@ impl_world_query_tuple!(A, B, C, D, E);
 impl_world_query_tuple!(A, B, C, D, E, F);
 impl_world_query_tuple!(A, B, C, D, E, F, G);
 impl_world_query_tuple!(A, B, C, D, E, F, G, H);
+
+macro_rules! impl_read_only_world_query_tuple {
+    ($($T:ident),+) => {
+        unsafe impl<$($T: ReadOnlyWorldQuery),+> ReadOnlyWorldQuery for ($($T,)+) {}
+    };
+}
+
+impl_read_only_world_query_tuple!(A);
+impl_read_only_world_query_tuple!(A, B);
+impl_read_only_world_query_tuple!(A, B, C);
+impl_read_only_world_query_tuple!(A, B, C, D);
+impl_read_only_world_query_tuple!(A, B, C, D, E);
+impl_read_only_world_query_tuple!(A, B, C, D, E, F);
+impl_read_only_world_query_tuple!(A, B, C, D, E, F, G);
+impl_read_only_world_query_tuple!(A, B, C, D, E, F, G, H);

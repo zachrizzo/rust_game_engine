@@ -153,7 +153,7 @@ fn simple_hash(seed: u64, x: i32, z: i32) -> u64 {
     h ^ (h >> 33)
 }
 
-pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelChunk {
+pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig, voxel_scale: f32) -> VoxelChunk {
     let mut chunk = VoxelChunk::new(position);
     let perm = build_perm_table(config.seed);
 
@@ -168,16 +168,23 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
             let wx = base_x + lx as i32;
             let wz = base_z + lz as i32;
 
+            // Scale noise coordinates by voxel_scale so terrain features
+            // stay the same world-space size regardless of voxel resolution.
+            let noise_x = wx as f32 * voxel_scale;
+            let noise_z = wz as f32 * voxel_scale;
+
             let height_noise = fbm2d(
                 &perm,
-                wx as f32,
-                wz as f32,
+                noise_x,
+                noise_z,
                 config.terrain_octaves,
                 config.terrain_frequency,
                 config.terrain_lacunarity,
                 config.terrain_persistence,
             );
-            let surface_y = config.base_height + (height_noise * config.height_amplitude as f32) as i32;
+            // Surface height in voxel space: divide world-space height by voxel_scale
+            let surface_y_world = config.base_height as f32 + height_noise * config.height_amplitude as f32;
+            let surface_y = (surface_y_world / voxel_scale) as i32;
 
             for ly in 0..CHUNK_SIZE {
                 let wy = base_y + ly as i32;
@@ -219,11 +226,12 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                     continue;
                 }
 
+                // Scale cave noise coordinates to world-space
                 let cave_val = perlin3d(
                     &cave_perm,
-                    wx as f32 * config.cave_frequency,
-                    wy as f32 * config.cave_frequency,
-                    wz as f32 * config.cave_frequency,
+                    wx as f32 * voxel_scale * config.cave_frequency,
+                    wy as f32 * voxel_scale * config.cave_frequency,
+                    wz as f32 * voxel_scale * config.cave_frequency,
                 );
 
                 if cave_val > config.cave_threshold {
@@ -243,7 +251,10 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                 for lz in 0..CHUNK_SIZE {
                     let wy = base_y + ly as i32;
 
-                    if wy < ore.min_depth || wy > ore.max_depth {
+                    // Convert ore depth bounds to voxel space for comparison
+                    let min_depth_voxel = (ore.min_depth as f32 / voxel_scale) as i32;
+                    let max_depth_voxel = (ore.max_depth as f32 / voxel_scale) as i32;
+                    if wy < min_depth_voxel || wy > max_depth_voxel {
                         continue;
                     }
 
@@ -255,11 +266,12 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                     let wx = base_x + lx as i32;
                     let wz = base_z + lz as i32;
 
+                    // Scale ore noise coordinates to world-space
                     let ore_val = perlin3d(
                         &ore_perm,
-                        wx as f32 * ore.frequency,
-                        wy as f32 * ore.frequency,
-                        wz as f32 * ore.frequency,
+                        wx as f32 * voxel_scale * ore.frequency,
+                        wy as f32 * voxel_scale * ore.frequency,
+                        wz as f32 * voxel_scale * ore.frequency,
                     );
 
                     if ore_val > ore.threshold {
@@ -278,17 +290,20 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                 let wx = base_x + lx as i32;
                 let wz = base_z + lz as i32;
 
+                let noise_x = wx as f32 * voxel_scale;
+                let noise_z = wz as f32 * voxel_scale;
+
                 let height_noise = fbm2d(
                     &perm,
-                    wx as f32,
-                    wz as f32,
+                    noise_x,
+                    noise_z,
                     config.terrain_octaves,
                     config.terrain_frequency,
                     config.terrain_lacunarity,
                     config.terrain_persistence,
                 );
-                let surface_y =
-                    config.base_height + (height_noise * config.height_amplitude as f32) as i32;
+                let surface_y_world = config.base_height as f32 + height_noise * config.height_amplitude as f32;
+                let surface_y = (surface_y_world / voxel_scale) as i32;
 
                 let local_surface_y = surface_y - base_y;
                 if local_surface_y < 0 || local_surface_y >= CHUNK_SIZE as i32 {
@@ -301,7 +316,9 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                     continue;
                 }
 
-                let trunk_height = 4 + (hash % 3) as i32;
+                // Scale tree dimensions to voxel space so they keep
+                // the same world-space size regardless of voxel_scale
+                let trunk_height = ((4 + (hash % 3) as i32) as f32 / voxel_scale) as i32;
                 for ty in 1..=trunk_height {
                     let ly = local_surface_y + ty;
                     if ly >= 0 && (ly as usize) < CHUNK_SIZE {
@@ -311,8 +328,11 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
 
                 // Leaves canopy
                 let canopy_base = local_surface_y + trunk_height - 1;
-                for dy in 0..3i32 {
-                    let radius = if dy < 2 { 2i32 } else { 1 };
+                let canopy_layers = (3.0 / voxel_scale).ceil() as i32;
+                let canopy_large_r = (2.0 / voxel_scale).ceil() as i32;
+                let canopy_small_r = (1.0 / voxel_scale).ceil() as i32;
+                for dy in 0..canopy_layers {
+                    let radius = if dy < canopy_layers - 1 { canopy_large_r } else { canopy_small_r };
                     for dx in -radius..=radius {
                         for dz in -radius..=radius {
                             let lxl = lx as i32 + dx;

@@ -358,7 +358,7 @@ fn compute_normal(v0: [f32; 3], v1: [f32; 3], v2: [f32; 3]) -> [f32; 3] {
     }
 }
 
-pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial]) -> ChunkMesh {
+pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial], voxel_scale: f32) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
     let cs = CHUNK_SIZE;
     let offset_x = chunk.position.x as f32 * cs as f32;
@@ -406,20 +406,20 @@ pub fn mesh_chunk_marching_cubes(chunk: &VoxelChunk, materials: &[VoxelMaterial]
                     .map(|m| m.color)
                     .unwrap_or([1.0, 0.0, 1.0]);
 
-                // Compute edge vertices
+                // Compute edge vertices (scaled to world-space)
                 let mut edge_verts = [[0.0f32; 3]; 12];
                 for edge in 0..12 {
                     if edge_flags & (1 << edge) != 0 {
                         let [c0, c1] = EDGE_CORNERS[edge];
                         let p0 = [
-                            offset_x + (x + CORNER_OFFSETS[c0][0]) as f32,
-                            offset_y + (y + CORNER_OFFSETS[c0][1]) as f32,
-                            offset_z + (z + CORNER_OFFSETS[c0][2]) as f32,
+                            (offset_x + (x + CORNER_OFFSETS[c0][0]) as f32) * voxel_scale,
+                            (offset_y + (y + CORNER_OFFSETS[c0][1]) as f32) * voxel_scale,
+                            (offset_z + (z + CORNER_OFFSETS[c0][2]) as f32) * voxel_scale,
                         ];
                         let p1 = [
-                            offset_x + (x + CORNER_OFFSETS[c1][0]) as f32,
-                            offset_y + (y + CORNER_OFFSETS[c1][1]) as f32,
-                            offset_z + (z + CORNER_OFFSETS[c1][2]) as f32,
+                            (offset_x + (x + CORNER_OFFSETS[c1][0]) as f32) * voxel_scale,
+                            (offset_y + (y + CORNER_OFFSETS[c1][1]) as f32) * voxel_scale,
+                            (offset_z + (z + CORNER_OFFSETS[c1][2]) as f32) * voxel_scale,
                         ];
                         edge_verts[edge] = interpolate_vertex(
                             p0,

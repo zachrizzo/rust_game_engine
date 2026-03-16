@@ -7,3 +7,6 @@ forge-core = { workspace = true }
 forge-ecs = { workspace = true }
 serde = { workspace = true }
 rustc-hash = { workspace = true }
+
+[dev-dependencies]
+ron = { workspace = true }

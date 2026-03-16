@@ -28,10 +28,12 @@ const NEIGHBOR_OFFSETS: [[i32; 3]; 6] = [
 
 /// Mesh a chunk with neighbor awareness to eliminate seams at chunk boundaries.
 /// `get_world_voxel` should return the voxel at world coordinates (handles cross-chunk lookups).
+/// `voxel_scale` converts voxel-space positions to world-space (meters).
 pub fn mesh_chunk_blocky_with_neighbors(
     chunk: &VoxelChunk,
     materials: &[VoxelMaterial],
     get_world_voxel: impl Fn(i32, i32, i32) -> Voxel,
+    voxel_scale: f32,
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
     let cs = CHUNK_SIZE as i32;
@@ -74,9 +76,9 @@ pub fn mesh_chunk_blocky_with_neighbors(
                     for vert_pos in &face.vertices {
                         mesh.vertices.push(VoxelVertex {
                             position: [
-                                wx as f32 + vert_pos[0],
-                                wy as f32 + vert_pos[1],
-                                wz as f32 + vert_pos[2],
+                                (wx as f32 + vert_pos[0]) * voxel_scale,
+                                (wy as f32 + vert_pos[1]) * voxel_scale,
+                                (wz as f32 + vert_pos[2]) * voxel_scale,
                             ],
                             normal: face.normal,
                             color,
@@ -99,5 +101,5 @@ pub fn mesh_chunk_blocky_with_neighbors(
 
 /// Legacy function without neighbor awareness (for backward compatibility).
 pub fn mesh_chunk_blocky(chunk: &VoxelChunk, materials: &[VoxelMaterial]) -> ChunkMesh {
-    mesh_chunk_blocky_with_neighbors(chunk, materials, |_x, _y, _z| Voxel::air())
+    mesh_chunk_blocky_with_neighbors(chunk, materials, |_x, _y, _z| Voxel::air(), 1.0)
 }

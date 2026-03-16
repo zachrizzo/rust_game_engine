@@ -15,6 +15,23 @@ use crate::engine::ScriptEngine;
 /// Insert this into the World to enable scripting (e.g., during play mode).
 pub struct ScriptingActive;
 
+fn entity_to_script_id(entity: forge_ecs::Entity) -> i64 {
+    entity.to_bits() as i64
+}
+
+fn entity_from_script_id(entity_id: i64) -> forge_ecs::Entity {
+    forge_ecs::Entity::from_bits(entity_id as u64)
+}
+
+/// Drains the script command queue for the given engine.
+pub fn drain_script_commands(engine: &ScriptEngine) -> Vec<ScriptCommand> {
+    let mut queue = engine
+        .command_queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    queue.drain(..).collect()
+}
+
 /// Combined script update system that only runs when `ScriptingActive` is present.
 ///
 /// Steps:
@@ -82,7 +99,7 @@ pub fn script_update_system(world: &mut World, dt: f64) {
 
     // Call on_init for scripts that need initialization.
     for entity in to_init {
-        let entity_id = entity.index() as i64;
+        let entity_id = entity_to_script_id(entity);
         let (ast, mut scope) = {
             let state = match world.get_mut::<ScriptState>(entity) {
                 Some(s) => s,
@@ -115,7 +132,7 @@ pub fn script_update_system(world: &mut World, dt: f64) {
 
     // Call on_update for all initialized scripts.
     for entity in to_update {
-        let entity_id = entity.index() as i64;
+        let entity_id = entity_to_script_id(entity);
         let (ast, mut scope) = {
             let state = match world.get_mut::<ScriptState>(entity) {
                 Some(s) => s,
@@ -151,22 +168,18 @@ pub fn script_update_system(world: &mut World, dt: f64) {
             Some(e) => e,
             None => return,
         };
-        let mut queue = engine
-            .command_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        queue.drain(..).collect()
+        drain_script_commands(engine)
     };
 
     apply_script_commands(world, &commands);
 }
 
 /// Applies deferred script commands to the world.
-fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
+pub fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
     for cmd in commands {
         match cmd {
             ScriptCommand::SetTranslation { entity_id, x, y, z } => {
-                let entity = forge_ecs::Entity::from_raw_parts(*entity_id as u32, 0);
+                let entity = entity_from_script_id(*entity_id);
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
                     transform.translation = Vec3::new(*x as f32, *y as f32, *z as f32);
                 }
@@ -178,7 +191,7 @@ fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
                 z,
                 w,
             } => {
-                let entity = forge_ecs::Entity::from_raw_parts(*entity_id as u32, 0);
+                let entity = entity_from_script_id(*entity_id);
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
                     transform.rotation =
                         glam::Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32);
@@ -206,7 +219,7 @@ fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
                 tracing::debug!(name, "Script requested spawn_entity");
             }
             ScriptCommand::DespawnEntity { entity_id } => {
-                let entity = forge_ecs::Entity::from_raw_parts(*entity_id as u32, 0);
+                let entity = entity_from_script_id(*entity_id);
                 world.despawn(entity);
             }
         }
@@ -337,6 +350,55 @@ fn on_update(entity_id, dt) {{
         );
 
         // Cleanup.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_preserves_entity_generation_in_commands() {
+        let mut world = World::new();
+        world.insert_resource(ScriptEngine::new());
+        world.insert_resource(ScriptingActive);
+
+        // Write a script that applies translation to the provided entity id.
+        let dir = std::env::temp_dir().join("forge_script_test_generation");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("translate_gen.rhai");
+        {
+            let mut f = std::fs::File::create(&script_path).unwrap();
+            writeln!(
+                f,
+                r#"
+fn on_update(entity_id, dt) {{
+    set_translation(entity_id, 1.0, 2.0, 3.0);
+}}
+"#
+            )
+            .unwrap();
+        }
+
+        // Allocate and free an entity so the next spawn uses a non-zero generation.
+        let placeholder = world.spawn(Transform::default());
+        world.despawn(placeholder);
+
+        let entity = world.spawn((
+            Script {
+                path: script_path.to_string_lossy().to_string(),
+            },
+            Transform::default(),
+        ));
+
+        assert!(
+            entity.generation() > 0,
+            "Expected a non-zero generation for the test entity"
+        );
+
+        script_update_system(&mut world, 0.016);
+
+        let t = world.get::<Transform>(entity).unwrap();
+        assert!((t.translation.x - 1.0).abs() < 1e-5);
+        assert!((t.translation.y - 2.0).abs() < 1e-5);
+        assert!((t.translation.z - 3.0).abs() < 1e-5);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

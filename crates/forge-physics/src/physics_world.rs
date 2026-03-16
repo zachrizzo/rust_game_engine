@@ -224,11 +224,29 @@ impl PhysicsWorld {
         }
     }
 
+    /// Applies a torque to a rigid body.
+    pub fn apply_torque(&mut self, entity: Entity, torque: Vec3) {
+        if let Some(handle) = self.entity_to_body.get(&entity) {
+            if let Some(body) = self.rigid_body_set.get_mut(*handle) {
+                body.add_torque(to_rapier_vec(torque), true);
+            }
+        }
+    }
+
     /// Applies an impulse to a rigid body.
     pub fn apply_impulse(&mut self, entity: Entity, impulse: Vec3) {
         if let Some(handle) = self.entity_to_body.get(&entity) {
             if let Some(body) = self.rigid_body_set.get_mut(*handle) {
                 body.apply_impulse(to_rapier_vec(impulse), true);
+            }
+        }
+    }
+
+    /// Applies a torque impulse to a rigid body.
+    pub fn apply_torque_impulse(&mut self, entity: Entity, torque_impulse: Vec3) {
+        if let Some(handle) = self.entity_to_body.get(&entity) {
+            if let Some(body) = self.rigid_body_set.get_mut(*handle) {
+                body.apply_torque_impulse(to_rapier_vec(torque_impulse), true);
             }
         }
     }

@@ -129,32 +129,29 @@ pub fn compile(mut builder: RenderGraphBuilder) -> ForgeResult<CompiledRenderGra
 
 /// Build a DAG: adjacency list and in-degree for each pass.
 ///
-/// An edge from pass A to pass B exists when A writes a resource that B reads.
+/// An edge from pass A to pass B exists when A is the most recent prior writer
+/// of a resource that B reads.
 fn build_dag(passes: &[PassData]) -> (Vec<Vec<usize>>, Vec<u32>) {
     let num_passes = passes.len();
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); num_passes];
     let mut in_degree: Vec<u32> = vec![0; num_passes];
 
-    // Map: resource -> list of passes that write it (in declaration order).
-    let mut writers: FxHashMap<ResourceHandle, Vec<usize>> = FxHashMap::default();
-    for (pass_idx, pass) in passes.iter().enumerate() {
-        for &res in &pass.writes {
-            writers.entry(res).or_default().push(pass_idx);
-        }
-    }
+    // Track only the most recent writer for each resource as we walk in order.
+    let mut last_writer: FxHashMap<ResourceHandle, usize> = FxHashMap::default();
 
-    // For each pass that reads a resource, find the writer that comes before it
-    // (most recent writer declared before this reader).
-    for (reader_idx, pass) in passes.iter().enumerate() {
+    for (pass_idx, pass) in passes.iter().enumerate() {
+        // Add dependencies for reads: only the most recent prior writer.
         for &res in &pass.reads {
-            if let Some(write_passes) = writers.get(&res) {
-                for &writer_idx in write_passes {
-                    if writer_idx != reader_idx {
-                        adjacency[writer_idx].push(reader_idx);
-                        in_degree[reader_idx] += 1;
-                    }
+            if let Some(&writer_idx) = last_writer.get(&res) {
+                if writer_idx != pass_idx {
+                    adjacency[writer_idx].push(pass_idx);
                 }
             }
+        }
+
+        // Update last writer after processing reads.
+        for &res in &pass.writes {
+            last_writer.insert(res, pass_idx);
         }
     }
 
@@ -508,6 +505,38 @@ mod tests {
     }
 
     #[test]
+    fn test_dag_uses_latest_writer_only() {
+        let mut builder = RenderGraphBuilder::new();
+
+        let mut pass0 = builder.add_pass("write_a");
+        let tex = pass0.create_texture(TextureDesc {
+            label: "tex".to_string(),
+            ..Default::default()
+        });
+        pass0.set_execute(|_ctx| {});
+
+        let mut pass1 = builder.add_pass("write_b");
+        pass1.write(tex);
+        pass1.set_execute(|_ctx| {});
+
+        let mut pass2 = builder.add_pass("read");
+        pass2.read(tex);
+        pass2.has_side_effects();
+        pass2.set_execute(|_ctx| {});
+
+        let (adjacency, _in_degree) = build_dag(&builder.passes);
+
+        assert!(
+            adjacency[1].contains(&2),
+            "reader should depend on the most recent prior writer"
+        );
+        assert!(
+            !adjacency[0].contains(&2),
+            "reader should not depend on older writers"
+        );
+    }
+
+    #[test]
     fn test_resource_lifetimes() {
         let mut builder = RenderGraphBuilder::new();
 
@@ -648,9 +677,9 @@ mod tests {
         compiled.execute();
     }
 
-    /// Cycle detection: two passes that read each other's output should error.
+    /// Imported resources read before later writes should not create a cycle.
     #[test]
-    fn test_cycle_detection() {
+    fn test_imported_reads_do_not_cycle() {
         let mut builder = RenderGraphBuilder::new();
 
         // Create two resources manually via import so both exist before passes.
@@ -672,12 +701,7 @@ mod tests {
         pass1.set_execute(|_ctx| {});
 
         let result = compile(builder);
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("cycle"),
-            "Error should mention cycle: {err_msg}"
-        );
+        assert!(result.is_ok());
     }
 
     /// Test that execute() runs pass closures in the correct order.
