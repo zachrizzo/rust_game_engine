@@ -548,8 +548,13 @@ impl EditorApp {
         if self.world_panel.generate_requested {
             self.world_panel.generate_requested = false;
 
-            // Smoothness slider controls meshing: low = blocky, high = smooth marching cubes
-            let meshing_mode = if self.world_panel.smoothness > 0.3 {
+            // Meshing mode from dropdown, with smoothness slider as override:
+            // - Smoothness 0.0 = always Blocky (Minecraft cubes)
+            // - Smoothness 0.01-0.99 = respects dropdown selection
+            // - Smoothness 1.0 = always MarchingCubes (smooth)
+            let meshing_mode = if self.world_panel.smoothness < 0.01 {
+                MeshingMode::Blocky
+            } else if self.world_panel.smoothness > 0.99 {
                 MeshingMode::MarchingCubes
             } else {
                 match self.world_panel.meshing_mode {
@@ -559,6 +564,7 @@ impl EditorApp {
                     }
                 }
             };
+            tracing::info!("Generating with meshing={:?}, smoothness={}", meshing_mode, self.world_panel.smoothness);
 
             let config = VoxelWorldConfig {
                 chunk_load_radius: self.world_panel.render_distance,

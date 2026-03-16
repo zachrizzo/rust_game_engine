@@ -1256,8 +1256,7 @@ impl Scene3D {
 
             // Shadow pass for voxel terrain chunks
             if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
-                let chunk_size = forge_terrain::CHUNK_SIZE as f32;
-                for (pos, mesh) in &voxel_res.chunk_meshes {
+                for (_pos, mesh) in &voxel_res.chunk_meshes {
                     if mesh.vertices.is_empty() {
                         continue;
                     }
@@ -1496,8 +1495,7 @@ impl Scene3D {
 
             // Render voxel terrain chunks if a VoxelWorldResource exists
             if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
-                let chunk_size = forge_terrain::CHUNK_SIZE as f32;
-                for (pos, mesh) in &voxel_res.chunk_meshes {
+                for (_pos, mesh) in &voxel_res.chunk_meshes {
                     if mesh.vertices.is_empty() {
                         continue;
                     }
