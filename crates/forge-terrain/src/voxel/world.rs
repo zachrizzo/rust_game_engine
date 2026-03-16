@@ -73,7 +73,12 @@ impl VoxelWorld {
         let chunk = self.chunks.get(chunk_pos)?;
         let mesh = match self.config.meshing_mode {
             MeshingMode::Blocky => {
-                super::meshing_blocky::mesh_chunk_blocky(chunk, &self.materials)
+                // Use neighbor-aware meshing to eliminate seams at chunk boundaries
+                super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
+                    chunk,
+                    &self.materials,
+                    |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                )
             }
             MeshingMode::MarchingCubes => {
                 super::meshing_marching_cubes::mesh_chunk_marching_cubes(chunk, &self.materials)
