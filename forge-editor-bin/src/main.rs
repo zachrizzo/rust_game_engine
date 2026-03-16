@@ -165,6 +165,26 @@ struct ObjectUniforms {
     material_params: [f32; 4],
 }
 
+// SkyUniforms: matches sky.wgsl struct layout exactly
+// inv_view_proj: 64 bytes (mat4x4)
+// sun_direction: 16 bytes (vec4)
+// sun_color:     16 bytes (vec4)
+// rayleigh:       4 bytes (f32)
+// mie:            4 bytes (f32)
+// turbidity:      4 bytes (f32)
+// _pad:           4 bytes (f32)
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkyUniforms {
+    inv_view_proj: [[f32; 4]; 4],
+    sun_direction: [f32; 4],
+    sun_color: [f32; 4],
+    rayleigh: f32,
+    mie: f32,
+    turbidity: f32,
+    _pad: f32,
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vert {
@@ -196,6 +216,11 @@ struct Scene3D {
     depth_view: wgpu::TextureView,
     vw: u32,
     vh: u32,
+    // Sky rendering
+    sky_pipe: wgpu::RenderPipeline,
+    sky_bgl: wgpu::BindGroupLayout,
+    sky_ub: wgpu::Buffer,
+    sky_bg: wgpu::BindGroup,
 }
 
 impl Scene3D {
@@ -292,6 +317,77 @@ impl Scene3D {
             mapped_at_creation: false,
         });
 
+        // --- Sky pipeline ---
+        let sky_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky_shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/sky.wgsl").into()),
+        });
+        let sky_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let sky_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky_pl"),
+            bind_group_layouts: &[&sky_bgl],
+            ..Default::default()
+        });
+        let sky_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky_pipe"),
+            layout: Some(&sky_pl),
+            vertex: wgpu::VertexState {
+                module: &sky_sh,
+                entry_point: Some("vs"),
+                buffers: &[], // fullscreen triangle, no vertex buffers
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_sh,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None, // fullscreen triangle
+                ..Default::default()
+            },
+            depth_stencil: None, // sky has no depth
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            cache: None,
+            multiview: None,
+        });
+        let sky_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky_ub"),
+            size: std::mem::size_of::<SkyUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky_bg"),
+            layout: &sky_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sky_ub.as_entire_binding(),
+            }],
+        });
+
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
         let (ct, cv, dv) = Self::make_rt(dev, 800, 600);
@@ -311,6 +407,10 @@ impl Scene3D {
             depth_view: dv,
             vw: 800,
             vh: 600,
+            sky_pipe,
+            sky_bgl,
+            sky_ub,
+            sky_bg,
         }
     }
     fn make_rt(
@@ -400,6 +500,46 @@ impl Scene3D {
         };
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
 
+        // Write SkyUniforms — derive sun direction from light direction
+        let sun_dir = Vec3::new(-light_dir_vec[0], -light_dir_vec[1], -light_dir_vec[2]).normalize();
+        let inv_view_proj = (proj * view).inverse();
+        let sky_uniforms = SkyUniforms {
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
+            sun_direction: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
+            sun_color: [1.0, 0.98, 0.95, 2.0],
+            rayleigh: 1.0,
+            mie: 0.005,
+            turbidity: 2.0,
+            _pad: 0.0,
+        };
+        q.write_buffer(&self.sky_ub, 0, bytemuck::bytes_of(&sky_uniforms));
+
+        // --- Sky pass: render fullscreen sky (color only, no depth) ---
+        {
+            let mut sky_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sky_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            sky_pass.set_pipeline(&self.sky_pipe);
+            sky_pass.set_bind_group(0, &self.sky_bg, &[]);
+            sky_pass.draw(0..3, 0..1); // fullscreen triangle
+        }
+
         // Create frame bind group
         let frame_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame_bg"),
@@ -418,20 +558,15 @@ impl Scene3D {
             .map(|(m, t)| (m.clone(), *t))
             .collect();
 
+        // --- Scene pass: render geometry on top of sky (LoadOp::Load preserves sky) ---
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
+                label: Some("scene_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.color_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // TASK 3: Sky blue background
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.4,
-                            g: 0.6,
-                            b: 0.9,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Load, // preserve sky
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
