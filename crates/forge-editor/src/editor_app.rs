@@ -1,5 +1,6 @@
 //! EditorApp — main editor state with egui dock integration.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -11,6 +12,7 @@ use crate::panels::{
     SceneHierarchyPanel, ViewportPanel, WorldPanel,
 };
 use crate::panels::scene_hierarchy::EntityPreset;
+use crate::panels::world_panel::MeshingModeUI;
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 use crate::tab::EditorTab;
@@ -19,6 +21,16 @@ use forge_ecs::World;
 use forge_math::Transform;
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::{EntityName, SceneSpawner};
+use forge_terrain::voxel::chunk::ChunkMesh;
+use forge_terrain::voxel::config::{MeshingMode, VoxelWorldConfig, WorldGenConfig};
+use forge_terrain::voxel::world::VoxelWorld;
+
+/// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
+pub struct VoxelWorldResource {
+    pub voxel_world: VoxelWorld,
+    /// Pre-computed meshes keyed by chunk position.
+    pub chunk_meshes: HashMap<glam::IVec3, ChunkMesh>,
+}
 
 /// Deferred actions that need to happen outside the UI frame.
 #[derive(Default)]
@@ -530,6 +542,60 @@ impl EditorApp {
                     if deleted == 1 { "y" } else { "ies" }
                 );
             }
+        }
+
+        // Handle voxel world generation request from the World panel.
+        if self.world_panel.generate_requested {
+            self.world_panel.generate_requested = false;
+
+            let meshing_mode = match self.world_panel.meshing_mode {
+                MeshingModeUI::Blocky => MeshingMode::Blocky,
+                MeshingModeUI::MarchingCubes | MeshingModeUI::SurfaceNets => {
+                    MeshingMode::MarchingCubes
+                }
+            };
+
+            let config = VoxelWorldConfig {
+                chunk_load_radius: self.world_panel.render_distance,
+                meshing_mode,
+                world_gen: WorldGenConfig {
+                    seed: self.world_panel.seed,
+                    base_height: self.world_panel.terrain_height as i32,
+                    height_amplitude: self.world_panel.terrain_amplitude as i32,
+                    cave_threshold: 1.0 - self.world_panel.cave_density,
+                    ..Default::default()
+                },
+            };
+
+            let mut voxel_world = VoxelWorld::new(config);
+            voxel_world.generate_terrain();
+
+            // Mesh all generated chunks
+            let chunk_positions: Vec<glam::IVec3> =
+                voxel_world.chunks.keys().cloned().collect();
+            let mut chunk_meshes = HashMap::new();
+            for pos in &chunk_positions {
+                if let Some(mesh) = voxel_world.mesh_chunk(pos) {
+                    if !mesh.vertices.is_empty() {
+                        chunk_meshes.insert(*pos, mesh);
+                    }
+                }
+            }
+
+            let mesh_count = chunk_meshes.len();
+            let total_verts: usize =
+                chunk_meshes.values().map(|m| m.vertices.len()).sum();
+
+            world.insert_resource(VoxelWorldResource {
+                voxel_world,
+                chunk_meshes,
+            });
+
+            tracing::info!(
+                "Voxel world generated: {} chunks with meshes, {} total vertices",
+                mesh_count,
+                total_verts
+            );
         }
 
         if self.pending.open_scene {

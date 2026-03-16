@@ -17,7 +17,7 @@ pub mod selection;
 pub mod tab;
 
 pub use command::{EditorCommand, UndoStack};
-pub use editor_app::EditorApp;
+pub use editor_app::{EditorApp, VoxelWorldResource};
 pub use hot_reload::{HotReloadEvent, HotReloadState};
 pub use play_mode::{PlayMode, PlayModeState};
 pub use selection::SelectionState;

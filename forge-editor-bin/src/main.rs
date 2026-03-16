@@ -1253,6 +1253,65 @@ impl Scene3D {
                     pass.draw_indexed(0..cnt, 0, 0..1);
                 }
             }
+
+            // Shadow pass for voxel terrain chunks
+            if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
+                let chunk_size = forge_terrain::CHUNK_SIZE as f32;
+                for (pos, mesh) in &voxel_res.chunk_meshes {
+                    if mesh.vertices.is_empty() {
+                        continue;
+                    }
+                    let converted_verts: Vec<Vert> = mesh
+                        .vertices
+                        .iter()
+                        .map(|vv| Vert {
+                            pos: vv.position,
+                            norm: vv.normal,
+                            uv: [0.0, 0.0],
+                        })
+                        .collect();
+                    let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::cast_slice(&converted_verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::cast_slice(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                    let chunk_world_pos = glam::Vec3::new(
+                        pos.x as f32 * chunk_size,
+                        pos.y as f32 * chunk_size,
+                        pos.z as f32 * chunk_size,
+                    );
+                    let model = glam::Mat4::from_translation(chunk_world_pos);
+                    let normal_mat = model.inverse().transpose();
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color: [0.5, 0.5, 0.5, 1.0],
+                        material_params: [0.0, 0.85, 0.0, 0.0],
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
+                }
+            }
         }
 
         // =====================================================================
@@ -1436,6 +1495,76 @@ impl Scene3D {
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..cnt, 0, 0..1);
+                }
+            }
+
+            // Render voxel terrain chunks if a VoxelWorldResource exists
+            if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
+                let chunk_size = forge_terrain::CHUNK_SIZE as f32;
+                for (pos, mesh) in &voxel_res.chunk_meshes {
+                    if mesh.vertices.is_empty() {
+                        continue;
+                    }
+
+                    // Convert VoxelVertex (pos+norm+color, 36 bytes) to Vert (pos+norm+uv, 32 bytes)
+                    let converted_verts: Vec<Vert> = mesh
+                        .vertices
+                        .iter()
+                        .map(|vv| Vert {
+                            pos: vv.position,
+                            norm: vv.normal,
+                            uv: [0.0, 0.0],
+                        })
+                        .collect();
+
+                    let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("voxel_chunk_vb"),
+                        contents: bytemuck::cast_slice(&converted_verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("voxel_chunk_ib"),
+                        contents: bytemuck::cast_slice(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+
+                    // Chunk world position
+                    let chunk_world_pos = Vec3::new(
+                        pos.x as f32 * chunk_size,
+                        pos.y as f32 * chunk_size,
+                        pos.z as f32 * chunk_size,
+                    );
+                    let model = Mat4::from_translation(chunk_world_pos);
+                    let normal_mat = model.inverse().transpose();
+
+                    // Use the first vertex's color as the base color for the chunk,
+                    // or fall back to a neutral gray.
+                    let vc = mesh.vertices[0].color;
+                    let base_color = [vc[0], vc[1], vc[2], 1.0];
+
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color,
+                        material_params: [0.0, 0.85, 0.0, 0.0], // non-metallic, rough
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
                 }
             }
         }
