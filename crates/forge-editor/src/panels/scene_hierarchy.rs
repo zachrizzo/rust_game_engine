@@ -1,8 +1,25 @@
-//! Scene Hierarchy panel — tree view of entities.
+//! Scene Hierarchy panel — tree view of entities with preset spawning.
 
 use crate::selection::SelectionState;
 use forge_ecs::{Entity, QueryState, World};
 use forge_scene::EntityName;
+
+/// Preset entity types for quick spawning.
+#[derive(Debug, Clone, Copy)]
+pub enum EntityPreset {
+    Empty,
+    Cube,
+    Sphere,
+    Plane,
+    DirectionalLight,
+    PointLight,
+    SpotLight,
+    Camera,
+    PhysicsCube,
+    Terrain,
+    Water,
+    Sky,
+}
 
 /// State for the scene hierarchy panel.
 pub struct SceneHierarchyPanel {
@@ -14,6 +31,8 @@ pub struct SceneHierarchyPanel {
     pub delete_selection_requested: bool,
     /// Whether the user requested deleting a specific entity.
     pub delete_entity_requested: Option<Entity>,
+    /// If set, spawn this preset entity type.
+    pub add_preset: Option<EntityPreset>,
 }
 
 impl Default for SceneHierarchyPanel {
@@ -23,6 +42,7 @@ impl Default for SceneHierarchyPanel {
             add_entity_requested: false,
             delete_selection_requested: false,
             delete_entity_requested: None,
+            add_preset: None,
         }
     }
 }
@@ -33,9 +53,6 @@ impl SceneHierarchyPanel {
     }
 
     /// Render the scene hierarchy into the given egui area.
-    ///
-    /// Queries the World for all entities with `EntityName` and displays them
-    /// as a selectable list.
     pub fn ui(&mut self, ui: &mut egui::Ui, world: &World, selection: &mut SelectionState) {
         ui.horizontal(|ui| {
             ui.label("Filter:");
@@ -54,9 +71,64 @@ impl SceneHierarchyPanel {
 
         // Primary actions.
         ui.horizontal(|ui| {
-            if ui.button("+ Add Entity").clicked() {
-                self.add_entity_requested = true;
-            }
+            ui.menu_button("+ Add Entity", |ui| {
+                ui.label("-- PRIMITIVES --");
+                if ui.button("  Empty").clicked() {
+                    self.add_preset = Some(EntityPreset::Empty);
+                    ui.close();
+                }
+                if ui.button("  Cube").clicked() {
+                    self.add_preset = Some(EntityPreset::Cube);
+                    ui.close();
+                }
+                if ui.button("  Sphere").clicked() {
+                    self.add_preset = Some(EntityPreset::Sphere);
+                    ui.close();
+                }
+                if ui.button("  Plane").clicked() {
+                    self.add_preset = Some(EntityPreset::Plane);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label("-- LIGHTS --");
+                if ui.button("  Directional Light").clicked() {
+                    self.add_preset = Some(EntityPreset::DirectionalLight);
+                    ui.close();
+                }
+                if ui.button("  Point Light").clicked() {
+                    self.add_preset = Some(EntityPreset::PointLight);
+                    ui.close();
+                }
+                if ui.button("  Spot Light").clicked() {
+                    self.add_preset = Some(EntityPreset::SpotLight);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label("-- ENVIRONMENT --");
+                if ui.button("  Terrain").clicked() {
+                    self.add_preset = Some(EntityPreset::Terrain);
+                    ui.close();
+                }
+                if ui.button("  Water").clicked() {
+                    self.add_preset = Some(EntityPreset::Water);
+                    ui.close();
+                }
+                if ui.button("  Sky").clicked() {
+                    self.add_preset = Some(EntityPreset::Sky);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label("-- GAMEPLAY --");
+                if ui.button("  Camera").clicked() {
+                    self.add_preset = Some(EntityPreset::Camera);
+                    ui.close();
+                }
+                if ui.button("  Physics Cube").clicked() {
+                    self.add_preset = Some(EntityPreset::PhysicsCube);
+                    ui.close();
+                }
+            });
+
             if ui
                 .add_enabled(
                     selection.primary().is_some(),

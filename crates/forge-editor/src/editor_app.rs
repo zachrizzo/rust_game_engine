@@ -7,16 +7,17 @@ use egui_dock::DockState;
 
 use crate::command::UndoStack;
 use crate::panels::{
-    AssetBrowserPanel, ConsolePanel, InspectorPanel, ProfilerPanel, SceneHierarchyPanel,
-    ViewportPanel,
+    AssetBrowserPanel, ConsolePanel, EnvironmentPanel, InspectorPanel, ProfilerPanel,
+    SceneHierarchyPanel, ViewportPanel,
 };
+use crate::panels::scene_hierarchy::EntityPreset;
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 use crate::tab::EditorTab;
 
 use forge_ecs::World;
 use forge_math::Transform;
-use forge_renderer::{Camera, DirectionalLight};
+use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::{EntityName, SceneSpawner};
 
 /// Deferred actions that need to happen outside the UI frame.
@@ -48,6 +49,7 @@ pub struct EditorApp {
     pub asset_browser: AssetBrowserPanel,
     pub console: ConsolePanel,
     pub profiler: ProfilerPanel,
+    pub environment: EnvironmentPanel,
 
     /// Pending editor actions to process after the UI frame.
     pub pending: PendingActions,
@@ -78,6 +80,7 @@ impl EditorApp {
             asset_browser: AssetBrowserPanel::new(),
             console: ConsolePanel::new(),
             profiler: ProfilerPanel::new(),
+            environment: EnvironmentPanel::new(),
             pending: PendingActions::default(),
             current_scene_path: None,
             play_mode: PlayModeState::new(),
@@ -167,6 +170,121 @@ impl EditorApp {
         let entity = world.spawn(EntityName(name));
         world.insert(entity, Transform::default());
         entity
+    }
+
+    fn spawn_preset_entity(world: &mut World, preset: EntityPreset) -> forge_ecs::Entity {
+        match preset {
+            EntityPreset::Empty => {
+                let e = world.spawn(EntityName("Empty".into()));
+                world.insert(e, Transform::default());
+                e
+            }
+            EntityPreset::Cube => {
+                let e = world.spawn(EntityName("Cube".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, MeshRenderer::new("cube"));
+                e
+            }
+            EntityPreset::Sphere => {
+                let e = world.spawn(EntityName("Sphere".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, MeshRenderer::new("sphere"));
+                e
+            }
+            EntityPreset::Plane => {
+                let e = world.spawn(EntityName("Plane".into()));
+                world.insert(
+                    e,
+                    Transform {
+                        scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
+                        ..Default::default()
+                    },
+                );
+                world.insert(e, MeshRenderer::new("plane"));
+                e
+            }
+            EntityPreset::DirectionalLight => {
+                let e = world.spawn(EntityName("Directional Light".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 10.0, 0.0)),
+                );
+                world.insert(e, DirectionalLight::default());
+                e
+            }
+            EntityPreset::PointLight => {
+                let e = world.spawn(EntityName("Point Light".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 3.0, 0.0)),
+                );
+                world.insert(e, PointLight::default());
+                e
+            }
+            EntityPreset::SpotLight => {
+                let e = world.spawn(EntityName("Spot Light".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 5.0, 0.0)),
+                );
+                world.insert(e, SpotLight::default());
+                e
+            }
+            EntityPreset::Camera => {
+                let e = world.spawn(EntityName("Camera".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 5.0, -10.0)),
+                );
+                world.insert(e, Camera::default());
+                e
+            }
+            EntityPreset::PhysicsCube => {
+                let e = world.spawn(EntityName("Physics Cube".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 5.0, 0.0)),
+                );
+                world.insert(e, MeshRenderer::new("cube"));
+                world.insert(
+                    e,
+                    forge_physics::RigidBody {
+                        body_type: forge_physics::RigidBodyType::Dynamic,
+                        mass: 1.0,
+                        ..Default::default()
+                    },
+                );
+                world.insert(e, forge_physics::Collider::default());
+                e
+            }
+            EntityPreset::Terrain => {
+                let e = world.spawn(EntityName("Terrain".into()));
+                world.insert(e, Transform::default());
+                world.insert(
+                    e,
+                    MeshRenderer::new("plane"),
+                );
+                e
+            }
+            EntityPreset::Water => {
+                let e = world.spawn(EntityName("Water".into()));
+                world.insert(
+                    e,
+                    Transform {
+                        translation: forge_math::Vec3::new(0.0, -0.5, 0.0),
+                        scale: forge_math::Vec3::new(20.0, 0.01, 20.0),
+                        ..Default::default()
+                    },
+                );
+                world.insert(e, MeshRenderer::new("plane"));
+                e
+            }
+            EntityPreset::Sky => {
+                let e = world.spawn(EntityName("Sky".into()));
+                world.insert(e, Transform::default());
+                e
+            }
+        }
     }
 
     fn delete_entity(&mut self, world: &mut World, entity: forge_ecs::Entity) -> bool {
@@ -263,22 +381,34 @@ impl EditorApp {
             });
         });
 
-        // Status bar.
+        // Status bar with colored indicators.
+        let ft = self.last_frame_time.as_secs_f64();
+        let fps = if ft > 0.0 { 1.0 / ft } else { 0.0 };
+        // Pass FPS to viewport for overlay
+        self.viewport.display_fps = fps;
+
         egui::TopBottomPanel::bottom("editor_status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                // Play mode state
-                let mode_label = match self.play_mode.mode {
-                    PlayMode::Editing => "Editing",
-                    PlayMode::Playing => "Playing",
-                    PlayMode::Paused => "Paused",
+                // Colored dot for mode
+                let (mode_dot_color, mode_label) = match self.play_mode.mode {
+                    PlayMode::Editing => (egui::Color32::from_rgb(80, 200, 120), "Editing"),
+                    PlayMode::Playing => (egui::Color32::from_rgb(79, 140, 255), "Playing"),
+                    PlayMode::Paused => (egui::Color32::from_rgb(255, 200, 60), "Paused"),
                 };
+                ui.colored_label(mode_dot_color, "*");
                 ui.label(mode_label);
                 ui.separator();
 
-                // FPS
-                let ft = self.last_frame_time.as_secs_f64();
-                let fps = if ft > 0.0 { 1.0 / ft } else { 0.0 };
-                ui.label(format!("{:.1} FPS ({:.1}ms)", fps, ft * 1000.0));
+                // FPS color-coded
+                let fps_color = if fps >= 55.0 {
+                    egui::Color32::from_rgb(80, 200, 120) // green
+                } else if fps >= 30.0 {
+                    egui::Color32::from_rgb(255, 200, 60) // yellow
+                } else {
+                    egui::Color32::from_rgb(230, 80, 80) // red
+                };
+                ui.colored_label(fps_color, format!("{:.1} FPS", fps));
+                ui.label(format!("({:.1}ms)", ft * 1000.0));
                 ui.separator();
 
                 // Selected entity name
@@ -314,6 +444,7 @@ impl EditorApp {
             asset_browser: &mut self.asset_browser,
             console: &mut self.console,
             profiler: &mut self.profiler,
+            environment: &mut self.environment,
             selection: &mut self.selection,
             world,
         };
@@ -365,6 +496,13 @@ impl EditorApp {
             let entity = Self::spawn_empty_entity(world);
             self.selection.select(entity);
             tracing::info!("Created entity {:?}", entity);
+        }
+
+        // Handle entity preset spawning from the hierarchy dropdown.
+        if let Some(preset) = self.scene_hierarchy.add_preset.take() {
+            let entity = Self::spawn_preset_entity(world, preset);
+            self.selection.select(entity);
+            tracing::info!("Created preset entity {:?}", entity);
         }
 
         if let Some(entity) = self.scene_hierarchy.delete_entity_requested.take() {
@@ -531,6 +669,7 @@ struct EditorTabViewer<'a> {
     asset_browser: &'a mut AssetBrowserPanel,
     console: &'a mut ConsolePanel,
     profiler: &'a mut ProfilerPanel,
+    environment: &'a mut EnvironmentPanel,
     selection: &'a mut SelectionState,
     world: &'a mut World,
 }
@@ -552,6 +691,7 @@ impl egui_dock::TabViewer for EditorTabViewer<'_> {
             EditorTab::AssetBrowser => self.asset_browser.ui(ui),
             EditorTab::Console => self.console.ui(ui),
             EditorTab::Profiler => self.profiler.ui(ui),
+            EditorTab::Environment => self.environment.ui(ui),
         }
     }
 }

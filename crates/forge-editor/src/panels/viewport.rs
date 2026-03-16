@@ -25,6 +25,8 @@ pub struct ViewportPanel {
     pub is_playing: bool,
     /// Whether play mode is currently paused.
     pub is_paused: bool,
+    /// Last known FPS for display.
+    pub display_fps: f64,
 }
 
 impl Default for ViewportPanel {
@@ -40,6 +42,7 @@ impl Default for ViewportPanel {
             pause_requested: false,
             is_playing: false,
             is_paused: false,
+            display_fps: 0.0,
         }
     }
 }
@@ -58,29 +61,56 @@ impl ViewportPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         // Toolbar
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Translate, "Translate (W)")
-                .on_hover_text("Use the translate gizmo");
-            ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Rotate, "Rotate (E)")
-                .on_hover_text("Use the rotate gizmo");
-            ui.selectable_value(&mut self.gizmo_mode, GizmoMode::Scale, "Scale (R)")
-                .on_hover_text("Use the scale gizmo");
-            ui.separator();
-            ui.toggle_value(&mut self.show_gizmos, "Gizmos")
-                .on_hover_text("Show transform gizmos for the selected entity");
-            ui.toggle_value(&mut self.show_grid, "Grid")
-                .on_hover_text("Show the editor grid overlay");
+            // Compact tool buttons with blue highlight
+            let w_selected = self.gizmo_mode == GizmoMode::Translate;
+            let e_selected = self.gizmo_mode == GizmoMode::Rotate;
+            let r_selected = self.gizmo_mode == GizmoMode::Scale;
+
+            if ui
+                .selectable_label(w_selected, "[W]")
+                .on_hover_text("Translate (W)")
+                .clicked()
+            {
+                self.gizmo_mode = GizmoMode::Translate;
+            }
+            if ui
+                .selectable_label(e_selected, "[E]")
+                .on_hover_text("Rotate (E)")
+                .clicked()
+            {
+                self.gizmo_mode = GizmoMode::Rotate;
+            }
+            if ui
+                .selectable_label(r_selected, "[R]")
+                .on_hover_text("Scale (R)")
+                .clicked()
+            {
+                self.gizmo_mode = GizmoMode::Scale;
+            }
 
             ui.separator();
+            ui.toggle_value(&mut self.show_gizmos, "Gizmos");
+            ui.toggle_value(&mut self.show_grid, "Grid");
+
+            ui.separator();
+
+            // Play/Stop/Pause buttons
             if self.is_playing {
-                if ui.button("Stop").clicked() {
+                // Stop button
+                if ui.button("[] Stop").clicked() {
                     self.play_requested = Some(false);
                 }
-                let pause_label = if self.is_paused { "Resume" } else { "Pause" };
+                let pause_label = if self.is_paused { ">> Resume" } else { "|| Pause" };
                 if ui.button(pause_label).clicked() {
                     self.pause_requested = true;
                 }
-            } else if ui.button("Play").clicked() {
-                self.play_requested = Some(true);
+            } else {
+                // Play button with green tint
+                let play_btn = egui::Button::new("> Play")
+                    .fill(egui::Color32::from_rgb(30, 80, 30));
+                if ui.add(play_btn).clicked() {
+                    self.play_requested = Some(true);
+                }
             }
         });
 
@@ -137,6 +167,19 @@ impl ViewportPanel {
                 0.0,
                 egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
                 egui::StrokeKind::Outside,
+            );
+        }
+
+        // FPS overlay in top-right corner
+        if rect.width() > 100.0 {
+            let fps_text = format!("{:.0} FPS", self.display_fps);
+            let fps_pos = rect.right_top() + egui::vec2(-8.0, 8.0);
+            ui.painter().text(
+                fps_pos,
+                egui::Align2::RIGHT_TOP,
+                &fps_text,
+                egui::FontId::proportional(12.0),
+                egui::Color32::from_rgb(155, 155, 167),
             );
         }
     }

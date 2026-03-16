@@ -20,7 +20,29 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-// Cook-Torrance PBR shader (inline, no shadow bindings — matches forward_pbr.wgsl BRDF)
+// Shadow depth-only shader: renders scene from light's perspective
+const SHADOW_SHADER: &str = r#"
+struct LightUniforms {
+    light_view_proj: mat4x4<f32>,
+};
+struct ObjectUniforms {
+    model: mat4x4<f32>,
+    normal_matrix: mat4x4<f32>,
+    base_color: vec4<f32>,
+    material_params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> light: LightUniforms;
+@group(1) @binding(0) var<uniform> object: ObjectUniforms;
+
+@vertex
+fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>) -> @builtin(position) vec4<f32> {
+    let world_pos = (object.model * vec4<f32>(position, 1.0)).xyz;
+    return light.light_view_proj * vec4<f32>(world_pos, 1.0);
+}
+"#;
+
+// Cook-Torrance PBR shader with shadow mapping
 const SHADER: &str = r#"
 const PI: f32 = 3.14159265359;
 
@@ -30,6 +52,7 @@ struct FrameUniforms {
     light_dir: vec4<f32>,
     light_color: vec4<f32>,
     ambient: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniforms {
@@ -41,6 +64,8 @@ struct ObjectUniforms {
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
 struct VertexInput {
@@ -76,6 +101,30 @@ fn G_SmithGGX(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
     let ggx1 = NdotV / (NdotV * (1.0 - k) + k);
     let ggx2 = NdotL / (NdotL * (1.0 - k) + k);
     return ggx1 * ggx2;
+}
+
+// Shadow calculation with PCF (Percentage Closer Filtering)
+fn calc_shadow(world_pos: vec3<f32>) -> f32 {
+    let light_clip = frame.light_view_proj * vec4<f32>(world_pos, 1.0);
+    let light_ndc = light_clip.xyz / light_clip.w;
+    // Convert from NDC [-1,1] to texture UV [0,1]
+    let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
+    let shadow_depth = light_ndc.z; // already [0,1] in wgpu
+
+    // Out-of-bounds check — no shadow outside the shadow map
+    if shadow_uv.x < 0.0 || shadow_uv.x > 1.0 || shadow_uv.y < 0.0 || shadow_uv.y > 1.0 {
+        return 1.0;
+    }
+
+    // 4-sample PCF for softer shadows
+    let texel_size = 1.0 / 1024.0; // shadow map resolution
+    let bias = 0.002;
+    var shadow = 0.0;
+    shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + vec2<f32>(-texel_size, -texel_size), shadow_depth - bias);
+    shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + vec2<f32>( texel_size, -texel_size), shadow_depth - bias);
+    shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + vec2<f32>(-texel_size,  texel_size), shadow_depth - bias);
+    shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + vec2<f32>( texel_size,  texel_size), shadow_depth - bias);
+    return shadow / 4.0;
 }
 
 @vertex
@@ -123,24 +172,138 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
     let diffuse_brdf = kD * albedo / PI;
 
-    // Direct lighting
-    let radiance = frame.light_color.rgb * frame.light_color.a;
-    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL;
+    // Shadow
+    let shadow = calc_shadow(in.world_pos);
 
-    // Ambient
+    // Direct lighting (modulated by shadow)
+    let radiance = frame.light_color.rgb * frame.light_color.a;
+    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
+
+    // Ambient (not affected by shadow)
     let ambient = frame.ambient.rgb * frame.ambient.a * albedo;
 
-    let color = direct + ambient;
+    var color = direct + ambient;
+
+    // Fog: fade distant objects to sky horizon color
+    let dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_factor = 1.0 - exp(-dist * 0.005);
+    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
+
     return vec4<f32>(color, object.base_color.a);
 }
 "#;
 
-// FrameUniforms: 128 bytes — matches WGSL layout exactly
-// view_proj:    64 bytes (mat4x4)
-// camera_pos:   16 bytes (vec4)
-// light_dir:    16 bytes (vec4)
-// light_color:  16 bytes (vec4)
-// ambient:      16 bytes (vec4)
+// Bloom post-process shaders (fragment-based for portability)
+// Pass 1: Extract bright pixels
+const BLOOM_EXTRACT_SHADER: &str = r#"
+struct BloomParams {
+    threshold: f32,
+    intensity: f32,
+    texel_size_x: f32,
+    texel_size_y: f32,
+};
+
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var src_samp: sampler;
+@group(0) @binding(2) var<uniform> params: BloomParams;
+
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    var out: VsOut;
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    out.position = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(uv.x, 1.0 - uv.y); // flip Y for texture sampling
+    return out;
+}
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+@fragment
+fn fs_extract(in: VsOut) -> @location(0) vec4<f32> {
+    let color = textureSample(src, src_samp, in.uv).rgb;
+    let lum = luminance(color);
+    let contribution = max(lum - params.threshold, 0.0);
+    let bloom_color = color * (contribution / max(lum, 0.001));
+    return vec4<f32>(bloom_color, 1.0);
+}
+
+// Gaussian blur (horizontal or vertical based on texel_size direction)
+@fragment
+fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
+    let tex_offset = vec2<f32>(params.texel_size_x, params.texel_size_y);
+    // 5-tap Gaussian kernel: [0.227, 0.194, 0.122, 0.054, 0.016]
+    var result = textureSample(src, src_samp, in.uv).rgb * 0.227;
+    result += textureSample(src, src_samp, in.uv + tex_offset * 1.0).rgb * 0.194;
+    result += textureSample(src, src_samp, in.uv - tex_offset * 1.0).rgb * 0.194;
+    result += textureSample(src, src_samp, in.uv + tex_offset * 2.0).rgb * 0.122;
+    result += textureSample(src, src_samp, in.uv - tex_offset * 2.0).rgb * 0.122;
+    result += textureSample(src, src_samp, in.uv + tex_offset * 3.0).rgb * 0.054;
+    result += textureSample(src, src_samp, in.uv - tex_offset * 3.0).rgb * 0.054;
+    result += textureSample(src, src_samp, in.uv + tex_offset * 4.0).rgb * 0.016;
+    result += textureSample(src, src_samp, in.uv - tex_offset * 4.0).rgb * 0.016;
+    return vec4<f32>(result, 1.0);
+}
+
+// Composite: add bloom on top of scene
+@fragment
+fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
+    let scene = textureSample(src, src_samp, in.uv).rgb;
+    return vec4<f32>(scene, 1.0);
+}
+"#;
+
+// Bloom composite shader (needs two textures)
+const BLOOM_COMPOSITE_SHADER: &str = r#"
+struct BloomParams {
+    threshold: f32,
+    intensity: f32,
+    texel_size_x: f32,
+    texel_size_y: f32,
+};
+
+@group(0) @binding(0) var scene_tex: texture_2d<f32>;
+@group(0) @binding(1) var scene_samp: sampler;
+@group(0) @binding(2) var<uniform> params: BloomParams;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    var out: VsOut;
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    out.position = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+    out.uv = vec2<f32>(uv.x, 1.0 - uv.y);
+    return out;
+}
+
+@fragment
+fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
+    let scene = textureSample(scene_tex, scene_samp, in.uv).rgb;
+    let bloom = textureSample(bloom_tex, scene_samp, in.uv).rgb;
+    let result = scene + bloom * params.intensity;
+    return vec4<f32>(result, 1.0);
+}
+"#;
+
+// FrameUniforms: 192 bytes — matches WGSL layout exactly
+// view_proj:       64 bytes (mat4x4)
+// camera_pos:      16 bytes (vec4)
+// light_dir:       16 bytes (vec4)
+// light_color:     16 bytes (vec4)
+// ambient:         16 bytes (vec4)
+// light_view_proj: 64 bytes (mat4x4)
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct FrameUniforms {
@@ -149,6 +312,24 @@ struct FrameUniforms {
     light_dir: [f32; 4],
     light_color: [f32; 4],
     ambient: [f32; 4],
+    light_view_proj: [[f32; 4]; 4],
+}
+
+// LightUniforms: for shadow depth pass
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightUniforms {
+    light_view_proj: [[f32; 4]; 4],
+}
+
+// BloomParams: matches bloom shader uniform
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct BloomParams {
+    threshold: f32,
+    intensity: f32,
+    texel_size_x: f32,
+    texel_size_y: f32,
 }
 
 // ObjectUniforms: 160 bytes — matches WGSL layout exactly
@@ -200,6 +381,8 @@ struct Gpu {
     scfg: wgpu::SurfaceConfiguration,
 }
 
+const SHADOW_MAP_SIZE: u32 = 1024;
+
 struct Scene3D {
     pipe: wgpu::RenderPipeline,
     frame_bgl: wgpu::BindGroupLayout,
@@ -218,31 +401,73 @@ struct Scene3D {
     vh: u32,
     // Sky rendering
     sky_pipe: wgpu::RenderPipeline,
+    #[allow(dead_code)]
     sky_bgl: wgpu::BindGroupLayout,
     sky_ub: wgpu::Buffer,
     sky_bg: wgpu::BindGroup,
+    // Shadow mapping
+    shadow_pipe: wgpu::RenderPipeline,
+    shadow_bgl: wgpu::BindGroupLayout,
+    shadow_depth_view: wgpu::TextureView,
+    shadow_depth_tex_view: wgpu::TextureView, // for sampling in PBR shader
+    shadow_sampler: wgpu::Sampler,
+    light_ub: wgpu::Buffer,
+    // Bloom post-process
+    bloom_extract_pipe: wgpu::RenderPipeline,
+    bloom_blur_pipe: wgpu::RenderPipeline,
+    bloom_composite_pipe: wgpu::RenderPipeline,
+    bloom_bgl: wgpu::BindGroupLayout,
+    bloom_composite_bgl: wgpu::BindGroupLayout,
+    bloom_params_ub: wgpu::Buffer,
+    bloom_sampler: wgpu::Sampler,
+    // Bloom intermediate textures (half-res)
+    bloom_tex_a: wgpu::Texture,
+    bloom_view_a: wgpu::TextureView,
+    bloom_tex_b: wgpu::Texture,
+    bloom_view_b: wgpu::TextureView,
+    // Full-res copy of scene for bloom composite (read scene, write to color)
+    scene_copy_tex: wgpu::Texture,
+    scene_copy_view: wgpu::TextureView,
 }
 
 impl Scene3D {
     fn new(dev: &wgpu::Device) -> Self {
         let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
+            label: Some("pbr_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
 
-        // Group 0: FrameUniforms
+        // Group 0: FrameUniforms + shadow map + shadow sampler
         let frame_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
 
         // Group 1: ObjectUniforms
@@ -265,17 +490,18 @@ impl Scene3D {
             bind_group_layouts: &[&frame_bgl, &object_bgl],
             ..Default::default()
         });
+        let vb_layout = wgpu::VertexBufferLayout {
+            array_stride: 32, // 3+3+2 floats * 4 bytes = 32
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2],
+        };
         let pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
+            label: Some("pbr_pipe"),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
                 module: &sh,
                 entry_point: Some("vs_main"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 32, // 3+3+2 floats * 4 bytes = 32
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2],
-                }],
+                buffers: &[vb_layout.clone()],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -317,6 +543,97 @@ impl Scene3D {
             mapped_at_creation: false,
         });
 
+        // --- Shadow map pipeline ---
+        let shadow_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow_shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()),
+        });
+        // Shadow bind group 0: LightUniforms
+        let shadow_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let shadow_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow_pl"),
+            bind_group_layouts: &[&shadow_bgl, &object_bgl],
+            ..Default::default()
+        });
+        let shadow_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow_pipe"),
+            layout: Some(&shadow_pl),
+            vertex: wgpu::VertexState {
+                module: &shadow_sh,
+                entry_point: Some("vs_shadow"),
+                buffers: &[vb_layout],
+                compilation_options: Default::default(),
+            },
+            fragment: None, // depth-only pass
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Front), // front-face culling reduces shadow acne
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let light_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light_ub"),
+            size: std::mem::size_of::<LightUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Shadow depth texture
+        let shadow_tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow_depth"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_depth_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("shadow_depth_render"),
+            ..Default::default()
+        });
+        let shadow_depth_tex_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("shadow_depth_sample"),
+            ..Default::default()
+        });
+        let shadow_sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow_sampler"),
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         // --- Sky pipeline ---
         let sky_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky_shader"),
@@ -346,7 +663,7 @@ impl Scene3D {
             vertex: wgpu::VertexState {
                 module: &sky_sh,
                 entry_point: Some("vs"),
-                buffers: &[], // fullscreen triangle, no vertex buffers
+                buffers: &[],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -361,10 +678,10 @@ impl Scene3D {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None, // fullscreen triangle
+                cull_mode: None,
                 ..Default::default()
             },
-            depth_stencil: None, // sky has no depth
+            depth_stencil: None,
             multisample: wgpu::MultisampleState {
                 count: 1,
                 mask: !0,
@@ -388,9 +705,197 @@ impl Scene3D {
             }],
         });
 
+        // --- Bloom pipelines (fragment-based) ---
+        let bloom_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bloom_shader"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_EXTRACT_SHADER.into()),
+        });
+        let bloom_composite_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bloom_composite_shader"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_COMPOSITE_SHADER.into()),
+        });
+        // Bloom bind group: texture + sampler + params uniform
+        let bloom_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        // Bloom composite bind group: scene tex + sampler + params + bloom tex
+        let bloom_composite_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom_composite_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bloom_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bloom_pl"),
+            bind_group_layouts: &[&bloom_bgl],
+            ..Default::default()
+        });
+        let bloom_composite_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bloom_composite_pl"),
+            bind_group_layouts: &[&bloom_composite_bgl],
+            ..Default::default()
+        });
+        let bloom_target = wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let bloom_extract_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bloom_extract"),
+            layout: Some(&bloom_pl),
+            vertex: wgpu::VertexState {
+                module: &bloom_sh,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_sh,
+                entry_point: Some("fs_extract"),
+                targets: &[Some(bloom_target.clone())],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let bloom_blur_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bloom_blur"),
+            layout: Some(&bloom_pl),
+            vertex: wgpu::VertexState {
+                module: &bloom_sh,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_sh,
+                entry_point: Some("fs_blur"),
+                targets: &[Some(bloom_target.clone())],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let bloom_composite_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bloom_composite"),
+            layout: Some(&bloom_composite_pl),
+            vertex: wgpu::VertexState {
+                module: &bloom_composite_sh,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_composite_sh,
+                entry_point: Some("fs_composite"),
+                targets: &[Some(bloom_target)],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let bloom_params_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bloom_params"),
+            size: std::mem::size_of::<BloomParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bloom_sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bloom_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
         let (ct, cv, dv) = Self::make_rt(dev, 800, 600);
+        let (ba, bva, bb, bvb) = Self::make_bloom_rt(dev, 400, 300);
+        let (sct, scv) = Self::make_copy_rt(dev, 800, 600);
         Self {
             pipe,
             frame_bgl,
@@ -411,6 +916,25 @@ impl Scene3D {
             sky_bgl,
             sky_ub,
             sky_bg,
+            shadow_pipe,
+            shadow_bgl,
+            shadow_depth_view,
+            shadow_depth_tex_view,
+            shadow_sampler,
+            light_ub,
+            bloom_extract_pipe,
+            bloom_blur_pipe,
+            bloom_composite_pipe,
+            bloom_bgl,
+            bloom_composite_bgl,
+            bloom_params_ub,
+            bloom_sampler,
+            bloom_tex_a: ba,
+            bloom_view_a: bva,
+            bloom_tex_b: bb,
+            bloom_view_b: bvb,
+            scene_copy_tex: sct,
+            scene_copy_view: scv,
         }
     }
     fn make_rt(
@@ -451,6 +975,55 @@ impl Scene3D {
         });
         (c, cv, dt.create_view(&Default::default()))
     }
+    fn make_bloom_rt(
+        d: &wgpu::Device,
+        w: u32,
+        h: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let make = |label| {
+            let t = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            (t, v)
+        };
+        let (ta, va) = make("bloom_a");
+        let (tb, vb) = make("bloom_b");
+        (ta, va, tb, vb)
+    }
+    fn make_copy_rt(d: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let t = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene_copy"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let v = t.create_view(&Default::default());
+        (t, v)
+    }
     fn resize(&mut self, d: &wgpu::Device, w: u32, h: u32) {
         if w > 0 && h > 0 && (w != self.vw || h != self.vh) {
             let (c, v, dv) = Self::make_rt(d, w, h);
@@ -459,6 +1032,16 @@ impl Scene3D {
             self.depth_view = dv;
             self.vw = w;
             self.vh = h;
+            // Resize bloom textures (half-res)
+            let (ba, bva, bb, bvb) = Self::make_bloom_rt(d, w / 2, h / 2);
+            self.bloom_tex_a = ba;
+            self.bloom_view_a = bva;
+            self.bloom_tex_b = bb;
+            self.bloom_view_b = bvb;
+            // Resize scene copy texture
+            let (sct, scv) = Self::make_copy_rt(d, w, h);
+            self.scene_copy_tex = sct;
+            self.scene_copy_view = scv;
         }
     }
     fn draw(
@@ -490,13 +1073,27 @@ impl Scene3D {
             }
         };
 
-        // Write FrameUniforms
+        // Compute light-space view-projection for shadow map (orthographic around scene)
+        let light_dir = Vec3::new(light_dir_vec[0], light_dir_vec[1], light_dir_vec[2]).normalize();
+        let light_pos = -light_dir * 20.0;
+        let light_view = Mat4::look_at_rh(light_pos, Vec3::ZERO, Vec3::Y);
+        let light_proj = Mat4::orthographic_rh(-15.0, 15.0, -15.0, 15.0, 0.1, 50.0);
+        let light_view_proj = light_proj * light_view;
+
+        // Write LightUniforms for shadow pass
+        let light_uniforms = LightUniforms {
+            light_view_proj: light_view_proj.to_cols_array_2d(),
+        };
+        q.write_buffer(&self.light_ub, 0, bytemuck::bytes_of(&light_uniforms));
+
+        // Write FrameUniforms (includes light_view_proj for shadow sampling in PBR shader)
         let frame_uniforms = FrameUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0],
             light_dir: light_dir_vec,
             light_color: light_color_vec,
             ambient: [0.15, 0.15, 0.2, 1.0],
+            light_view_proj: light_view_proj.to_cols_array_2d(),
         };
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
 
@@ -514,7 +1111,153 @@ impl Scene3D {
         };
         q.write_buffer(&self.sky_ub, 0, bytemuck::bytes_of(&sky_uniforms));
 
-        // --- Sky pass: render fullscreen sky (color only, no depth) ---
+        // Query ECS entities with MeshRenderer + Transform
+        let mut mq = QueryState::<(&MeshRenderer, &Transform)>::new(world);
+        let items: Vec<_> = mq
+            .collect(world)
+            .into_iter()
+            .map(|(m, t)| (m.clone(), *t))
+            .collect();
+
+        // =====================================================================
+        // Pass 1: SHADOW DEPTH — render scene from light's perspective
+        // =====================================================================
+        {
+            let light_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow_light_bg"),
+                layout: &self.shadow_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.light_ub.as_entire_binding(),
+                }],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.shadow_pipe);
+            pass.set_bind_group(0, &light_bg, &[]);
+
+            if !items.is_empty() {
+                for (entity_index, (mr, transform)) in items.iter().enumerate() {
+                    let model = transform.to_matrix();
+                    let normal_mat = model.inverse().transpose();
+                    let mesh_name = mr.mesh.as_str();
+                    let is_floor = mesh_name.contains("plane");
+
+                    let (color, metallic, roughness) = if is_floor {
+                        ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32)
+                    } else {
+                        match entity_index % 5 {
+                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),
+                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),
+                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),
+                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),
+                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),
+                        }
+                    };
+
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color: color,
+                        material_params: [metallic, roughness, 0.0, 0.0],
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    let (vb, ib, cnt) = if is_floor {
+                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else {
+                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..cnt, 0, 0..1);
+                }
+            } else {
+                // Fallback: hardcoded objects for shadow pass
+                let fallback_objects: [(Mat4, [f32; 4], f32, f32, bool); 3] = [
+                    (
+                        Mat4::from_scale(Vec3::new(5.0, 0.05, 5.0)),
+                        [0.2, 0.6, 0.2, 1.0],
+                        0.0,
+                        0.8,
+                        true,
+                    ),
+                    (
+                        Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+                        [0.8, 0.15, 0.15, 1.0],
+                        0.9,
+                        0.1,
+                        false,
+                    ),
+                    (
+                        Mat4::from_translation(Vec3::new(3.0, 0.5, 1.0))
+                            * Mat4::from_scale(Vec3::splat(0.5)),
+                        [0.9, 0.7, 0.1, 1.0],
+                        0.7,
+                        0.2,
+                        false,
+                    ),
+                ];
+                for (model, color, metallic, roughness, is_plane) in &fallback_objects {
+                    let normal_mat = model.inverse().transpose();
+                    let obj_uniforms = ObjectUniforms {
+                        model: model.to_cols_array_2d(),
+                        normal_matrix: normal_mat.to_cols_array_2d(),
+                        base_color: *color,
+                        material_params: [*metallic, *roughness, 0.0, 0.0],
+                    };
+                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::bytes_of(&obj_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &self.object_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: obj_ub.as_entire_binding(),
+                        }],
+                    });
+                    pass.set_bind_group(1, &obj_bg, &[]);
+                    let (vb, ib, cnt) = if *is_plane {
+                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else {
+                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
+                    };
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..cnt, 0, 0..1);
+                }
+            }
+        }
+
+        // =====================================================================
+        // Pass 2: SKY — fullscreen triangle, color only, no depth
+        // =====================================================================
         {
             let mut sky_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky_pass"),
@@ -537,28 +1280,32 @@ impl Scene3D {
             });
             sky_pass.set_pipeline(&self.sky_pipe);
             sky_pass.set_bind_group(0, &self.sky_bg, &[]);
-            sky_pass.draw(0..3, 0..1); // fullscreen triangle
+            sky_pass.draw(0..3, 0..1);
         }
 
-        // Create frame bind group
+        // Create frame bind group (includes shadow map texture + comparison sampler)
         let frame_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame_bg"),
             layout: &self.frame_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.frame_ub.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_ub.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.shadow_depth_tex_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+            ],
         });
 
-        // Query ECS entities with MeshRenderer + Transform
-        let mut mq = QueryState::<(&MeshRenderer, &Transform)>::new(world);
-        let items: Vec<_> = mq
-            .collect(world)
-            .into_iter()
-            .map(|(m, t)| (m.clone(), *t))
-            .collect();
-
-        // --- Scene pass: render geometry on top of sky (LoadOp::Load preserves sky) ---
+        // =====================================================================
+        // Pass 3: SCENE — PBR geometry on top of sky, with shadow mapping
+        // =====================================================================
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene_pass"),
@@ -585,14 +1332,13 @@ impl Scene3D {
             pass.set_bind_group(0, &frame_bg, &[]);
 
             if !items.is_empty() {
-                // Render ECS entities with varied PBR materials (TASK 4)
+                // Render ECS entities with varied PBR materials
                 for (entity_index, (mr, transform)) in items.iter().enumerate() {
                     let model = transform.to_matrix();
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
                     let is_floor = mesh_name.contains("plane");
 
-                    // TASK 4: Varied materials
                     let (color, metallic, roughness) = if is_floor {
                         ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32) // Floor: matte green
                     } else {
@@ -635,7 +1381,7 @@ impl Scene3D {
                     pass.draw_indexed(0..cnt, 0, 0..1);
                 }
             } else {
-                // Fallback: hardcoded cubes if no ECS entities have MeshRenderer
+                // Fallback: hardcoded objects if no ECS entities have MeshRenderer
                 let fallback_objects: [(Mat4, [f32; 4], f32, f32, bool); 3] = [
                     (
                         Mat4::from_scale(Vec3::new(5.0, 0.05, 5.0)),
@@ -692,6 +1438,225 @@ impl Scene3D {
                     pass.draw_indexed(0..cnt, 0, 0..1);
                 }
             }
+        }
+
+        // =====================================================================
+        // Pass 4-6: BLOOM POST-PROCESS — extract, blur, composite
+        // =====================================================================
+        let bloom_w = (self.vw / 2).max(1);
+        let bloom_h = (self.vh / 2).max(1);
+
+        // Step 4: Extract bright pixels from scene color into bloom_tex_a (half-res)
+        {
+            let bp = BloomParams {
+                threshold: 0.8,
+                intensity: 0.3,
+                texel_size_x: 0.0,
+                texel_size_y: 0.0,
+            };
+            q.write_buffer(&self.bloom_params_ub, 0, bytemuck::bytes_of(&bp));
+
+            let extract_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom_extract_bg"),
+                layout: &self.bloom_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.color_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.bloom_params_ub.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bloom_extract"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.bloom_view_a,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.bloom_extract_pipe);
+            pass.set_bind_group(0, &extract_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Step 5: Horizontal Gaussian blur (bloom_tex_a -> bloom_tex_b)
+        {
+            let bp = BloomParams {
+                threshold: 0.8,
+                intensity: 0.3,
+                texel_size_x: 1.0 / bloom_w as f32,
+                texel_size_y: 0.0,
+            };
+            q.write_buffer(&self.bloom_params_ub, 0, bytemuck::bytes_of(&bp));
+
+            let blur_h_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom_blur_h_bg"),
+                layout: &self.bloom_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.bloom_view_a),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.bloom_params_ub.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bloom_blur_h"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.bloom_view_b,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.bloom_blur_pipe);
+            pass.set_bind_group(0, &blur_h_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Step 6: Vertical Gaussian blur (bloom_tex_b -> bloom_tex_a)
+        {
+            let bp = BloomParams {
+                threshold: 0.8,
+                intensity: 0.3,
+                texel_size_x: 0.0,
+                texel_size_y: 1.0 / bloom_h as f32,
+            };
+            q.write_buffer(&self.bloom_params_ub, 0, bytemuck::bytes_of(&bp));
+
+            let blur_v_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom_blur_v_bg"),
+                layout: &self.bloom_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.bloom_view_b),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.bloom_params_ub.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bloom_blur_v"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.bloom_view_a,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.bloom_blur_pipe);
+            pass.set_bind_group(0, &blur_v_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Step 7: Composite — copy scene to scene_copy_tex, then blend scene + bloom into color_view
+        // We must copy first because we cannot read and write color_tex simultaneously.
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.color_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.scene_copy_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.vw,
+                height: self.vh,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        {
+            let bp = BloomParams {
+                threshold: 0.8,
+                intensity: 0.3,
+                texel_size_x: 0.0,
+                texel_size_y: 0.0,
+            };
+            q.write_buffer(&self.bloom_params_ub, 0, bytemuck::bytes_of(&bp));
+
+            let composite_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom_composite_bg"),
+                layout: &self.bloom_composite_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.scene_copy_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.bloom_params_ub.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.bloom_view_a),
+                    },
+                ],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bloom_composite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.bloom_composite_pipe);
+            pass.set_bind_group(0, &composite_bg, &[]);
+            pass.draw(0..3, 0..1);
         }
     }
     fn make_cube(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
@@ -1165,6 +2130,55 @@ fn color32_from_linear_rgba(color: [f32; 4]) -> Color32 {
     )
 }
 
+fn apply_forge_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    let mut v = egui::Visuals::dark();
+
+    // Airbnb-inspired dark palette
+    v.window_fill = egui::Color32::from_rgb(21, 22, 26);
+    v.panel_fill = egui::Color32::from_rgb(28, 29, 34);
+    v.faint_bg_color = egui::Color32::from_rgb(36, 37, 43);
+    v.extreme_bg_color = egui::Color32::from_rgb(21, 22, 26);
+    v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(36, 37, 43);
+    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(44, 45, 52);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(55, 58, 68);
+    v.widgets.active.bg_fill = egui::Color32::from_rgb(79, 140, 255);
+    v.selection.bg_fill = egui::Color32::from_rgb(79, 140, 255);
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(107, 160, 255));
+
+    // Text colors
+    v.widgets.noninteractive.fg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(155, 155, 167));
+    v.widgets.inactive.fg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 232, 237));
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 255, 255));
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+
+    // Rounded corners (modern feel)
+    v.window_corner_radius = egui::CornerRadius::same(6);
+    v.menu_corner_radius = egui::CornerRadius::same(8);
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
+    v.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(4);
+
+    // Subtle borders
+    v.widgets.noninteractive.bg_stroke =
+        egui::Stroke::new(0.5, egui::Color32::from_rgb(42, 43, 50));
+    v.widgets.inactive.bg_stroke =
+        egui::Stroke::new(0.5, egui::Color32::from_rgb(54, 55, 64));
+
+    style.visuals = v;
+
+    // Generous spacing
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.indent = 18.0;
+    style.spacing.window_margin = egui::Margin::same(12);
+
+    ctx.set_style(style);
+}
+
 struct App {
     win: Option<Arc<Window>>,
     gpu: Option<Gpu>,
@@ -1382,6 +2396,7 @@ impl ApplicationHandler for App {
             surf: sf,
             scfg: sc,
         });
+        apply_forge_theme(&self.ectx);
         self.win = Some(w);
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {

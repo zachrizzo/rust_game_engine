@@ -12,6 +12,8 @@ forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
 forge-asset = { workspace = true }
 forge-input = { workspace = true }
+forge-terrain = { workspace = true }
+forge-atmosphere = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
 egui = { workspace = true }

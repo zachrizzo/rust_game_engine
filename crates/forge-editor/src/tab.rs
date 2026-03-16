@@ -17,6 +17,8 @@ pub enum EditorTab {
     Console,
     /// Performance profiler (frame times, draw calls, etc.).
     Profiler,
+    /// Environment settings (sky, fog, ambient).
+    Environment,
 }
 
 impl EditorTab {
@@ -29,6 +31,7 @@ impl EditorTab {
             Self::AssetBrowser => "Asset Browser",
             Self::Console => "Console",
             Self::Profiler => "Profiler",
+            Self::Environment => "Environment",
         }
     }
 
@@ -41,6 +44,7 @@ impl EditorTab {
             Self::AssetBrowser,
             Self::Console,
             Self::Profiler,
+            Self::Environment,
         ]
     }
 }
@@ -57,13 +61,14 @@ mod tests {
 
     #[test]
     fn test_all_tabs() {
-        assert_eq!(EditorTab::all().len(), 6);
+        assert_eq!(EditorTab::all().len(), 7);
     }
 
     #[test]
     fn test_labels() {
         assert_eq!(EditorTab::Viewport.label(), "Viewport");
         assert_eq!(EditorTab::Console.label(), "Console");
+        assert_eq!(EditorTab::Environment.label(), "Environment");
     }
 
     #[test]
