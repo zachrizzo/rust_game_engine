@@ -3,7 +3,7 @@
 use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
-use forge_physics::{Collider, ColliderShape, RigidBody};
+use forge_physics::{Collider, ColliderShape, RigidBody, RigidBodyType};
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, Projection, SpotLight};
 use forge_scene::EntityName;
 use forge_scripting::Script;
@@ -61,15 +61,20 @@ impl InspectorPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, selection: &SelectionState, world: &mut World) {
         match selection.primary() {
             Some(entity) => {
-                // Entity name header
-                if let Some(name) = world.get::<EntityName>(entity) {
-                    ui.heading(&name.0);
-                } else {
-                    ui.heading(format!("Entity {:?}", entity));
+                // Entity name header — editable
+                let mut entity_name = world
+                    .get::<EntityName>(entity)
+                    .map(|n| n.0.clone())
+                    .unwrap_or_else(|| format!("Entity {:?}", entity));
+                let name_response = ui.text_edit_singleline(&mut entity_name);
+                if name_response.changed() {
+                    if let Some(n) = world.get_mut::<EntityName>(entity) {
+                        n.0 = entity_name;
+                    }
                 }
                 ui.separator();
 
-                // Transform component
+                // ── Transform component ────────────────────────────────────
                 if world.has::<Transform>(entity) {
                     let mut changed = false;
                     let mut pos = [0.0f32; 3];
@@ -114,24 +119,47 @@ impl InspectorPanel {
                     }
                 }
 
-                // Camera component
+                // ── Camera component ───────────────────────────────────────
                 if world.has::<Camera>(entity) {
-                    let mut proj_type_str = String::new();
+                    let mut proj_type_idx: usize = 0; // 0 = Perspective, 1 = Orthographic
                     let mut fov_deg = 45.0f32;
+                    let mut near = 0.1f32;
+                    let mut far = 1000.0f32;
+                    let mut is_active = true;
+                    let mut clear_color = [0.1f32, 0.1, 0.1];
+                    let mut clear_alpha = 1.0f32;
+                    // Ortho fields
+                    let mut ortho_left = -10.0f32;
+                    let mut ortho_right = 10.0f32;
+                    let mut ortho_bottom = -10.0f32;
+                    let mut ortho_top = 10.0f32;
 
                     if let Some(cam) = world.get::<Camera>(entity) {
+                        is_active = cam.is_active;
+                        clear_color = [cam.clear_color[0], cam.clear_color[1], cam.clear_color[2]];
+                        clear_alpha = cam.clear_color[3];
                         match cam.projection {
-                            Projection::Perspective { fov, .. } => {
-                                proj_type_str = "Perspective".to_string();
+                            Projection::Perspective { fov, near: n, far: f } => {
+                                proj_type_idx = 0;
                                 fov_deg = fov.to_degrees();
+                                near = n;
+                                far = f;
                             }
-                            Projection::Orthographic { .. } => {
-                                proj_type_str = "Orthographic".to_string();
+                            Projection::Orthographic {
+                                left: l, right: r, bottom: b, top: t, near: n, far: f,
+                            } => {
+                                proj_type_idx = 1;
+                                ortho_left = l;
+                                ortho_right = r;
+                                ortho_bottom = b;
+                                ortho_top = t;
+                                near = n;
+                                far = f;
                             }
                         }
                     }
 
-                    let mut fov_changed = false;
+                    let mut cam_changed = false;
                     let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_CAMERA, "*");
@@ -144,28 +172,112 @@ impl InspectorPanel {
                         .id_salt("camera_section")
                         .default_open(true)
                         .show(ui, |ui| {
+                            // Active toggle
                             ui.horizontal(|ui| {
-                                ui.label("Projection:");
-                                ui.label(&proj_type_str);
+                                ui.label("Active");
+                                cam_changed |= ui.checkbox(&mut is_active, "").changed();
                             });
-                            if proj_type_str == "Perspective" {
+
+                            // Projection type dropdown
+                            let proj_label = match proj_type_idx {
+                                0 => "Perspective",
+                                _ => "Orthographic",
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label("Projection");
+                                egui::ComboBox::from_id_salt("cam_proj_type")
+                                    .selected_text(proj_label)
+                                    .show_ui(ui, |ui| {
+                                        cam_changed |= ui
+                                            .selectable_value(&mut proj_type_idx, 0, "Perspective")
+                                            .changed();
+                                        cam_changed |= ui
+                                            .selectable_value(&mut proj_type_idx, 1, "Orthographic")
+                                            .changed();
+                                    });
+                            });
+
+                            if proj_type_idx == 0 {
+                                // Perspective fields
                                 ui.horizontal(|ui| {
                                     ui.label("FOV");
-                                    fov_changed = ui
+                                    cam_changed |= ui
                                         .add(
                                             egui::Slider::new(&mut fov_deg, 10.0..=120.0)
                                                 .suffix("deg"),
                                         )
                                         .changed();
                                 });
+                            } else {
+                                // Orthographic fields
+                                ui.horizontal(|ui| {
+                                    ui.label("Left");
+                                    cam_changed |= ui
+                                        .add(egui::DragValue::new(&mut ortho_left).speed(0.1))
+                                        .changed();
+                                    ui.label("Right");
+                                    cam_changed |= ui
+                                        .add(egui::DragValue::new(&mut ortho_right).speed(0.1))
+                                        .changed();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Bottom");
+                                    cam_changed |= ui
+                                        .add(egui::DragValue::new(&mut ortho_bottom).speed(0.1))
+                                        .changed();
+                                    ui.label("Top");
+                                    cam_changed |= ui
+                                        .add(egui::DragValue::new(&mut ortho_top).speed(0.1))
+                                        .changed();
+                                });
                             }
+
+                            ui.horizontal(|ui| {
+                                ui.label("Near");
+                                cam_changed |= ui
+                                    .add(egui::DragValue::new(&mut near).speed(0.01).range(0.001..=f32::MAX))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Far");
+                                cam_changed |= ui
+                                    .add(egui::DragValue::new(&mut far).speed(1.0).range(0.01..=f32::MAX))
+                                    .changed();
+                            });
+
+                            // Clear color
+                            ui.horizontal(|ui| {
+                                ui.label("Clear Color");
+                                cam_changed |= ui.color_edit_button_rgb(&mut clear_color).changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Clear Alpha");
+                                cam_changed |= ui
+                                    .add(egui::DragValue::new(&mut clear_alpha).speed(0.01).range(0.0..=1.0))
+                                    .changed();
+                            });
                         });
 
-                    if fov_changed {
+                    if cam_changed {
                         if let Some(cam) = world.get_mut::<Camera>(entity) {
-                            if let Projection::Perspective { ref mut fov, .. } = cam.projection {
-                                *fov = fov_deg.to_radians();
-                            }
+                            cam.is_active = is_active;
+                            cam.clear_color = [clear_color[0], clear_color[1], clear_color[2], clear_alpha];
+                            cam.projection = if proj_type_idx == 0 {
+                                Projection::Perspective {
+                                    fov: fov_deg.to_radians(),
+                                    near,
+                                    far,
+                                }
+                            } else {
+                                Projection::Orthographic {
+                                    left: ortho_left,
+                                    right: ortho_right,
+                                    bottom: ortho_bottom,
+                                    top: ortho_top,
+                                    near,
+                                    far,
+                                }
+                            };
                         }
                     }
                     if remove {
@@ -173,18 +285,16 @@ impl InspectorPanel {
                     }
                 }
 
-                // MeshRenderer component
+                // ── MeshRenderer component ─────────────────────────────────
                 if world.has::<MeshRenderer>(entity) {
-                    let mesh_name;
-                    let mat_name;
+                    let mut mesh_name = String::new();
+                    let mut mat_name = String::new();
                     if let Some(mr) = world.get::<MeshRenderer>(entity) {
                         mesh_name = mr.mesh.clone();
                         mat_name = mr.material.clone().unwrap_or_default();
-                    } else {
-                        mesh_name = String::new();
-                        mat_name = String::new();
                     }
 
+                    let mut mesh_changed = false;
                     let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_MESH, "*");
@@ -198,30 +308,43 @@ impl InspectorPanel {
                         .default_open(true)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Mesh:");
-                                ui.label(&mesh_name);
+                                ui.label("Mesh");
+                                mesh_changed |= ui
+                                    .text_edit_singleline(&mut mesh_name)
+                                    .changed();
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Material:");
-                                ui.label(if mat_name.is_empty() {
-                                    "(none)"
-                                } else {
-                                    &mat_name
-                                });
+                                ui.label("Material");
+                                mesh_changed |= ui
+                                    .text_edit_singleline(&mut mat_name)
+                                    .changed();
                             });
                         });
+
+                    if mesh_changed {
+                        if let Some(mr) = world.get_mut::<MeshRenderer>(entity) {
+                            mr.mesh = mesh_name;
+                            mr.material = if mat_name.is_empty() {
+                                None
+                            } else {
+                                Some(mat_name)
+                            };
+                        }
+                    }
                     if remove {
                         world.remove::<MeshRenderer>(entity);
                     }
                 }
 
-                // DirectionalLight component
+                // ── DirectionalLight component ─────────────────────────────
                 if world.has::<DirectionalLight>(entity) {
                     let mut color = [1.0f32; 3];
                     let mut intensity = 1.0f32;
+                    let mut shadows = true;
                     if let Some(dl) = world.get::<DirectionalLight>(entity) {
                         color = dl.color;
                         intensity = dl.intensity;
+                        shadows = dl.shadows;
                     }
 
                     let mut light_changed = false;
@@ -247,12 +370,17 @@ impl InspectorPanel {
                                     .add(egui::DragValue::new(&mut intensity).speed(0.01))
                                     .changed();
                             });
+                            ui.horizontal(|ui| {
+                                ui.label("Shadows");
+                                light_changed |= ui.checkbox(&mut shadows, "").changed();
+                            });
                         });
 
                     if light_changed {
                         if let Some(dl) = world.get_mut::<DirectionalLight>(entity) {
                             dl.color = color;
                             dl.intensity = intensity;
+                            dl.shadows = shadows;
                         }
                     }
                     if remove {
@@ -260,7 +388,7 @@ impl InspectorPanel {
                     }
                 }
 
-                // PointLight component
+                // ── PointLight component ───────────────────────────────────
                 if world.has::<PointLight>(entity) {
                     let mut color = [1.0f32; 3];
                     let mut intensity = 100.0f32;
@@ -314,15 +442,19 @@ impl InspectorPanel {
                     }
                 }
 
-                // SpotLight component
+                // ── SpotLight component ────────────────────────────────────
                 if world.has::<SpotLight>(entity) {
                     let mut color = [1.0f32; 3];
                     let mut intensity = 200.0f32;
                     let mut range = 30.0f32;
+                    let mut inner_angle_deg = 30.0f32;
+                    let mut outer_angle_deg = 45.0f32;
                     if let Some(sl) = world.get::<SpotLight>(entity) {
                         color = sl.color;
                         intensity = sl.intensity;
                         range = sl.range;
+                        inner_angle_deg = sl.inner_angle.to_degrees();
+                        outer_angle_deg = sl.outer_angle.to_degrees();
                     }
 
                     let mut light_changed = false;
@@ -354,6 +486,28 @@ impl InspectorPanel {
                                     .add(egui::DragValue::new(&mut range).speed(0.5))
                                     .changed();
                             });
+                            ui.horizontal(|ui| {
+                                ui.label("Inner Angle");
+                                light_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut inner_angle_deg)
+                                            .speed(0.5)
+                                            .range(0.0..=180.0)
+                                            .suffix("deg"),
+                                    )
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Outer Angle");
+                                light_changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut outer_angle_deg)
+                                            .speed(0.5)
+                                            .range(0.0..=180.0)
+                                            .suffix("deg"),
+                                    )
+                                    .changed();
+                            });
                         });
 
                     if light_changed {
@@ -361,6 +515,8 @@ impl InspectorPanel {
                             sl.color = color;
                             sl.intensity = intensity;
                             sl.range = range;
+                            sl.inner_angle = inner_angle_deg.to_radians();
+                            sl.outer_angle = outer_angle_deg.to_radians();
                         }
                     }
                     if remove {
@@ -368,19 +524,29 @@ impl InspectorPanel {
                     }
                 }
 
-                // RigidBody component
+                // ── RigidBody component ────────────────────────────────────
                 if world.has::<RigidBody>(entity) {
-                    let mut remove = false;
-                    let body_type_str;
-                    let mass_str;
+                    let mut body_type_idx: usize = 0;
+                    let mut mass = 1.0f32;
+                    let mut linear_damping = 0.0f32;
+                    let mut angular_damping = 0.0f32;
+                    let mut gravity_scale = 1.0f32;
+
                     if let Some(rb) = world.get::<RigidBody>(entity) {
-                        body_type_str = format!("{:?}", rb.body_type);
-                        mass_str = format!("{:.2}", rb.mass);
-                    } else {
-                        body_type_str = String::new();
-                        mass_str = String::new();
+                        body_type_idx = match rb.body_type {
+                            RigidBodyType::Dynamic => 0,
+                            RigidBodyType::Fixed => 1,
+                            RigidBodyType::KinematicPositionBased => 2,
+                            RigidBodyType::KinematicVelocityBased => 3,
+                        };
+                        mass = rb.mass;
+                        linear_damping = rb.linear_damping;
+                        angular_damping = rb.angular_damping;
+                        gravity_scale = rb.gravity_scale;
                     }
 
+                    let mut rb_changed = false;
+                    let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_PHYSICS, "*");
                         ui.strong("RigidBody");
@@ -392,61 +558,128 @@ impl InspectorPanel {
                         .id_salt("rigidbody_section")
                         .default_open(true)
                         .show(ui, |ui| {
+                            // Body type dropdown
+                            let body_type_label = match body_type_idx {
+                                0 => "Dynamic",
+                                1 => "Fixed",
+                                2 => "KinematicPosition",
+                                3 => "KinematicVelocity",
+                                _ => "Unknown",
+                            };
                             ui.horizontal(|ui| {
-                                ui.label("Body Type:");
-                                ui.label(&body_type_str);
+                                ui.label("Body Type");
+                                egui::ComboBox::from_id_salt("rb_body_type")
+                                    .selected_text(body_type_label)
+                                    .show_ui(ui, |ui| {
+                                        rb_changed |= ui
+                                            .selectable_value(&mut body_type_idx, 0, "Dynamic")
+                                            .changed();
+                                        rb_changed |= ui
+                                            .selectable_value(&mut body_type_idx, 1, "Fixed")
+                                            .changed();
+                                        rb_changed |= ui
+                                            .selectable_value(
+                                                &mut body_type_idx,
+                                                2,
+                                                "KinematicPosition",
+                                            )
+                                            .changed();
+                                        rb_changed |= ui
+                                            .selectable_value(
+                                                &mut body_type_idx,
+                                                3,
+                                                "KinematicVelocity",
+                                            )
+                                            .changed();
+                                    });
                             });
                             ui.horizontal(|ui| {
-                                ui.label("Mass:");
-                                ui.label(&mass_str);
+                                ui.label("Mass");
+                                rb_changed |= ui
+                                    .add(egui::DragValue::new(&mut mass).speed(0.1).range(0.0..=f32::MAX))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Linear Damping");
+                                rb_changed |= ui
+                                    .add(egui::DragValue::new(&mut linear_damping).speed(0.01).range(0.0..=f32::MAX))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Angular Damping");
+                                rb_changed |= ui
+                                    .add(egui::DragValue::new(&mut angular_damping).speed(0.01).range(0.0..=f32::MAX))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Gravity Scale");
+                                rb_changed |= ui
+                                    .add(egui::DragValue::new(&mut gravity_scale).speed(0.01))
+                                    .changed();
                             });
                         });
+
+                    if rb_changed {
+                        if let Some(rb) = world.get_mut::<RigidBody>(entity) {
+                            rb.body_type = match body_type_idx {
+                                0 => RigidBodyType::Dynamic,
+                                1 => RigidBodyType::Fixed,
+                                2 => RigidBodyType::KinematicPositionBased,
+                                3 => RigidBodyType::KinematicVelocityBased,
+                                _ => RigidBodyType::Dynamic,
+                            };
+                            rb.mass = mass;
+                            rb.linear_damping = linear_damping;
+                            rb.angular_damping = angular_damping;
+                            rb.gravity_scale = gravity_scale;
+                        }
+                    }
                     if remove {
                         world.remove::<RigidBody>(entity);
                     }
                 }
 
-                // Collider component
+                // ── Collider component ─────────────────────────────────────
                 if world.has::<Collider>(entity) {
-                    let mut remove = false;
-                    let shape_str;
-                    let friction_str;
-                    let restitution_str;
-                    let is_sensor;
+                    let mut shape_type_idx: usize = 0; // 0=Ball, 1=Box, 2=Capsule, 3=Cylinder
+                    let mut ball_radius = 0.5f32;
+                    let mut box_half = [0.5f32; 3];
+                    let mut capsule_half_height = 0.5f32;
+                    let mut capsule_radius = 0.5f32;
+                    let mut cylinder_half_height = 0.5f32;
+                    let mut cylinder_radius = 0.5f32;
+                    let mut friction = 0.5f32;
+                    let mut restitution = 0.0f32;
+                    let mut is_sensor = false;
+
                     if let Some(col) = world.get::<Collider>(entity) {
-                        shape_str = match &col.shape {
+                        friction = col.friction;
+                        restitution = col.restitution;
+                        is_sensor = col.is_sensor;
+                        match &col.shape {
                             ColliderShape::Ball { radius } => {
-                                format!("Ball (r={:.2})", radius)
+                                shape_type_idx = 0;
+                                ball_radius = *radius;
                             }
                             ColliderShape::Box { half_extents } => {
-                                format!(
-                                    "Box ({:.2}, {:.2}, {:.2})",
-                                    half_extents.x, half_extents.y, half_extents.z
-                                )
+                                shape_type_idx = 1;
+                                box_half = [half_extents.x, half_extents.y, half_extents.z];
                             }
-                            ColliderShape::Capsule {
-                                half_height,
-                                radius,
-                            } => {
-                                format!("Capsule (h={:.2}, r={:.2})", half_height, radius)
+                            ColliderShape::Capsule { half_height, radius } => {
+                                shape_type_idx = 2;
+                                capsule_half_height = *half_height;
+                                capsule_radius = *radius;
                             }
-                            ColliderShape::Cylinder {
-                                half_height,
-                                radius,
-                            } => {
-                                format!("Cylinder (h={:.2}, r={:.2})", half_height, radius)
+                            ColliderShape::Cylinder { half_height, radius } => {
+                                shape_type_idx = 3;
+                                cylinder_half_height = *half_height;
+                                cylinder_radius = *radius;
                             }
-                        };
-                        friction_str = format!("{:.2}", col.friction);
-                        restitution_str = format!("{:.2}", col.restitution);
-                        is_sensor = col.is_sensor;
-                    } else {
-                        shape_str = String::new();
-                        friction_str = String::new();
-                        restitution_str = String::new();
-                        is_sensor = false;
+                        }
                     }
 
+                    let mut col_changed = false;
+                    let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_PHYSICS, "*");
                         ui.strong("Collider");
@@ -458,37 +691,140 @@ impl InspectorPanel {
                         .id_salt("collider_section")
                         .default_open(true)
                         .show(ui, |ui| {
+                            // Shape type dropdown
+                            let shape_label = match shape_type_idx {
+                                0 => "Ball",
+                                1 => "Box",
+                                2 => "Capsule",
+                                3 => "Cylinder",
+                                _ => "Unknown",
+                            };
                             ui.horizontal(|ui| {
-                                ui.label("Shape:");
-                                ui.label(&shape_str);
+                                ui.label("Shape");
+                                egui::ComboBox::from_id_salt("col_shape_type")
+                                    .selected_text(shape_label)
+                                    .show_ui(ui, |ui| {
+                                        col_changed |= ui
+                                            .selectable_value(&mut shape_type_idx, 0, "Ball")
+                                            .changed();
+                                        col_changed |= ui
+                                            .selectable_value(&mut shape_type_idx, 1, "Box")
+                                            .changed();
+                                        col_changed |= ui
+                                            .selectable_value(&mut shape_type_idx, 2, "Capsule")
+                                            .changed();
+                                        col_changed |= ui
+                                            .selectable_value(&mut shape_type_idx, 3, "Cylinder")
+                                            .changed();
+                                    });
                             });
-                            ui.horizontal(|ui| {
-                                ui.label("Friction:");
-                                ui.label(&friction_str);
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Restitution:");
-                                ui.label(&restitution_str);
-                            });
-                            if is_sensor {
-                                ui.label("Sensor: true");
+
+                            // Shape-specific parameters
+                            match shape_type_idx {
+                                0 => {
+                                    // Ball
+                                    ui.horizontal(|ui| {
+                                        ui.label("Radius");
+                                        col_changed |= ui
+                                            .add(egui::DragValue::new(&mut ball_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .changed();
+                                    });
+                                }
+                                1 => {
+                                    // Box
+                                    col_changed |= vec3_row(ui, "Half Extents", &mut box_half, 0.01);
+                                }
+                                2 => {
+                                    // Capsule
+                                    ui.horizontal(|ui| {
+                                        ui.label("Half Height");
+                                        col_changed |= ui
+                                            .add(egui::DragValue::new(&mut capsule_half_height).speed(0.01).range(0.001..=f32::MAX))
+                                            .changed();
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Radius");
+                                        col_changed |= ui
+                                            .add(egui::DragValue::new(&mut capsule_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .changed();
+                                    });
+                                }
+                                3 => {
+                                    // Cylinder
+                                    ui.horizontal(|ui| {
+                                        ui.label("Half Height");
+                                        col_changed |= ui
+                                            .add(egui::DragValue::new(&mut cylinder_half_height).speed(0.01).range(0.001..=f32::MAX))
+                                            .changed();
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Radius");
+                                        col_changed |= ui
+                                            .add(egui::DragValue::new(&mut cylinder_radius).speed(0.01).range(0.001..=f32::MAX))
+                                            .changed();
+                                    });
+                                }
+                                _ => {}
                             }
+
+                            ui.horizontal(|ui| {
+                                ui.label("Friction");
+                                col_changed |= ui
+                                    .add(egui::DragValue::new(&mut friction).speed(0.01).range(0.0..=f32::MAX))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Restitution");
+                                col_changed |= ui
+                                    .add(egui::DragValue::new(&mut restitution).speed(0.01).range(0.0..=1.0))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Is Sensor");
+                                col_changed |= ui.checkbox(&mut is_sensor, "").changed();
+                            });
                         });
+
+                    if col_changed {
+                        if let Some(col) = world.get_mut::<Collider>(entity) {
+                            col.shape = match shape_type_idx {
+                                0 => ColliderShape::Ball { radius: ball_radius },
+                                1 => ColliderShape::Box {
+                                    half_extents: forge_math::Vec3::new(
+                                        box_half[0],
+                                        box_half[1],
+                                        box_half[2],
+                                    ),
+                                },
+                                2 => ColliderShape::Capsule {
+                                    half_height: capsule_half_height,
+                                    radius: capsule_radius,
+                                },
+                                3 => ColliderShape::Cylinder {
+                                    half_height: cylinder_half_height,
+                                    radius: cylinder_radius,
+                                },
+                                _ => col.shape.clone(),
+                            };
+                            col.friction = friction;
+                            col.restitution = restitution;
+                            col.is_sensor = is_sensor;
+                        }
+                    }
                     if remove {
                         world.remove::<Collider>(entity);
                     }
                 }
 
-                // Script component
+                // ── Script component ───────────────────────────────────────
                 if world.has::<Script>(entity) {
-                    let mut remove = false;
-                    let script_path;
+                    let mut script_path = String::new();
                     if let Some(script) = world.get::<Script>(entity) {
                         script_path = script.path.clone();
-                    } else {
-                        script_path = String::new();
                     }
 
+                    let mut script_changed = false;
+                    let mut remove = false;
                     ui.horizontal(|ui| {
                         ui.colored_label(COLOR_SCRIPT, "*");
                         ui.strong("Script");
@@ -501,10 +837,21 @@ impl InspectorPanel {
                         .default_open(true)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Path:");
-                                ui.label(&script_path);
+                                ui.label("Path");
+                                script_changed |= ui
+                                    .text_edit_singleline(&mut script_path)
+                                    .changed();
+                                if ui.small_button("Browse...").clicked() {
+                                    // TODO: Open file dialog to pick .rhai script
+                                }
                             });
                         });
+
+                    if script_changed {
+                        if let Some(script) = world.get_mut::<Script>(entity) {
+                            script.path = script_path;
+                        }
+                    }
                     if remove {
                         world.remove::<Script>(entity);
                     }

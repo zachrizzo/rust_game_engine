@@ -259,11 +259,16 @@ impl EditorApp {
             }
             EntityPreset::Terrain => {
                 let e = world.spawn(EntityName("Terrain".into()));
-                world.insert(e, Transform::default());
                 world.insert(
                     e,
-                    MeshRenderer::new("plane"),
+                    Transform {
+                        scale: forge_math::Vec3::new(50.0, 1.0, 50.0),
+                        ..Default::default()
+                    },
                 );
+                world.insert(e, MeshRenderer::new("plane"));
+                // NOTE: Full procedural terrain mesh generation is a stretch goal.
+                // For now this creates a large ground plane (50x50 units).
                 e
             }
             EntityPreset::Water => {
