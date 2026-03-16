@@ -548,10 +548,15 @@ impl EditorApp {
         if self.world_panel.generate_requested {
             self.world_panel.generate_requested = false;
 
-            let meshing_mode = match self.world_panel.meshing_mode {
-                MeshingModeUI::Blocky => MeshingMode::Blocky,
-                MeshingModeUI::MarchingCubes | MeshingModeUI::SurfaceNets => {
-                    MeshingMode::MarchingCubes
+            // Smoothness slider controls meshing: low = blocky, high = smooth marching cubes
+            let meshing_mode = if self.world_panel.smoothness > 0.3 {
+                MeshingMode::MarchingCubes
+            } else {
+                match self.world_panel.meshing_mode {
+                    MeshingModeUI::Blocky => MeshingMode::Blocky,
+                    MeshingModeUI::MarchingCubes | MeshingModeUI::SurfaceNets => {
+                        MeshingMode::MarchingCubes
+                    }
                 }
             };
 
