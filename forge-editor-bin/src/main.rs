@@ -1266,9 +1266,9 @@ impl Scene3D {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
+                            r: 0.35,
+                            g: 0.55,
+                            b: 0.85,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -2143,8 +2143,8 @@ fn apply_forge_theme(ctx: &egui::Context) {
     v.widgets.inactive.bg_fill = egui::Color32::from_rgb(44, 45, 52);
     v.widgets.hovered.bg_fill = egui::Color32::from_rgb(55, 58, 68);
     v.widgets.active.bg_fill = egui::Color32::from_rgb(79, 140, 255);
-    v.selection.bg_fill = egui::Color32::from_rgb(79, 140, 255);
-    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(107, 160, 255));
+    v.selection.bg_fill = egui::Color32::from_rgb(59, 110, 220);
+    v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
 
     // Text colors
     v.widgets.noninteractive.fg_stroke =
