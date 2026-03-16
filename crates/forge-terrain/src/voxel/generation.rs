@@ -183,10 +183,10 @@ pub fn generate_chunk(position: glam::IVec3, config: &WorldGenConfig) -> VoxelCh
                 let wy = base_y + ly as i32;
 
                 // Compute smooth density for marching cubes:
-                // density = 1.0 deep underground, 0.5 at surface, 0.0 in air
-                // This gives marching cubes a gradient to interpolate smoothly
+                // Spread the gradient over ~6 voxels for truly smooth surfaces
+                // density = 1.0 deep underground, 0.5 at surface, 0.0 well above
                 let dist_from_surface = surface_y as f32 - wy as f32;
-                let density = (dist_from_surface * 0.5 + 0.5).clamp(0.0, 1.0);
+                let density = (dist_from_surface / 6.0 + 0.5).clamp(0.0, 1.0);
 
                 if density <= 0.01 {
                     // Air above surface
