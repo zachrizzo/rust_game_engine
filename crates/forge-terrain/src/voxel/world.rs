@@ -71,7 +71,7 @@ impl VoxelWorld {
 
     pub fn mesh_chunk(&self, chunk_pos: &glam::IVec3) -> Option<ChunkMesh> {
         let chunk = self.chunks.get(chunk_pos)?;
-        let mesh = match self.config.meshing_mode {
+        let mut mesh = match self.config.meshing_mode {
             MeshingMode::Blocky => {
                 // Use neighbor-aware meshing to eliminate seams at chunk boundaries
                 super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
@@ -84,6 +84,17 @@ impl VoxelWorld {
                 super::meshing_marching_cubes::mesh_chunk_marching_cubes(chunk, &self.materials)
             }
         };
+
+        // Apply voxel scale to all vertex positions
+        let scale = self.config.voxel_scale;
+        if (scale - 1.0).abs() > 0.001 {
+            for v in &mut mesh.vertices {
+                v.position[0] *= scale;
+                v.position[1] *= scale;
+                v.position[2] *= scale;
+            }
+        }
+
         Some(mesh)
     }
 }

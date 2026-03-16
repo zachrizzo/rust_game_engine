@@ -115,6 +115,10 @@ pub struct VoxelWorldConfig {
     pub chunk_load_radius: u32,
     pub meshing_mode: MeshingMode,
     pub world_gen: WorldGenConfig,
+    /// World-space size of each voxel. Default 1.0.
+    /// Smaller values = more voxels = smoother marching cubes.
+    /// 0.5 = double resolution, 0.25 = quadruple resolution.
+    pub voxel_scale: f32,
 }
 
 impl Default for VoxelWorldConfig {
@@ -123,6 +127,7 @@ impl Default for VoxelWorldConfig {
             chunk_load_radius: 4,
             meshing_mode: MeshingMode::Blocky,
             world_gen: WorldGenConfig::default(),
+            voxel_scale: 1.0,
         }
     }
 }

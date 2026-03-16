@@ -569,6 +569,7 @@ impl EditorApp {
             let config = VoxelWorldConfig {
                 chunk_load_radius: self.world_panel.render_distance,
                 meshing_mode,
+                voxel_scale: self.world_panel.voxel_size,
                 world_gen: WorldGenConfig {
                     seed: self.world_panel.seed,
                     base_height: self.world_panel.terrain_height as i32,

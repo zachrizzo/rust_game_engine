@@ -86,6 +86,7 @@ pub struct WorldPanel {
     pub meshing_mode: MeshingModeUI,
     pub smoothness: f32,
     pub render_distance: u32,
+    pub voxel_size: f32,
 
     // Generation
     pub seed: u64,
@@ -114,6 +115,7 @@ impl WorldPanel {
             meshing_mode: MeshingModeUI::MarchingCubes,
             smoothness: 0.5,
             render_distance: 8,
+            voxel_size: 1.0,
             seed: 42,
             terrain_height: 64.0,
             terrain_amplitude: 32.0,
@@ -180,6 +182,10 @@ impl WorldPanel {
                                 .range(1..=32)
                                 .suffix(" chunks"),
                         );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Voxel Size");
+                        ui.add(egui::Slider::new(&mut self.voxel_size, 0.25..=2.0).text("smaller = smoother"));
                     });
                 });
 
