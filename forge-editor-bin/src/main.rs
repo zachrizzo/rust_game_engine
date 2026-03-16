@@ -1766,7 +1766,9 @@ impl Scene3D {
                 uv: [0., 1.],
             },
         ];
-        let i: [u32; 12] = [0, 1, 2, 2, 3, 0, 0, 2, 1, 0, 3, 2];
+        // Top face (CCW from above): 0,2,1 and 0,3,2
+        // Bottom face (CCW from below): 0,1,2 and 2,3,0
+        let i: [u32; 12] = [0, 2, 1, 0, 3, 2, 0, 1, 2, 2, 3, 0];
         (
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
