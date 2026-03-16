@@ -113,7 +113,8 @@ impl EditorApp {
             vec![EditorTab::SceneHierarchy],
         );
 
-        let [center, _right] = surface.split_right(center, 0.75, vec![EditorTab::Inspector]);
+        let [center, _right] =
+            surface.split_right(center, 0.7, vec![EditorTab::Inspector, EditorTab::Environment, EditorTab::World]);
 
         let [_center_top, _bottom] = surface.split_below(
             center,
