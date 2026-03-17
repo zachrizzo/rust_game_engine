@@ -38,6 +38,7 @@ struct VertexInput {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec3<f32>,
+    @location(4) material_id: u32,
 };
 
 struct VertexOutput {
@@ -46,6 +47,7 @@ struct VertexOutput {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) vert_color: vec3<f32>,
+    @location(4) @interpolate(flat) material_id: u32,
 };
 
 // ---------- Cook-Torrance BRDF ----------
@@ -85,6 +87,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_normal = world_normal;
     out.uv = in.uv;
     out.vert_color = in.color;
+    out.material_id = in.material_id;
     return out;
 }
 

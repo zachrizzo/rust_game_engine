@@ -37,7 +37,7 @@ struct ObjectUniforms {
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
 @vertex
-fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) color: vec3<f32>) -> @builtin(position) vec4<f32> {
+fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) color: vec3<f32>, @location(4) material_id: u32) -> @builtin(position) vec4<f32> {
     let world_pos = (object.model * vec4<f32>(position, 1.0)).xyz;
     return light.light_view_proj * vec4<f32>(world_pos, 1.0);
 }
@@ -74,6 +74,7 @@ struct VertexInput {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec3<f32>,
+    @location(4) material_id: u32,
 };
 
 struct VertexOutput {
@@ -82,6 +83,7 @@ struct VertexOutput {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) vert_color: vec3<f32>,
+    @location(4) @interpolate(flat) material_id: u32,
 };
 
 // GGX/Trowbridge-Reitz Normal Distribution Function
@@ -141,6 +143,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_normal = world_normal;
     out.uv = in.uv;
     out.vert_color = in.color;
+    out.material_id = in.material_id;
     return out;
 }
 
@@ -377,6 +380,7 @@ struct Vert {
     norm: [f32; 3],
     uv: [f32; 2],
     color: [f32; 3],
+    material_id: u32,
 }
 
 struct Gpu {
@@ -507,9 +511,9 @@ impl Scene3D {
             ..Default::default()
         });
         let vb_layout = wgpu::VertexBufferLayout {
-            array_stride: 44, // 3+3+2+3 floats * 4 bytes = 44
+            array_stride: 48, // 3+3+2+3 floats * 4 bytes + 1 u32 * 4 bytes = 48
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Float32x3],
+            attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Float32x3, 4=>Uint32],
         };
         let pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pbr_pipe"),
@@ -1101,6 +1105,7 @@ impl Scene3D {
                     norm: vv.normal,
                     uv: [0.0, 0.0],
                     color: vv.color,
+                    material_id: vv.material_id,
                 })
                 .collect();
             let vertex_buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1848,6 +1853,7 @@ impl Scene3D {
                     norm: *n,
                     uv: uvs[i],
                     color: [0.0, 0.0, 0.0],
+                    material_id: 0u32,
                 });
             }
         }
@@ -1877,24 +1883,28 @@ impl Scene3D {
                 norm: [0., 1., 0.],
                 uv: [0., 0.],
                 color: [0.0, 0.0, 0.0],
+                material_id: 0u32,
             },
             Vert {
                 pos: [1., 0., -1.],
                 norm: [0., 1., 0.],
                 uv: [1., 0.],
                 color: [0.0, 0.0, 0.0],
+                material_id: 0u32,
             },
             Vert {
                 pos: [1., 0., 1.],
                 norm: [0., 1., 0.],
                 uv: [1., 1.],
                 color: [0.0, 0.0, 0.0],
+                material_id: 0u32,
             },
             Vert {
                 pos: [-1., 0., 1.],
                 norm: [0., 1., 0.],
                 uv: [0., 1.],
                 color: [0.0, 0.0, 0.0],
+                material_id: 0u32,
             },
         ];
         // Top face (CCW from above): 0,2,1 and 0,3,2

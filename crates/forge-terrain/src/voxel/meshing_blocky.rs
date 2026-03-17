@@ -131,6 +131,7 @@ pub fn mesh_chunk_blocky_with_neighbors(
                             ],
                             normal: face.normal,
                             color,
+                            material_id: voxel.material.0 as u32,
                         });
                     }
 

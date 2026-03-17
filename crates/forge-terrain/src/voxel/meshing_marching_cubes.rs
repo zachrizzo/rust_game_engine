@@ -443,10 +443,11 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                         .unwrap_or([1.0, 0.0, 1.0]);
                 }
 
-                // Compute edge vertices, per-edge colors, and smooth normals
+                // Compute edge vertices, per-edge colors, materials, and smooth normals
                 let mut edge_verts = [[0.0f32; 3]; 12];
                 let mut edge_colors = [[0.0f32; 3]; 12];
                 let mut edge_normals = [[0.0f32, 1.0, 0.0]; 12];
+                let mut edge_materials = [0u32; 12];
                 for edge in 0..12 {
                     if edge_flags & (1 << edge) != 0 {
                         let [c0, c1] = EDGE_CORNERS[edge];
@@ -497,6 +498,21 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                             (false, true) => col1,
                             (false, false) => col0,
                         };
+
+                        // Per-edge material: pick solid corner's material
+                        edge_materials[edge] = match (is_solid_0, is_solid_1) {
+                            (true, false) => corner_materials[c0].0 as u32,
+                            (false, true) => corner_materials[c1].0 as u32,
+                            (true, true) => {
+                                // Both solid — use corner with higher density
+                                if d0 >= d1 {
+                                    corner_materials[c0].0 as u32
+                                } else {
+                                    corner_materials[c1].0 as u32
+                                }
+                            }
+                            (false, false) => corner_materials[c0].0 as u32,
+                        };
                     }
                 }
 
@@ -513,16 +529,19 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                         position: edge_verts[e0],
                         normal: edge_normals[e0],
                         color: edge_colors[e0],
+                        material_id: edge_materials[e0],
                     });
                     mesh.vertices.push(VoxelVertex {
                         position: edge_verts[e1],
                         normal: edge_normals[e1],
                         color: edge_colors[e1],
+                        material_id: edge_materials[e1],
                     });
                     mesh.vertices.push(VoxelVertex {
                         position: edge_verts[e2],
                         normal: edge_normals[e2],
                         color: edge_colors[e2],
+                        material_id: edge_materials[e2],
                     });
                     mesh.indices.push(base_idx);
                     mesh.indices.push(base_idx + 1);
