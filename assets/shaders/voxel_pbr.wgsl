@@ -1,11 +1,5 @@
-// Voxel PBR shader with triplanar texture projection and IBL ambient.
-// Samples albedo, normal, and ARM (AO/Roughness/Metallic) texture arrays
-// using the per-vertex material_id, then applies Cook-Torrance BRDF with
-// shadow mapping and image-based lighting.  Outputs linear HDR (Rgba16Float).
-
 const PI: f32 = 3.14159265359;
 
-// ---- Bind group 0: Frame uniforms + shadow map ----------------------------
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
@@ -15,11 +9,6 @@ struct FrameUniforms {
     light_view_proj: mat4x4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
-@group(0) @binding(2) var shadow_sampler: sampler_comparison;
-
-// ---- Bind group 1: Object uniforms ----------------------------------------
 struct ObjectUniforms {
     model: mat4x4<f32>,
     normal_matrix: mat4x4<f32>,
@@ -27,9 +16,11 @@ struct ObjectUniforms {
     material_params: vec4<f32>,
 };
 
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
-// ---- Bind group 2: Voxel texture arrays + IBL textures --------------------
 @group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
 @group(2) @binding(1) var normal_array: texture_2d_array<f32>;
 @group(2) @binding(2) var arm_array: texture_2d_array<f32>;
@@ -50,7 +41,7 @@ struct GpuMaterialData {
 @group(2) @binding(7) var brdf_lut: texture_2d<f32>;
 @group(2) @binding(8) var ibl_sampler: sampler;
 
-// ---- Bind group 3: Multi-light storage buffer -----------------------------
+// Multi-light storage buffer (group 3)
 struct GpuLightData {
     position_range: vec4<f32>,
     direction_type: vec4<f32>,
@@ -72,7 +63,6 @@ struct LightBuffer {
 
 @group(3) @binding(0) var<storage, read> light_buffer: LightBuffer;
 
-// ---- Vertex I/O -----------------------------------------------------------
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -89,8 +79,6 @@ struct VertexOutput {
     @location(3) vert_color: vec3<f32>,
     @location(4) @interpolate(flat) material_id: u32,
 };
-
-// ---- Triplanar sampling ---------------------------------------------------
 
 fn triplanar_sample(
     tex: texture_2d_array<f32>,
@@ -121,20 +109,16 @@ fn triplanar_normal(
     let blend = pow(abs(normal), vec3(4.0));
     let b = blend / (blend.x + blend.y + blend.z + 1e-6);
 
-    // Sample tangent-space normals per axis
     let tn_x = textureSample(tex, tex_sampler, world_pos.yz * scale, layer).xyz * 2.0 - 1.0;
     let tn_y = textureSample(tex, tex_sampler, world_pos.xz * scale, layer).xyz * 2.0 - 1.0;
     let tn_z = textureSample(tex, tex_sampler, world_pos.xy * scale, layer).xyz * 2.0 - 1.0;
 
-    // Whiteout blending: swizzle tangent normals into world space per axis
     let n_x = vec3(tn_x.z * sign(normal.x), tn_x.y, tn_x.x);
     let n_y = vec3(tn_y.x, tn_y.z * sign(normal.y), tn_y.y);
     let n_z = vec3(tn_z.x, tn_z.y, tn_z.z * sign(normal.z));
 
     return normalize(n_x * b.x + n_y * b.y + n_z * b.z);
 }
-
-// ---- BRDF helpers (Cook-Torrance) -----------------------------------------
 
 fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
     let a = roughness * roughness;
@@ -154,8 +138,6 @@ fn G_SmithGGX(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
     let ggx2 = NdotL / (NdotL * (1.0 - k) + k);
     return ggx1 * ggx2;
 }
-
-// ---- Shadow (PCSS - Percentage Closer Soft Shadows) -----------------------
 
 // Poisson disk samples for PCSS soft shadow sampling (16 taps)
 const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
@@ -203,8 +185,6 @@ fn calc_shadow(world_pos: vec3<f32>) -> f32 {
     return shadow / 16.0;
 }
 
-// ---- Vertex shader --------------------------------------------------------
-
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
@@ -220,15 +200,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
-// ---- Fragment shader ------------------------------------------------------
-
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let N_geom = normalize(in.world_normal);
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
+    let L = normalize(-frame.light_dir.xyz);
+    let H = normalize(L + V);
     let mat = materials[in.material_id];
 
-    // --- Sample PBR textures via triplanar projection ----------------------
     var albedo: vec3<f32>;
     var N: vec3<f32>;
     var metallic: f32;
@@ -258,100 +237,28 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     roughness = clamp(roughness, 0.04, 1.0);
 
+    let NdotL = max(dot(N, L), 0.0);
     let NdotV = max(dot(N, V), 0.001);
+    let NdotH = max(dot(N, H), 0.0);
+    let HdotV = max(dot(H, V), 0.0);
 
-    // F0: dielectric = 0.04, metallic = albedo
     let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-    // Accumulated outgoing radiance from all lights
-    var lo = vec3<f32>(0.0, 0.0, 0.0);
+    let D = D_GGX(NdotH, roughness);
+    let F = F_Schlick(HdotV, F0);
+    let G = G_SmithGGX(NdotV, NdotL, roughness);
 
-    // --- Directional light (from FrameUniforms, with shadow mapping) -------
-    {
-        let L = normalize(-frame.light_dir.xyz);
-        let H = normalize(L + V);
-        let NdotL = max(dot(N, L), 0.0);
-        let NdotH = max(dot(N, H), 0.0);
-        let HdotV = max(dot(H, V), 0.0);
+    let numerator = D * G;
+    let denominator = max(4.0 * NdotV * NdotL, 0.001);
+    let specular_brdf = vec3<f32>(numerator / denominator) * F;
 
-        let D = D_GGX(NdotH, roughness);
-        let F = F_Schlick(HdotV, F0);
-        let G = G_SmithGGX(NdotV, NdotL, roughness);
+    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+    let diffuse_brdf = kD * albedo / PI;
 
-        let numerator = D * G;
-        let denominator = max(4.0 * NdotV * NdotL, 0.001);
-        let specular_brdf = vec3<f32>(numerator / denominator) * F;
+    let shadow = calc_shadow(in.world_pos);
 
-        let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
-        let diffuse_brdf = kD * albedo / PI;
-
-        let shadow = calc_shadow(in.world_pos);
-        let radiance = frame.light_color.rgb * frame.light_color.a;
-        lo += (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
-    }
-
-    // --- Point lights from storage buffer ----------------------------------
-    let dir_count = light_buffer.header.dir_count;
-    let point_count = light_buffer.header.point_count;
-    let spot_count = light_buffer.header.spot_count;
-
-    for (var li: u32 = dir_count; li < dir_count + point_count; li++) {
-        let light = light_buffer.lights[li];
-        let light_vec = light.position_range.xyz - in.world_pos;
-        let dist = length(light_vec);
-        let range = light.position_range.w;
-        if dist > range { continue; }
-
-        let L = light_vec / dist;
-        // Smooth distance attenuation (Unreal-style)
-        let d_over_r = dist / range;
-        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
-        let attenuation = atten * atten * light.color_intensity.w;
-
-        let H = normalize(L + V);
-        let NdotL_p = max(dot(N, L), 0.0);
-        let NdotH_p = max(dot(N, H), 0.0);
-        let HdotV_p = max(dot(H, V), 0.0);
-
-        let D_p = D_GGX(NdotH_p, roughness);
-        let F_p = F_Schlick(HdotV_p, F0);
-        let G_p = G_SmithGGX(NdotV, NdotL_p, roughness);
-        let spec_p = vec3<f32>(D_p * G_p / max(4.0 * NdotV * NdotL_p, 0.001)) * F_p;
-        let kD_p = (vec3<f32>(1.0) - F_p) * (1.0 - metallic);
-
-        lo += (kD_p * albedo / PI + spec_p) * light.color_intensity.rgb * attenuation * NdotL_p;
-    }
-
-    // --- Spot lights from storage buffer -----------------------------------
-    for (var li: u32 = dir_count + point_count; li < dir_count + point_count + spot_count; li++) {
-        let light = light_buffer.lights[li];
-        let light_vec = light.position_range.xyz - in.world_pos;
-        let dist = length(light_vec);
-        let range = light.position_range.w;
-        if dist > range { continue; }
-
-        let L = light_vec / dist;
-        let cos_angle = dot(-L, normalize(light.direction_type.xyz));
-        let cone = smoothstep(light.spot_params.y, light.spot_params.x, cos_angle);
-        if cone <= 0.0 { continue; }
-
-        let d_over_r = dist / range;
-        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
-        let attenuation = atten * atten * cone * light.color_intensity.w;
-
-        let H = normalize(L + V);
-        let NdotL_s = max(dot(N, L), 0.0);
-        let NdotH_s = max(dot(N, H), 0.0);
-        let HdotV_s = max(dot(H, V), 0.0);
-
-        let D_s = D_GGX(NdotH_s, roughness);
-        let F_s = F_Schlick(HdotV_s, F0);
-        let G_s = G_SmithGGX(NdotV, NdotL_s, roughness);
-        let spec_s = vec3<f32>(D_s * G_s / max(4.0 * NdotV * NdotL_s, 0.001)) * F_s;
-        let kD_s = (vec3<f32>(1.0) - F_s) * (1.0 - metallic);
-
-        lo += (kD_s * albedo / PI + spec_s) * light.color_intensity.rgb * attenuation * NdotL_s;
-    }
+    let radiance = frame.light_color.rgb * frame.light_color.a;
+    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
 
     // --- IBL ambient (image-based lighting) --------------------------------
     // ambient.w carries the IBL intensity (0 = disabled, use flat ambient).
@@ -375,11 +282,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let ambient_color = ambient_ibl + flat_ambient;
 
-    var color = lo + ambient_color;
+    var color = direct + ambient_color;
 
-    // --- Fog ---------------------------------------------------------------
-    let fog_dist = length(frame.camera_pos.xyz - in.world_pos);
-    let fog_factor = 1.0 - exp(-fog_dist * 0.005);
+    let dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_factor = 1.0 - exp(-dist * 0.005);
     let fog_color = vec3<f32>(0.5, 0.6, 0.8);
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 

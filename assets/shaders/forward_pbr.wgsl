@@ -1,7 +1,4 @@
-// Forward PBR shader — Cook-Torrance BRDF + cascaded shadow maps.
-
 const PI: f32 = 3.14159265359;
-const MAX_CASCADES: u32 = 4u;
 
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
@@ -9,6 +6,7 @@ struct FrameUniforms {
     light_dir: vec4<f32>,
     light_color: vec4<f32>,
     ambient: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniforms {
@@ -19,20 +17,54 @@ struct ObjectUniforms {
     material_params: vec4<f32>,
 };
 
-struct ShadowUniforms {
-    cascade_view_proj: array<mat4x4<f32>, 4>,
-    cascade_splits: vec4<f32>,
-    shadow_params: vec4<f32>,  // x = cascade_count, y = bias, z = normal_bias, w = enabled
-    shadow_params2: vec4<f32>, // x = light_size (PCSS), y = quality (0=Hard, 1=PCF, 2=PCSS), z = 0, w = 0
-};
-
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
-// Shadow bindings (group 2) — optional, only bound when shadows are enabled.
-@group(2) @binding(0) var<uniform> shadow: ShadowUniforms;
-@group(2) @binding(1) var shadow_map: texture_depth_2d_array;
-@group(2) @binding(2) var shadow_sampler: sampler_comparison;
+// Voxel texture arrays (group 2) — declared for pipeline validation;
+// actual sampling will be added in a future task.
+@group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
+@group(2) @binding(1) var normal_array: texture_2d_array<f32>;
+@group(2) @binding(2) var arm_array: texture_2d_array<f32>;
+@group(2) @binding(3) var material_sampler: sampler;
+
+struct GpuMaterialData {
+    color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    texture_scale: f32,
+    has_textures: u32,
+};
+@group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
+
+// IBL textures (group 2, bindings 5-8)
+@group(2) @binding(5) var irradiance_map: texture_cube<f32>;
+@group(2) @binding(6) var prefiltered_map: texture_cube<f32>;
+@group(2) @binding(7) var brdf_lut: texture_2d<f32>;
+@group(2) @binding(8) var ibl_sampler: sampler;
+
+// Multi-light storage buffer (group 3)
+struct GpuLightData {
+    position_range: vec4<f32>,
+    direction_type: vec4<f32>,
+    color_intensity: vec4<f32>,
+    spot_params: vec4<f32>,
+};
+
+struct LightBufferHeader {
+    dir_count: u32,
+    point_count: u32,
+    spot_count: u32,
+    total_count: u32,
+};
+
+struct LightBuffer {
+    header: LightBufferHeader,
+    lights: array<GpuLightData>,
+};
+
+@group(3) @binding(0) var<storage, read> light_buffer: LightBuffer;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -50,8 +82,6 @@ struct VertexOutput {
     @location(3) vert_color: vec3<f32>,
     @location(4) @interpolate(flat) material_id: u32,
 };
-
-// ---------- Cook-Torrance BRDF ----------
 
 // GGX/Trowbridge-Reitz Normal Distribution Function
 fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
@@ -75,118 +105,6 @@ fn G_SmithGGX(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
     return ggx1 * ggx2;
 }
 
-// ---------- Vertex shader ----------
-
-@vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
-    let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
-    let world_normal = normalize((object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz);
-
-    var out: VertexOutput;
-    out.clip_position = frame.view_proj * vec4<f32>(world_pos, 1.0);
-    out.world_pos = world_pos;
-    out.world_normal = world_normal;
-    out.uv = in.uv;
-    out.vert_color = in.color;
-    out.material_id = in.material_id;
-    return out;
-}
-
-// ---------- Fragment shader ----------
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let N = normalize(in.world_normal);
-    let V = normalize(frame.camera_pos.xyz - in.world_pos);
-    let L = normalize(-frame.light_dir.xyz);
-    let H = normalize(L + V);
-
-    let metallic = object.material_params.x;
-    let roughness = clamp(object.material_params.y, 0.04, 1.0);
-    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
-
-    let NdotL = max(dot(N, L), 0.0);
-    let NdotV = max(dot(N, V), 0.001);
-    let NdotH = max(dot(N, H), 0.0);
-    let HdotV = max(dot(H, V), 0.0);
-
-    // F0: dielectric = 0.04, metallic = albedo
-    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
-
-    // Cook-Torrance specular BRDF
-    let D = D_GGX(NdotH, roughness);
-    let F = F_Schlick(HdotV, F0);
-    let G = G_SmithGGX(NdotV, NdotL, roughness);
-
-    let numerator = D * G;
-    let denominator = max(4.0 * NdotV * NdotL, 0.001);
-    let specular_brdf = vec3<f32>(numerator / denominator) * F;
-
-    // Diffuse: energy conservation — metals have no diffuse
-    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
-    let diffuse_brdf = kD * albedo / PI;
-
-    // Direct lighting
-    let radiance = frame.light_color.rgb * frame.light_color.a;
-    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL;
-
-    // Ambient
-    let ambient = frame.ambient.rgb * frame.ambient.a * albedo;
-
-    let color = direct + ambient;
-    return vec4<f32>(color, object.base_color.a);
-}
-
-// ---------- Fragment shader with shadows ----------
-
-@fragment
-fn fs_main_shadowed(in: VertexOutput) -> @location(0) vec4<f32> {
-    let N = normalize(in.world_normal);
-    let V = normalize(frame.camera_pos.xyz - in.world_pos);
-    let L = normalize(-frame.light_dir.xyz);
-    let H = normalize(L + V);
-
-    let metallic = object.material_params.x;
-    let roughness = clamp(object.material_params.y, 0.04, 1.0);
-    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
-
-    let NdotL = max(dot(N, L), 0.0);
-    let NdotV = max(dot(N, V), 0.001);
-    let NdotH = max(dot(N, H), 0.0);
-    let HdotV = max(dot(H, V), 0.0);
-
-    // F0: dielectric = 0.04, metallic = albedo
-    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
-
-    // Cook-Torrance specular BRDF
-    let D = D_GGX(NdotH, roughness);
-    let F = F_Schlick(HdotV, F0);
-    let G = G_SmithGGX(NdotV, NdotL, roughness);
-
-    let numerator = D * G;
-    let denominator = max(4.0 * NdotV * NdotL, 0.001);
-    let specular_brdf = vec3<f32>(numerator / denominator) * F;
-
-    // Diffuse: energy conservation
-    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
-    let diffuse_brdf = kD * albedo / PI;
-
-    // Shadow factor
-    let shadow_factor = calculate_shadow(in.world_pos, in.clip_position.z);
-
-    // Direct lighting with shadow
-    let radiance = frame.light_color.rgb * frame.light_color.a;
-    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow_factor;
-
-    // Ambient (not shadowed)
-    let ambient = frame.ambient.rgb * frame.ambient.a * albedo;
-
-    let color = direct + ambient;
-    return vec4<f32>(color, object.base_color.a);
-}
-
-// ---------- Shadow sampling ----------
-
 // Poisson disk samples for PCSS soft shadow sampling (16 taps)
 const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
     vec2(-0.94201624, -0.39906216),
@@ -207,84 +125,163 @@ const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
     vec2(0.14383161, -0.14100790),
 );
 
-fn calculate_shadow(world_pos: vec3<f32>, frag_depth: f32) -> f32 {
-    let cascade_count = u32(shadow.shadow_params.x);
-    let bias = shadow.shadow_params.y;
-    let light_size = shadow.shadow_params2.x;
-    let quality = shadow.shadow_params2.y;
+// PCSS soft shadow: 16-sample Poisson disk with distance-based filter radius.
+// Shadows are sharp near contact and softer at distance from the occluder.
+fn calc_shadow(world_pos: vec3<f32>) -> f32 {
+    let light_clip = frame.light_view_proj * vec4<f32>(world_pos, 1.0);
+    let light_ndc = light_clip.xyz / light_clip.w;
+    // Convert from NDC [-1,1] to texture UV [0,1]
+    let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
+    let depth = light_ndc.z; // already [0,1] in wgpu
 
-    // Select cascade based on fragment depth
-    var cascade_index: u32 = 0u;
-    for (var i: u32 = 0u; i < cascade_count; i = i + 1u) {
-        if frag_depth > shadow.cascade_splits[i] {
-            cascade_index = i + 1u;
-        }
-    }
-    cascade_index = min(cascade_index, cascade_count - 1u);
-
-    // Transform world position to light space for the selected cascade
-    let light_space_pos = shadow.cascade_view_proj[cascade_index] * vec4<f32>(world_pos, 1.0);
-    let proj_coords = light_space_pos.xyz / light_space_pos.w;
-
-    // Convert from NDC [-1, 1] to texture coords [0, 1]
-    let shadow_uv = vec2<f32>(
-        proj_coords.x * 0.5 + 0.5,
-        1.0 - (proj_coords.y * 0.5 + 0.5), // flip Y for texture space
-    );
-    let current_depth = proj_coords.z;
-
-    // Out of bounds check
-    if shadow_uv.x < 0.0 || shadow_uv.x > 1.0 || shadow_uv.y < 0.0 || shadow_uv.y > 1.0 || current_depth > 1.0 {
+    // Out-of-bounds check — no shadow outside the shadow map
+    if shadow_uv.x < 0.0 || shadow_uv.x > 1.0 || shadow_uv.y < 0.0 || shadow_uv.y > 1.0 {
         return 1.0;
     }
 
-    let texel_size = 1.0 / f32(textureDimensions(shadow_map).x);
+    // Soft shadow radius scales with depth: larger depth = farther from
+    // light = wider penumbra. light_size controls apparent source size.
+    let light_size = 0.02;
+    let filter_radius = light_size * max(depth, 0.001);
+    let bias = 0.002;
 
-    // Quality 0 = Hard shadows (single sample)
-    if quality < 0.5 {
-        return textureSampleCompareLevel(
-            shadow_map,
-            shadow_sampler,
-            shadow_uv,
-            i32(cascade_index),
-            current_depth - bias,
-        );
-    }
-
-    // Quality 1 = PCF (3x3 grid)
-    if quality < 1.5 {
-        var shadow_sum: f32 = 0.0;
-        for (var x: i32 = -1; x <= 1; x = x + 1) {
-            for (var y: i32 = -1; y <= 1; y = y + 1) {
-                let offset = vec2<f32>(f32(x), f32(y)) * texel_size;
-                shadow_sum += textureSampleCompareLevel(
-                    shadow_map,
-                    shadow_sampler,
-                    shadow_uv + offset,
-                    i32(cascade_index),
-                    current_depth - bias,
-                );
-            }
-        }
-        return shadow_sum / 9.0;
-    }
-
-    // Quality 2 = PCSS: 16-sample Poisson disk with distance-based filter radius.
-    // Shadows are sharp near contact and softer at distance from the occluder.
-    let filter_radius = light_size * max(current_depth, 0.001);
-    let min_radius = texel_size; // at least 1 texel
-    let radius = max(filter_radius, min_radius);
-
-    var shadow_sum: f32 = 0.0;
+    var shadow = 0.0;
     for (var i = 0; i < 16; i++) {
-        let offset = POISSON_16[i] * radius;
-        shadow_sum += textureSampleCompareLevel(
-            shadow_map,
-            shadow_sampler,
-            shadow_uv + offset,
-            i32(cascade_index),
-            current_depth - bias,
-        );
+        let offset = POISSON_16[i] * filter_radius;
+        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - bias);
     }
-    return shadow_sum / 16.0;
+    return shadow / 16.0;
+}
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
+    let world_normal = normalize((object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz);
+
+    var out: VertexOutput;
+    out.clip_position = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.world_pos = world_pos;
+    out.world_normal = world_normal;
+    out.uv = in.uv;
+    out.vert_color = in.color;
+    out.material_id = in.material_id;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let N = normalize(in.world_normal);
+    let V = normalize(frame.camera_pos.xyz - in.world_pos);
+
+    let metallic = object.material_params.x;
+    let roughness = clamp(object.material_params.y, 0.04, 1.0);
+    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
+
+    let NdotV = max(dot(N, V), 0.001);
+
+    // F0: dielectric = 0.04, metallic = albedo
+    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+    // Accumulated outgoing radiance from all lights
+    var lo = vec3<f32>(0.0, 0.0, 0.0);
+
+    // --- Directional light (from FrameUniforms, with shadow mapping) ---
+    {
+        let L = normalize(-frame.light_dir.xyz);
+        let H = normalize(L + V);
+        let NdotL = max(dot(N, L), 0.0);
+        let NdotH = max(dot(N, H), 0.0);
+        let HdotV = max(dot(H, V), 0.0);
+
+        let D = D_GGX(NdotH, roughness);
+        let F = F_Schlick(HdotV, F0);
+        let G = G_SmithGGX(NdotV, NdotL, roughness);
+
+        let numerator = D * G;
+        let denominator = max(4.0 * NdotV * NdotL, 0.001);
+        let specular_brdf = vec3<f32>(numerator / denominator) * F;
+
+        let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+        let diffuse_brdf = kD * albedo / PI;
+
+        let shadow = calc_shadow(in.world_pos);
+        let radiance = frame.light_color.rgb * frame.light_color.a;
+        lo += (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
+    }
+
+    // --- Point lights from storage buffer ---
+    let dir_count = light_buffer.header.dir_count;
+    let point_count = light_buffer.header.point_count;
+    let spot_count = light_buffer.header.spot_count;
+
+    for (var li: u32 = dir_count; li < dir_count + point_count; li++) {
+        let light = light_buffer.lights[li];
+        let light_vec = light.position_range.xyz - in.world_pos;
+        let dist = length(light_vec);
+        let range = light.position_range.w;
+        if dist > range { continue; }
+
+        let L = light_vec / dist;
+        // Smooth distance attenuation (Unreal-style)
+        let d_over_r = dist / range;
+        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
+        let attenuation = atten * atten * light.color_intensity.w;
+
+        let H = normalize(L + V);
+        let NdotL_p = max(dot(N, L), 0.0);
+        let NdotH_p = max(dot(N, H), 0.0);
+        let HdotV_p = max(dot(H, V), 0.0);
+
+        let D_p = D_GGX(NdotH_p, roughness);
+        let F_p = F_Schlick(HdotV_p, F0);
+        let G_p = G_SmithGGX(NdotV, NdotL_p, roughness);
+        let spec_p = vec3<f32>(D_p * G_p / max(4.0 * NdotV * NdotL_p, 0.001)) * F_p;
+        let kD_p = (vec3<f32>(1.0) - F_p) * (1.0 - metallic);
+
+        lo += (kD_p * albedo / PI + spec_p) * light.color_intensity.rgb * attenuation * NdotL_p;
+    }
+
+    // --- Spot lights from storage buffer ---
+    for (var li: u32 = dir_count + point_count; li < dir_count + point_count + spot_count; li++) {
+        let light = light_buffer.lights[li];
+        let light_vec = light.position_range.xyz - in.world_pos;
+        let dist = length(light_vec);
+        let range = light.position_range.w;
+        if dist > range { continue; }
+
+        let L = light_vec / dist;
+        let cos_angle = dot(-L, normalize(light.direction_type.xyz));
+        let cone = smoothstep(light.spot_params.y, light.spot_params.x, cos_angle);
+        if cone <= 0.0 { continue; }
+
+        let d_over_r = dist / range;
+        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
+        let attenuation = atten * atten * cone * light.color_intensity.w;
+
+        let H = normalize(L + V);
+        let NdotL_s = max(dot(N, L), 0.0);
+        let NdotH_s = max(dot(N, H), 0.0);
+        let HdotV_s = max(dot(H, V), 0.0);
+
+        let D_s = D_GGX(NdotH_s, roughness);
+        let F_s = F_Schlick(HdotV_s, F0);
+        let G_s = G_SmithGGX(NdotV, NdotL_s, roughness);
+        let spec_s = vec3<f32>(D_s * G_s / max(4.0 * NdotV * NdotL_s, 0.001)) * F_s;
+        let kD_s = (vec3<f32>(1.0) - F_s) * (1.0 - metallic);
+
+        lo += (kD_s * albedo / PI + spec_s) * light.color_intensity.rgb * attenuation * NdotL_s;
+    }
+
+    // Ambient (not affected by shadow)
+    let ambient_term = frame.ambient.rgb * frame.ambient.a * albedo;
+
+    var color = ambient_term + lo;
+
+    // Fog: fade distant objects to sky horizon color
+    let dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_factor = 1.0 - exp(-dist * 0.005);
+    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
+
+    return vec4<f32>(color, object.base_color.a);
 }
