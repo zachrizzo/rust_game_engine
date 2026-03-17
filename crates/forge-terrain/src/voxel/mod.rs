@@ -3,8 +3,15 @@ pub mod config;
 pub mod generation;
 pub mod meshing_blocky;
 pub mod meshing_marching_cubes;
+pub mod physics;
 pub mod settings;
+pub mod tree;
 pub mod world;
+
+pub use physics::{
+    VoxelPhysicsConfig, VoxelPhysicsProperties, VoxelPhysicsState,
+    default_physics_for,
+};
 
 use serde::{Deserialize, Serialize};
 
