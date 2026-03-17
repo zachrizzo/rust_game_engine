@@ -722,7 +722,7 @@ const TONEMAP_SHADER: &str = r#"
 struct TonemapParams {
     exposure: f32,
     gamma: f32,
-    operator: u32,  // 0=ACES, 1=Reinhard, 2=None
+    tone_op: u32,  // 0=ACES, 1=Reinhard, 2=None
     _pad: u32,
 };
 @group(0) @binding(2) var<uniform> params: TonemapParams;
@@ -753,9 +753,9 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     color = color * params.exposure;
 
     // Tone map
-    if params.operator == 0u {
+    if params.tone_op == 0u {
         color = aces_filmic(color);
-    } else if params.operator == 1u {
+    } else if params.tone_op == 1u {
         color = color / (color + vec3(1.0));  // Reinhard
     }
 
@@ -875,7 +875,7 @@ struct BloomParams {
 struct TonemapParams {
     exposure: f32,
     gamma: f32,
-    operator: u32,  // 0=ACES, 1=Reinhard, 2=None
+    tone_op: u32,  // 0=ACES, 1=Reinhard, 2=None
     _pad: u32,
 }
 
@@ -3081,7 +3081,7 @@ impl Scene3D {
             let tonemap_params = TonemapParams {
                 exposure: 1.0,
                 gamma: 2.2,
-                operator: 0, // ACES filmic
+                tone_op: 0, // ACES filmic
                 _pad: 0,
             };
             q.write_buffer(&self.tonemap_params_ub, 0, bytemuck::bytes_of(&tonemap_params));
