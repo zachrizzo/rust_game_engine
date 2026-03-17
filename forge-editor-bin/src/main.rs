@@ -1,7 +1,8 @@
 //! Forge Engine Editor — 3D viewport + egui panels.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
 use egui_wgpu::wgpu;
@@ -9,14 +10,14 @@ use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
 use forge_renderer::{
-    DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GridConfig, MeshRenderer,
-    pick_entity,
+    pick_entity, DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GridConfig,
+    MeshRenderer,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -36,7 +37,7 @@ struct ObjectUniforms {
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
 @vertex
-fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>) -> @builtin(position) vec4<f32> {
+fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) color: vec3<f32>) -> @builtin(position) vec4<f32> {
     let world_pos = (object.model * vec4<f32>(position, 1.0)).xyz;
     return light.light_view_proj * vec4<f32>(world_pos, 1.0);
 }
@@ -72,6 +73,7 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) color: vec3<f32>,
 };
 
 struct VertexOutput {
@@ -79,6 +81,7 @@ struct VertexOutput {
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) vert_color: vec3<f32>,
 };
 
 // GGX/Trowbridge-Reitz Normal Distribution Function
@@ -137,6 +140,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_pos = world_pos;
     out.world_normal = world_normal;
     out.uv = in.uv;
+    out.vert_color = in.color;
     return out;
 }
 
@@ -149,7 +153,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let metallic = object.material_params.x;
     let roughness = clamp(object.material_params.y, 0.04, 1.0);
-    let albedo = object.base_color.rgb;
+    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
 
     let NdotL = max(dot(N, L), 0.0);
     let NdotV = max(dot(N, V), 0.001);
@@ -372,6 +376,7 @@ struct Vert {
     pos: [f32; 3],
     norm: [f32; 3],
     uv: [f32; 2],
+    color: [f32; 3],
 }
 
 struct Gpu {
@@ -382,6 +387,15 @@ struct Gpu {
 }
 
 const SHADOW_MAP_SIZE: u32 = 1024;
+const TARGET_FRAME_TIME: Duration = Duration::from_micros(16_667);
+
+struct CachedVoxelChunkGpu {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+    _object_uniform_buffer: wgpu::Buffer,
+    object_bind_group: wgpu::BindGroup,
+}
 
 struct Scene3D {
     pipe: wgpu::RenderPipeline,
@@ -428,6 +442,8 @@ struct Scene3D {
     // Full-res copy of scene for bloom composite (read scene, write to color)
     scene_copy_tex: wgpu::Texture,
     scene_copy_view: wgpu::TextureView,
+    voxel_chunk_cache_generation: u64,
+    voxel_chunk_cache: HashMap<glam::IVec3, CachedVoxelChunkGpu>,
 }
 
 impl Scene3D {
@@ -491,9 +507,9 @@ impl Scene3D {
             ..Default::default()
         });
         let vb_layout = wgpu::VertexBufferLayout {
-            array_stride: 32, // 3+3+2 floats * 4 bytes = 32
+            array_stride: 44, // 3+3+2+3 floats * 4 bytes = 44
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2],
+            attributes: &wgpu::vertex_attr_array![0=>Float32x3, 1=>Float32x3, 2=>Float32x2, 3=>Float32x3],
         };
         let pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pbr_pipe"),
@@ -935,6 +951,8 @@ impl Scene3D {
             bloom_view_b: bvb,
             scene_copy_tex: sct,
             scene_copy_view: scv,
+            voxel_chunk_cache_generation: 0,
+            voxel_chunk_cache: HashMap::new(),
         }
     }
     fn make_rt(
@@ -1052,6 +1070,88 @@ impl Scene3D {
             self.scene_copy_view = scv;
         }
     }
+
+    fn sync_voxel_chunk_cache(
+        &mut self,
+        d: &wgpu::Device,
+        voxel_res: Option<&forge_editor::VoxelWorldResource>,
+    ) {
+        let Some(voxel_res) = voxel_res else {
+            self.voxel_chunk_cache.clear();
+            self.voxel_chunk_cache_generation = 0;
+            return;
+        };
+
+        if self.voxel_chunk_cache_generation == voxel_res.generation {
+            return;
+        }
+
+        self.voxel_chunk_cache.clear();
+
+        for (chunk_pos, mesh) in &voxel_res.chunk_meshes {
+            if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+                continue;
+            }
+
+            let converted_verts: Vec<Vert> = mesh
+                .vertices
+                .iter()
+                .map(|vv| Vert {
+                    pos: vv.position,
+                    norm: vv.normal,
+                    uv: [0.0, 0.0],
+                    color: vv.color,
+                })
+                .collect();
+            let vertex_buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("voxel_chunk_vb"),
+                contents: bytemuck::cast_slice(&converted_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index_buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("voxel_chunk_ib"),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+
+            let base_color = [1.0f32, 1.0, 1.0, 1.0];
+            let model = glam::Mat4::IDENTITY;
+            let normal_mat = model.inverse().transpose();
+            let object_uniforms = ObjectUniforms {
+                model: model.to_cols_array_2d(),
+                normal_matrix: normal_mat.to_cols_array_2d(),
+                base_color,
+                material_params: [0.0, 0.85, 0.0, 0.0],
+            };
+            let object_uniform_buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("voxel_chunk_object_ub"),
+                contents: bytemuck::bytes_of(&object_uniforms),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let object_bind_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("voxel_chunk_object_bg"),
+                layout: &self.object_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: object_uniform_buffer.as_entire_binding(),
+                }],
+            });
+
+            self.voxel_chunk_cache.insert(
+                *chunk_pos,
+                CachedVoxelChunkGpu {
+                    vertex_buffer,
+                    index_buffer,
+                    index_count: mesh.indices.len() as u32,
+                    _object_uniform_buffer: object_uniform_buffer,
+                    object_bind_group,
+                },
+            );
+        }
+
+        self.voxel_chunk_cache_generation = voxel_res.generation;
+    }
+
     fn draw(
         &mut self,
         d: &wgpu::Device,
@@ -1104,6 +1204,7 @@ impl Scene3D {
             light_view_proj: light_view_proj.to_cols_array_2d(),
         };
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
+        self.sync_voxel_chunk_cache(d, world.resource::<forge_editor::VoxelWorldResource>());
 
         // Write SkyUniforms — derive sun direction from light direction
         let sun_dir =
@@ -1264,57 +1365,11 @@ impl Scene3D {
             }
 
             // Shadow pass for voxel terrain chunks
-            if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
-                for (_pos, mesh) in &voxel_res.chunk_meshes {
-                    if mesh.vertices.is_empty() {
-                        continue;
-                    }
-                    let converted_verts: Vec<Vert> = mesh
-                        .vertices
-                        .iter()
-                        .map(|vv| Vert {
-                            pos: vv.position,
-                            norm: vv.normal,
-                            uv: [0.0, 0.0],
-                        })
-                        .collect();
-                    let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::cast_slice(&converted_verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                    let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
-                    // Vertices are already in world space — use identity matrix
-                    let model = glam::Mat4::IDENTITY;
-                    let normal_mat = model.inverse().transpose();
-                    let obj_uniforms = ObjectUniforms {
-                        model: model.to_cols_array_2d(),
-                        normal_matrix: normal_mat.to_cols_array_2d(),
-                        base_color: [0.5, 0.5, 0.5, 1.0],
-                        material_params: [0.0, 0.85, 0.0, 0.0],
-                    };
-                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::bytes_of(&obj_uniforms),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
-                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &self.object_bgl,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: obj_ub.as_entire_binding(),
-                        }],
-                    });
-                    pass.set_bind_group(1, &obj_bg, &[]);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
-                }
+            for chunk in self.voxel_chunk_cache.values() {
+                pass.set_bind_group(1, &chunk.object_bind_group, &[]);
+                pass.set_vertex_buffer(0, chunk.vertex_buffer.slice(..));
+                pass.set_index_buffer(chunk.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
         }
 
@@ -1503,67 +1558,11 @@ impl Scene3D {
             }
 
             // Render voxel terrain chunks if a VoxelWorldResource exists
-            if let Some(voxel_res) = world.resource::<forge_editor::VoxelWorldResource>() {
-                for (_pos, mesh) in &voxel_res.chunk_meshes {
-                    if mesh.vertices.is_empty() {
-                        continue;
-                    }
-
-                    // Convert VoxelVertex (pos+norm+color, 36 bytes) to Vert (pos+norm+uv, 32 bytes)
-                    let converted_verts: Vec<Vert> = mesh
-                        .vertices
-                        .iter()
-                        .map(|vv| Vert {
-                            pos: vv.position,
-                            norm: vv.normal,
-                            uv: [0.0, 0.0],
-                        })
-                        .collect();
-
-                    let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("voxel_chunk_vb"),
-                        contents: bytemuck::cast_slice(&converted_verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                    let ib = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("voxel_chunk_ib"),
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
-
-                    // Vertices are already in world space — use identity matrix
-                    let model = Mat4::IDENTITY;
-                    let normal_mat = model.inverse().transpose();
-
-                    // Use the first vertex's color as the base color for the chunk,
-                    // or fall back to a neutral gray.
-                    let vc = mesh.vertices[0].color;
-                    let base_color = [vc[0], vc[1], vc[2], 1.0];
-
-                    let obj_uniforms = ObjectUniforms {
-                        model: model.to_cols_array_2d(),
-                        normal_matrix: normal_mat.to_cols_array_2d(),
-                        base_color,
-                        material_params: [0.0, 0.85, 0.0, 0.0], // non-metallic, rough
-                    };
-                    let obj_ub = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: bytemuck::bytes_of(&obj_uniforms),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
-                    let obj_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &self.object_bgl,
-                        entries: &[wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: obj_ub.as_entire_binding(),
-                        }],
-                    });
-                    pass.set_bind_group(1, &obj_bg, &[]);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.indices.len() as u32, 0, 0..1);
-                }
+            for chunk in self.voxel_chunk_cache.values() {
+                pass.set_bind_group(1, &chunk.object_bind_group, &[]);
+                pass.set_vertex_buffer(0, chunk.vertex_buffer.slice(..));
+                pass.set_index_buffer(chunk.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
         }
 
@@ -1848,6 +1847,7 @@ impl Scene3D {
                     pos: *p,
                     norm: *n,
                     uv: uvs[i],
+                    color: [0.0, 0.0, 0.0],
                 });
             }
         }
@@ -1876,21 +1876,25 @@ impl Scene3D {
                 pos: [-1., 0., -1.],
                 norm: [0., 1., 0.],
                 uv: [0., 0.],
+                color: [0.0, 0.0, 0.0],
             },
             Vert {
                 pos: [1., 0., -1.],
                 norm: [0., 1., 0.],
                 uv: [1., 0.],
+                color: [0.0, 0.0, 0.0],
             },
             Vert {
                 pos: [1., 0., 1.],
                 norm: [0., 1., 0.],
                 uv: [1., 1.],
+                color: [0.0, 0.0, 0.0],
             },
             Vert {
                 pos: [-1., 0., 1.],
                 norm: [0., 1., 0.],
                 uv: [0., 1.],
+                color: [0.0, 0.0, 0.0],
             },
         ];
         // Top face (CCW from above): 0,2,1 and 0,3,2
@@ -2326,7 +2330,8 @@ struct App {
     last_cursor_pos: Option<(f32, f32)>,
     left_mouse_was_down: bool,
     viewport_interaction: ViewportInteractionState,
-    last_frame_time: std::time::Instant,
+    last_frame_time: Instant,
+    next_redraw_at: Instant,
     hot_reload: HotReloadState,
 }
 impl App {
@@ -2448,7 +2453,8 @@ impl App {
             last_cursor_pos: None,
             left_mouse_was_down: false,
             viewport_interaction: ViewportInteractionState::default(),
-            last_frame_time: std::time::Instant::now(),
+            last_frame_time: Instant::now(),
+            next_redraw_at: Instant::now(),
             hot_reload,
         }
     }
@@ -2525,6 +2531,8 @@ impl ApplicationHandler for App {
             scfg: sc,
         });
         apply_forge_theme(&self.ectx);
+        self.next_redraw_at = Instant::now();
+        w.request_redraw();
         self.win = Some(w);
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
@@ -2591,14 +2599,22 @@ impl ApplicationHandler for App {
                     g.surf.configure(&g.dev, &g.scfg);
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(),
+            WindowEvent::RedrawRequested => {
+                self.frame();
+                self.next_redraw_at = Instant::now() + TARGET_FRAME_TIME;
+            }
             _ => {}
         }
     }
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(w) = self.win.as_ref() {
-            w.request_redraw();
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        if now >= self.next_redraw_at {
+            self.next_redraw_at = now + TARGET_FRAME_TIME;
+            if let Some(w) = self.win.as_ref() {
+                w.request_redraw();
+            }
         }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_redraw_at));
     }
 }
 impl App {
