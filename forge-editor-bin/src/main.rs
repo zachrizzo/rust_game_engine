@@ -10,8 +10,8 @@ use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
 use forge_renderer::{
-    pick_entity, DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GridConfig,
-    MeshRenderer,
+    build_material_data, pick_entity, DirectionalLight, EditorCamera, GizmoAxis, GizmoMode,
+    GizmoState, GridConfig, MaterialDesc, MeshRenderer,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -68,6 +68,22 @@ struct ObjectUniforms {
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
+
+// Voxel texture arrays (group 2) — declared for pipeline validation;
+// actual sampling will be added in a future task.
+@group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
+@group(2) @binding(1) var normal_array: texture_2d_array<f32>;
+@group(2) @binding(2) var arm_array: texture_2d_array<f32>;
+@group(2) @binding(3) var material_sampler: sampler;
+
+struct GpuMaterialData {
+    color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    texture_scale: f32,
+    has_textures: u32,
+};
+@group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -448,10 +464,34 @@ struct Scene3D {
     scene_copy_view: wgpu::TextureView,
     voxel_chunk_cache_generation: u64,
     voxel_chunk_cache: HashMap<glam::IVec3, CachedVoxelChunkGpu>,
+    // Voxel PBR texture arrays (group 2)
+    #[allow(dead_code)]
+    voxel_tex_bgl: wgpu::BindGroupLayout,
+    voxel_tex_bg: wgpu::BindGroup,
 }
 
 impl Scene3D {
-    fn new(dev: &wgpu::Device) -> Self {
+    fn new(dev: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        // Build voxel texture array GPU resources from default materials
+        let voxel_materials = forge_terrain::voxel::default_materials();
+        let material_descs: Vec<MaterialDesc> = voxel_materials
+            .iter()
+            .map(|m| MaterialDesc {
+                color: m.color,
+                roughness: m.roughness,
+                metallic: m.metallic,
+                texture_scale: m.texture_scale,
+                albedo_texture: m.albedo_texture.clone(),
+                normal_texture: m.normal_texture.clone(),
+                roughness_metallic_texture: m.roughness_metallic_texture.clone(),
+            })
+            .collect();
+        let (gpu_materials, albedo_pixels, normal_pixels, arm_pixels) =
+            build_material_data(&material_descs);
+        let layer_count = material_descs.len().max(1) as u32;
+        let (voxel_tex_bgl, voxel_tex_bg) =
+            Self::make_voxel_texture_array(dev, queue, &gpu_materials, &albedo_pixels, &normal_pixels, &arm_pixels, layer_count);
+
         let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pbr_shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -506,8 +546,8 @@ impl Scene3D {
         });
 
         let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[&frame_bgl, &object_bgl],
+            label: Some("main_pl"),
+            bind_group_layouts: &[&frame_bgl, &object_bgl, &voxel_tex_bgl],
             ..Default::default()
         });
         let vb_layout = wgpu::VertexBufferLayout {
@@ -957,8 +997,185 @@ impl Scene3D {
             scene_copy_view: scv,
             voxel_chunk_cache_generation: 0,
             voxel_chunk_cache: HashMap::new(),
+            voxel_tex_bgl,
+            voxel_tex_bg,
         }
     }
+
+    /// Build the voxel texture array GPU resources (3 texture arrays + sampler + storage buffer + bind group).
+    fn make_voxel_texture_array(
+        dev: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu_materials: &[forge_renderer::GpuMaterialData],
+        albedo_pixels: &[[u8; 4]],
+        normal_pixels: &[[u8; 4]],
+        arm_pixels: &[[u8; 4]],
+        layer_count: u32,
+    ) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
+        // Create 2D-array textures (1x1 per layer)
+        let make_array_tex = |label, format: wgpu::TextureFormat| {
+            dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: layer_count,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let albedo_tex = make_array_tex("voxel_albedo_array", wgpu::TextureFormat::Rgba8UnormSrgb);
+        let normal_tex = make_array_tex("voxel_normal_array", wgpu::TextureFormat::Rgba8Unorm);
+        let arm_tex = make_array_tex("voxel_arm_array", wgpu::TextureFormat::Rgba8Unorm);
+
+        // Upload 1x1 data per layer
+        for i in 0..layer_count as usize {
+            let write_layer = |texture: &wgpu::Texture, pixel: &[u8; 4]| {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    pixel,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4),
+                        rows_per_image: Some(1),
+                    },
+                    wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                );
+            };
+            write_layer(&albedo_tex, &albedo_pixels[i]);
+            write_layer(&normal_tex, &normal_pixels[i]);
+            write_layer(&arm_tex, &arm_pixels[i]);
+        }
+
+        // Texture views (2D array)
+        let albedo_view = albedo_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("voxel_albedo_view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let normal_view = normal_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("voxel_normal_view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let arm_view = arm_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("voxel_arm_view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+
+        // Sampler (trilinear, repeat)
+        let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("voxel_material_sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        // Material storage buffer
+        let material_buffer = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("voxel_material_buffer"),
+            contents: bytemuck::cast_slice(gpu_materials),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+
+        // Bind group layout
+        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel_texture_array_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        // Bind group
+        let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel_texture_array_bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&albedo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&arm_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: material_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        (bgl, bg)
+    }
+
     fn make_rt(
         d: &wgpu::Device,
         w: u32,
@@ -1453,6 +1670,7 @@ impl Scene3D {
             });
             pass.set_pipeline(&self.pipe);
             pass.set_bind_group(0, &frame_bg, &[]);
+            pass.set_bind_group(2, &self.voxel_tex_bg, &[]);
 
             if !items.is_empty() {
                 // Render ECS entities with varied PBR materials
@@ -2533,7 +2751,7 @@ impl ApplicationHandler for App {
             fmt,
             egui_wgpu::RendererOptions::default(),
         ));
-        self.s3d = Some(Scene3D::new(&dv));
+        self.s3d = Some(Scene3D::new(&dv, &qu));
         self.gpu = Some(Gpu {
             dev: dv,
             queue: qu,

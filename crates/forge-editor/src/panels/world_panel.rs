@@ -747,6 +747,12 @@ impl WorldPanel {
                         rarity: 0.0,
                         emissive: false,
                         transparent: false,
+                        albedo_texture: None,
+                        normal_texture: None,
+                        roughness_metallic_texture: None,
+                        texture_scale: 1.0,
+                        roughness: 0.8,
+                        metallic: 0.0,
                     });
                     self.add_material_name.clear();
                     self.add_material_color = [0.5, 0.5, 0.5];

@@ -327,6 +327,12 @@ fn execute_add_voxel_material(
             rarity,
             emissive,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.8,
+            metallic: 0.0,
         });
         state.regeneration_count += 1;
     }) {

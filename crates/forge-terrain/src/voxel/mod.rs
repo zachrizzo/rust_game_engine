@@ -69,6 +69,26 @@ pub struct VoxelMaterial {
     pub rarity: f32,
     pub emissive: bool,
     pub transparent: bool,
+    // PBR texture fields
+    #[serde(default)]
+    pub albedo_texture: Option<String>,
+    #[serde(default)]
+    pub normal_texture: Option<String>,
+    #[serde(default)]
+    pub roughness_metallic_texture: Option<String>,
+    #[serde(default = "default_texture_scale")]
+    pub texture_scale: f32,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metallic: f32,
+}
+
+fn default_texture_scale() -> f32 {
+    1.0
+}
+fn default_roughness() -> f32 {
+    0.8
 }
 
 pub fn default_materials() -> Vec<VoxelMaterial> {
@@ -81,6 +101,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: true,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.0,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::STONE,
@@ -90,6 +116,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.7,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::DIRT,
@@ -99,6 +131,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.95,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::GRASS,
@@ -108,6 +146,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.9,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::SAND,
@@ -117,6 +161,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.85,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::WATER,
@@ -126,6 +176,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: true,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.1,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::IRON_ORE,
@@ -135,6 +191,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.3,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.6,
+            metallic: 0.15,
         },
         VoxelMaterial {
             id: VoxelMaterialId::GOLD_ORE,
@@ -144,6 +206,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.7,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.5,
+            metallic: 0.2,
         },
         VoxelMaterial {
             id: VoxelMaterialId::DIAMOND,
@@ -153,6 +221,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.95,
             emissive: true,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.15,
+            metallic: 0.3,
         },
         VoxelMaterial {
             id: VoxelMaterialId::WOOD,
@@ -162,6 +236,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.8,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::LEAVES,
@@ -171,6 +251,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: false,
             transparent: true,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.9,
+            metallic: 0.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::LAVA,
@@ -180,6 +266,12 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             rarity: 0.0,
             emissive: true,
             transparent: false,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.4,
+            metallic: 0.0,
         },
     ]
 }

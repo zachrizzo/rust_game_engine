@@ -16,6 +16,7 @@ pub mod plugin;
 pub mod render_system;
 pub mod renderer;
 pub mod shadows;
+pub mod texture_array;
 
 pub use camera::{Camera, Projection, projection_matrix, view_matrix};
 pub use editor_camera::{EditorCamera, Ray};
@@ -30,3 +31,4 @@ pub use plugin::RenderPlugin;
 pub use render_system::RenderPipelineState;
 pub use renderer::{RenderConfig, Renderer};
 pub use shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig};
+pub use texture_array::{GpuMaterialData, MaterialDesc, build_material_data};
