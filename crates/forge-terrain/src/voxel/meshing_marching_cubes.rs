@@ -396,27 +396,23 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                     continue;
                 }
 
-                // Find the dominant non-air material among solid corners
-                let mut dominant_mat = super::VoxelMaterialId::STONE;
+                // Precompute per-corner colors for interpolation
+                let mut corner_colors = [[0.5f32, 0.5, 0.5]; 8];
                 for i in 0..8 {
-                    if corner_densities[i] >= ISO_LEVEL
-                        && corner_materials[i] != super::VoxelMaterialId::AIR
-                    {
-                        dominant_mat = corner_materials[i];
-                        break;
-                    }
+                    corner_colors[i] = materials
+                        .get(corner_materials[i].0 as usize)
+                        .map(|m| m.color)
+                        .unwrap_or([1.0, 0.0, 1.0]);
                 }
 
-                let color = materials
-                    .get(dominant_mat.0 as usize)
-                    .map(|m| m.color)
-                    .unwrap_or([1.0, 0.0, 1.0]);
-
-                // Compute edge vertices (scaled to world-space)
+                // Compute edge vertices and per-edge interpolated colors
                 let mut edge_verts = [[0.0f32; 3]; 12];
+                let mut edge_colors = [[0.0f32; 3]; 12];
                 for edge in 0..12 {
                     if edge_flags & (1 << edge) != 0 {
                         let [c0, c1] = EDGE_CORNERS[edge];
+                        let d0 = corner_densities[c0];
+                        let d1 = corner_densities[c1];
                         let p0 = [
                             (base_x + x as i32 + CORNER_OFFSETS[c0][0] as i32) as f32 * voxel_scale,
                             (base_y + y as i32 + CORNER_OFFSETS[c0][1] as i32) as f32 * voxel_scale,
@@ -427,35 +423,61 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                             (base_y + y as i32 + CORNER_OFFSETS[c1][1] as i32) as f32 * voxel_scale,
                             (base_z + z as i32 + CORNER_OFFSETS[c1][2] as i32) as f32 * voxel_scale,
                         ];
-                        edge_verts[edge] =
-                            interpolate_vertex(p0, p1, corner_densities[c0], corner_densities[c1]);
+                        edge_verts[edge] = interpolate_vertex(p0, p1, d0, d1);
+
+                        // Per-edge color: interpolate between corner materials
+                        let is_solid_0 = d0 >= ISO_LEVEL;
+                        let is_solid_1 = d1 >= ISO_LEVEL;
+                        let col0 = corner_colors[c0];
+                        let col1 = corner_colors[c1];
+                        edge_colors[edge] = match (is_solid_0, is_solid_1) {
+                            (true, true) => {
+                                // Both solid: blend based on density interpolation
+                                let t = if (d1 - d0).abs() < 1e-6 {
+                                    0.5
+                                } else {
+                                    ((ISO_LEVEL - d0) / (d1 - d0)).clamp(0.0, 1.0)
+                                };
+                                [
+                                    col0[0] + t * (col1[0] - col0[0]),
+                                    col0[1] + t * (col1[1] - col0[1]),
+                                    col0[2] + t * (col1[2] - col0[2]),
+                                ]
+                            }
+                            (true, false) => col0,
+                            (false, true) => col1,
+                            (false, false) => col0,
+                        };
                     }
                 }
 
-                // Emit triangles
+                // Emit triangles with per-vertex colors
                 let tri_row = &TRI_TABLE[case_index as usize];
                 let mut i = 0;
                 while i < 16 && tri_row[i] >= 0 {
-                    let v0 = edge_verts[tri_row[i] as usize];
-                    let v1 = edge_verts[tri_row[i + 1] as usize];
-                    let v2 = edge_verts[tri_row[i + 2] as usize];
+                    let e0 = tri_row[i] as usize;
+                    let e1 = tri_row[i + 1] as usize;
+                    let e2 = tri_row[i + 2] as usize;
+                    let v0 = edge_verts[e0];
+                    let v1 = edge_verts[e1];
+                    let v2 = edge_verts[e2];
                     let normal = compute_normal(v0, v1, v2);
 
                     let base_idx = mesh.vertices.len() as u32;
                     mesh.vertices.push(VoxelVertex {
                         position: v0,
                         normal,
-                        color,
+                        color: edge_colors[e0],
                     });
                     mesh.vertices.push(VoxelVertex {
                         position: v1,
                         normal,
-                        color,
+                        color: edge_colors[e1],
                     });
                     mesh.vertices.push(VoxelVertex {
                         position: v2,
                         normal,
-                        color,
+                        color: edge_colors[e2],
                     });
                     mesh.indices.push(base_idx);
                     mesh.indices.push(base_idx + 1);

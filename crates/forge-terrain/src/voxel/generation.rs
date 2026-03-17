@@ -212,9 +212,33 @@ fn sample_surface_height_world(
 }
 
 #[inline]
-fn classify_surface_material(dist_to_surface_world: f32) -> VoxelMaterialId {
-    if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD {
+fn estimate_surface_slope(
+    config: &WorldGenConfig,
+    perm: &[u8; 512],
+    world_x: f32,
+    world_z: f32,
+    voxel_scale: f32,
+) -> f32 {
+    let eps = voxel_scale.max(0.1);
+    let h_center = sample_surface_height_world(config, perm, world_x, world_z);
+    let h_px = sample_surface_height_world(config, perm, world_x + eps, world_z);
+    let h_pz = sample_surface_height_world(config, perm, world_x, world_z + eps);
+    let dx = (h_px - h_center) / eps;
+    let dz = (h_pz - h_center) / eps;
+    // Returns normal.y component: 1.0 = flat, 0.0 = vertical cliff
+    1.0 / (1.0 + dx * dx + dz * dz).sqrt()
+}
+
+/// Slope threshold below which grass is replaced by dirt/stone.
+const SLOPE_GRASS_THRESHOLD: f32 = 0.6;
+
+#[inline]
+fn classify_surface_material(dist_to_surface_world: f32, slope: f32) -> VoxelMaterialId {
+    if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD && slope > SLOPE_GRASS_THRESHOLD {
         VoxelMaterialId::GRASS
+    } else if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD {
+        // Too steep for grass
+        VoxelMaterialId::DIRT
     } else if dist_to_surface_world < SURFACE_DIRT_BAND_WORLD {
         VoxelMaterialId::DIRT
     } else {
@@ -264,12 +288,13 @@ pub fn generate_chunk_with_resolution(
     let perm = build_perm_table(config.seed);
     let origin = chunk_world_origin(position);
 
-    // Pass 1: terrain shape from world-space scalar field.
+    // Pass 1: terrain shape from world-space scalar field with slope-based material.
     for lx in 0..resolution {
         for lz in 0..resolution {
             let world_x = local_to_world(origin.x, lx, voxel_scale);
             let world_z = local_to_world(origin.z, lz, voxel_scale);
             let surface_y_world = sample_surface_height_world(config, &perm, world_x, world_z);
+            let slope = estimate_surface_slope(config, &perm, world_x, world_z, voxel_scale);
 
             for ly in 0..resolution {
                 let world_y = local_to_world(origin.y, ly, voxel_scale);
@@ -284,7 +309,7 @@ pub fn generate_chunk_with_resolution(
                     ly,
                     lz,
                     Voxel {
-                        material: classify_surface_material(dist_to_surface_world),
+                        material: classify_surface_material(dist_to_surface_world, slope),
                         density,
                     },
                 );
@@ -317,10 +342,13 @@ pub fn generate_chunk_with_resolution(
         }
     }
 
-    // Pass 3: ore veins in world-space depth/frequency.
+    // Pass 3: ore veins using two-octave noise with vein_size and depth weighting.
     for ore in &config.ores {
         let ore_perm = build_perm_table(config.seed.wrapping_add(100 + ore.material_id as u64));
+        let detail_perm =
+            build_perm_table(config.seed.wrapping_add(200 + ore.material_id as u64));
         let ore_mat = VoxelMaterialId(ore.material_id);
+        let depth_range = (ore.max_depth - ore.min_depth).max(1) as f32;
 
         for lx in 0..resolution {
             for ly in 0..resolution {
@@ -337,13 +365,30 @@ pub fn generate_chunk_with_resolution(
 
                     let world_x = local_to_world(origin.x, lx, voxel_scale);
                     let world_z = local_to_world(origin.z, lz, voxel_scale);
-                    let ore_val = perlin3d(
+
+                    // Primary noise for vein shape
+                    let primary = perlin3d(
                         &ore_perm,
                         world_x * ore.frequency,
                         world_y * ore.frequency,
                         world_z * ore.frequency,
                     );
-                    if ore_val > ore.threshold {
+                    // Detail noise using vein_size for tighter clustering
+                    let detail_freq = ore.frequency / ore.vein_size.max(0.01);
+                    let detail = perlin3d(
+                        &detail_perm,
+                        world_x * detail_freq,
+                        world_y * detail_freq,
+                        world_z * detail_freq,
+                    );
+                    let ore_val = primary * 0.7 + detail * 0.3;
+
+                    // Depth weighting: ore is more common deeper
+                    let normalized_depth =
+                        (world_y - ore.min_depth as f32) / depth_range;
+                    let depth_bonus = (1.0 - normalized_depth) * 0.05;
+
+                    if ore_val + depth_bonus > ore.threshold {
                         chunk.set_voxel(lx, ly, lz, Voxel::solid(ore_mat));
                     }
                 }
