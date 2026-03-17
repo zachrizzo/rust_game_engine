@@ -25,3 +25,4 @@ ron = { workspace = true }
 rfd = { workspace = true }
 tracing = { workspace = true }
 glam = { workspace = true }
+rayon = { workspace = true }

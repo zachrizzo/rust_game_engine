@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use super::chunk::{ChunkMesh, VoxelChunk};
 use super::config::{MeshingMode, VoxelWorldConfig};
 use super::generation::{
@@ -84,16 +86,25 @@ impl VoxelWorld {
         let y_chunks = self.vertical_chunk_count();
         let gen_config = self.config.world_gen.clone();
 
+        let mut positions = Vec::new();
         for cx in -effective_radius..=effective_radius {
             for cy in 0..y_chunks {
                 for cz in -effective_radius..=effective_radius {
-                    let pos = glam::IVec3::new(cx, cy, cz);
-                    let chunk =
-                        generate_chunk_with_resolution(pos, &gen_config, resolution, voxel_scale);
-                    self.chunks.insert(pos, chunk);
+                    positions.push(glam::IVec3::new(cx, cy, cz));
                 }
             }
         }
+
+        let chunks: Vec<_> = positions
+            .par_iter()
+            .map(|&pos| {
+                let chunk =
+                    generate_chunk_with_resolution(pos, &gen_config, resolution, voxel_scale);
+                (pos, chunk)
+            })
+            .collect();
+
+        self.chunks = chunks.into_iter().collect();
     }
 
     pub fn rebuild_from_settings(&mut self, settings: &VoxelWorldSettings) {

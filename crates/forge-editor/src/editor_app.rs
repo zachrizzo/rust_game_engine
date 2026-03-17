@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use rayon::prelude::*;
+
 use egui_dock::DockState;
 
 use crate::command::UndoStack;
@@ -231,15 +233,18 @@ impl EditorApp {
             .unwrap_or(1);
         let voxel_world = VoxelWorld::from_settings(settings);
         let chunk_positions: Vec<glam::IVec3> = voxel_world.chunks.keys().copied().collect();
-        let mut chunk_meshes = HashMap::new();
-
-        for pos in &chunk_positions {
-            if let Some(mesh) = voxel_world.mesh_chunk(pos) {
-                if !mesh.vertices.is_empty() {
-                    chunk_meshes.insert(*pos, mesh);
-                }
-            }
-        }
+        let chunk_meshes: HashMap<glam::IVec3, ChunkMesh> = chunk_positions
+            .par_iter()
+            .filter_map(|pos| {
+                voxel_world.mesh_chunk(pos).and_then(|mesh| {
+                    if !mesh.vertices.is_empty() {
+                        Some((*pos, mesh))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
 
         // A fresh VoxelPhysicsState is created here, which effectively resets
         // any in-flight falling voxels, dirty queues, and tick counters from
