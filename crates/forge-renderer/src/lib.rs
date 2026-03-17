@@ -32,5 +32,5 @@ pub use picking::pick_entity;
 pub use plugin::RenderPlugin;
 pub use render_system::RenderPipelineState;
 pub use renderer::{RenderConfig, Renderer};
-pub use shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig};
+pub use shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowQuality};
 pub use texture_array::{GpuMaterialData, MaterialDesc, build_material_data};

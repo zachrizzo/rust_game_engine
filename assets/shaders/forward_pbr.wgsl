@@ -22,7 +22,8 @@ struct ObjectUniforms {
 struct ShadowUniforms {
     cascade_view_proj: array<mat4x4<f32>, 4>,
     cascade_splits: vec4<f32>,
-    shadow_params: vec4<f32>, // x = cascade_count, y = bias, z = normal_bias, w = enabled
+    shadow_params: vec4<f32>,  // x = cascade_count, y = bias, z = normal_bias, w = enabled
+    shadow_params2: vec4<f32>, // x = light_size (PCSS), y = quality (0=Hard, 1=PCF, 2=PCSS), z = 0, w = 0
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -186,9 +187,31 @@ fn fs_main_shadowed(in: VertexOutput) -> @location(0) vec4<f32> {
 
 // ---------- Shadow sampling ----------
 
+// Poisson disk samples for PCSS soft shadow sampling (16 taps)
+const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
+    vec2(-0.94201624, -0.39906216),
+    vec2(0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870),
+    vec2(0.34495938, 0.29387760),
+    vec2(-0.91588581, 0.45771432),
+    vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543, 0.27676845),
+    vec2(0.97484398, 0.75648379),
+    vec2(0.44323325, -0.97511554),
+    vec2(0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023),
+    vec2(0.79197514, 0.19090188),
+    vec2(-0.24188840, 0.99706507),
+    vec2(-0.81409955, 0.91437590),
+    vec2(0.19984126, 0.78641367),
+    vec2(0.14383161, -0.14100790),
+);
+
 fn calculate_shadow(world_pos: vec3<f32>, frag_depth: f32) -> f32 {
     let cascade_count = u32(shadow.shadow_params.x);
     let bias = shadow.shadow_params.y;
+    let light_size = shadow.shadow_params2.x;
+    let quality = shadow.shadow_params2.y;
 
     // Select cascade based on fragment depth
     var cascade_index: u32 = 0u;
@@ -215,21 +238,53 @@ fn calculate_shadow(world_pos: vec3<f32>, frag_depth: f32) -> f32 {
         return 1.0;
     }
 
-    // PCF 3x3 sampling
     let texel_size = 1.0 / f32(textureDimensions(shadow_map).x);
-    var shadow_sum: f32 = 0.0;
-    for (var x: i32 = -1; x <= 1; x = x + 1) {
-        for (var y: i32 = -1; y <= 1; y = y + 1) {
-            let offset = vec2<f32>(f32(x), f32(y)) * texel_size;
-            shadow_sum += textureSampleCompareLevel(
-                shadow_map,
-                shadow_sampler,
-                shadow_uv + offset,
-                i32(cascade_index),
-                current_depth - bias,
-            );
-        }
+
+    // Quality 0 = Hard shadows (single sample)
+    if quality < 0.5 {
+        return textureSampleCompareLevel(
+            shadow_map,
+            shadow_sampler,
+            shadow_uv,
+            i32(cascade_index),
+            current_depth - bias,
+        );
     }
 
-    return shadow_sum / 9.0;
+    // Quality 1 = PCF (3x3 grid)
+    if quality < 1.5 {
+        var shadow_sum: f32 = 0.0;
+        for (var x: i32 = -1; x <= 1; x = x + 1) {
+            for (var y: i32 = -1; y <= 1; y = y + 1) {
+                let offset = vec2<f32>(f32(x), f32(y)) * texel_size;
+                shadow_sum += textureSampleCompareLevel(
+                    shadow_map,
+                    shadow_sampler,
+                    shadow_uv + offset,
+                    i32(cascade_index),
+                    current_depth - bias,
+                );
+            }
+        }
+        return shadow_sum / 9.0;
+    }
+
+    // Quality 2 = PCSS: 16-sample Poisson disk with distance-based filter radius.
+    // Shadows are sharp near contact and softer at distance from the occluder.
+    let filter_radius = light_size * max(current_depth, 0.001);
+    let min_radius = texel_size; // at least 1 texel
+    let radius = max(filter_radius, min_radius);
+
+    var shadow_sum: f32 = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let offset = POISSON_16[i] * radius;
+        shadow_sum += textureSampleCompareLevel(
+            shadow_map,
+            shadow_sampler,
+            shadow_uv + offset,
+            i32(cascade_index),
+            current_depth - bias,
+        );
+    }
+    return shadow_sum / 16.0;
 }

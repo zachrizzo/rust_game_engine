@@ -8,6 +8,28 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
+/// Shadow filtering quality.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShadowQuality {
+    /// No filtering — hard shadow edges.
+    Hard,
+    /// Basic Percentage Closer Filtering (4-sample).
+    PCF,
+    /// Percentage Closer Soft Shadows — 16-sample Poisson disk with
+    /// distance-based filter radius for contact-hardening effect.
+    PCSS,
+}
+
+impl Default for ShadowQuality {
+    fn default() -> Self {
+        ShadowQuality::PCF
+    }
+}
+
+fn default_light_size() -> f32 {
+    0.02
+}
+
 /// Configuration for the cascaded shadow map system.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShadowConfig {
@@ -23,6 +45,12 @@ pub struct ShadowConfig {
     pub normal_bias: f32,
     /// Lambda for logarithmic/linear cascade split blending (0 = linear, 1 = log). Default: 0.75.
     pub split_lambda: f32,
+    /// Shadow filtering quality. Default: PCF.
+    #[serde(default)]
+    pub quality: ShadowQuality,
+    /// Light source apparent size for PCSS penumbra estimation. Default: 0.02.
+    #[serde(default = "default_light_size")]
+    pub light_size: f32,
 }
 
 impl Default for ShadowConfig {
@@ -34,6 +62,8 @@ impl Default for ShadowConfig {
             depth_bias: 0.005,
             normal_bias: 0.02,
             split_lambda: 0.75,
+            quality: ShadowQuality::default(),
+            light_size: default_light_size(),
         }
     }
 }
@@ -49,6 +79,8 @@ pub struct ShadowUniforms {
     pub cascade_splits: [f32; 4],
     /// x = cascade_count, y = bias, z = normal_bias, w = enabled (1.0 or 0.0).
     pub shadow_params: [f32; 4],
+    /// x = light_size (PCSS), y = quality flag (0=Hard, 1=PCF, 2=PCSS), z = 0, w = 0.
+    pub shadow_params2: [f32; 4],
 }
 
 /// GPU-side uniform for the shadow depth pass.
@@ -139,6 +171,12 @@ impl CascadedShadowMap {
             ..Default::default()
         });
 
+        let quality_flag = match config.quality {
+            ShadowQuality::Hard => 0.0_f32,
+            ShadowQuality::PCF => 1.0,
+            ShadowQuality::PCSS => 2.0,
+        };
+
         // Initial uniform data.
         let shadow_uniforms = ShadowUniforms {
             cascade_view_proj: [Mat4::IDENTITY.to_cols_array_2d(); 4],
@@ -149,6 +187,7 @@ impl CascadedShadowMap {
                 config.normal_bias,
                 1.0,
             ],
+            shadow_params2: [config.light_size, quality_flag, 0.0, 0.0],
         };
 
         let shadow_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -359,6 +398,12 @@ impl CascadedShadowMap {
             split_values[i] = far_split;
         }
 
+        let quality_flag = match self.config.quality {
+            ShadowQuality::Hard => 0.0_f32,
+            ShadowQuality::PCF => 1.0,
+            ShadowQuality::PCSS => 2.0,
+        };
+
         let uniforms = ShadowUniforms {
             cascade_view_proj: vp_arrays,
             cascade_splits: split_values,
@@ -368,6 +413,7 @@ impl CascadedShadowMap {
                 self.config.normal_bias,
                 1.0,
             ],
+            shadow_params2: [self.config.light_size, quality_flag, 0.0, 0.0],
         };
 
         queue.write_buffer(
@@ -451,6 +497,8 @@ mod tests {
             depth_bias: 0.002,
             normal_bias: 0.01,
             split_lambda: 0.5,
+            quality: ShadowQuality::PCSS,
+            light_size: 0.05,
         };
         let json = serde_json::to_string(&config).unwrap();
         let deserialized: ShadowConfig = serde_json::from_str(&json).unwrap();
