@@ -42,6 +42,56 @@ impl SculptTool {
     }
 }
 
+/// Shadow filtering quality preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowQuality {
+    Hard = 0,
+    Pcf = 1,
+    Pcss = 2,
+}
+
+impl ShadowQuality {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Hard => "Hard",
+            Self::Pcf => "PCF",
+            Self::Pcss => "PCSS",
+        }
+    }
+
+    pub fn from_index(i: u32) -> Self {
+        match i {
+            0 => Self::Hard,
+            2 => Self::Pcss,
+            _ => Self::Pcf,
+        }
+    }
+
+    pub fn index(&self) -> u32 {
+        *self as u32
+    }
+}
+
+/// Tone-mapping operator selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TonemapOperator {
+    Aces,
+    Reinhard,
+    Uncharted2,
+    None,
+}
+
+impl TonemapOperator {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Aces => "ACES",
+            Self::Reinhard => "Reinhard",
+            Self::Uncharted2 => "Uncharted 2",
+            Self::None => "None (Linear)",
+        }
+    }
+}
+
 pub struct WorldPanel {
     pub settings: VoxelWorldSettings,
     pub generate_requested: bool,
@@ -51,6 +101,43 @@ pub struct WorldPanel {
     pub paint_material_index: usize,
     add_material_name: String,
     add_material_color: [f32; 3],
+
+    // ── Rendering / Post-Process state ──────────────────────────────
+    // TODO: Wire these to the actual renderer / PostProcessConfig.
+
+    /// Shadow filtering quality (0=Hard, 1=PCF, 2=PCSS).
+    pub shadow_quality: ShadowQuality,
+    /// Light source size used by PCSS soft shadows.
+    pub pcss_light_size: f32,
+
+    /// Temporal Anti-Aliasing.
+    pub taa_enabled: bool,
+
+    /// Ground-Truth Ambient Occlusion.
+    pub gtao_enabled: bool,
+    pub gtao_temporal: bool,
+    pub gtao_half_res: bool,
+
+    /// Screen-Space Reflections.
+    pub ssr_enabled: bool,
+    pub ssr_max_steps: u32,
+    pub ssr_roughness_threshold: f32,
+
+    /// Volumetric Fog.
+    pub vol_fog_enabled: bool,
+    pub vol_fog_density: f32,
+    pub vol_fog_scattering: f32,
+    pub vol_fog_step_count: u32,
+
+    /// Image-Based Lighting.
+    pub ibl_enabled: bool,
+
+    /// Bloom toggle.
+    pub bloom_enabled: bool,
+
+    /// Tone-mapping.
+    pub tonemap_operator: TonemapOperator,
+    pub tonemap_exposure: f32,
 }
 
 impl WorldPanel {
@@ -64,6 +151,32 @@ impl WorldPanel {
             paint_material_index: 0,
             add_material_name: String::new(),
             add_material_color: [0.5, 0.5, 0.5],
+
+            // Rendering defaults
+            shadow_quality: ShadowQuality::Pcf,
+            pcss_light_size: 0.02,
+
+            taa_enabled: false,
+
+            gtao_enabled: false,
+            gtao_temporal: true,
+            gtao_half_res: false,
+
+            ssr_enabled: false,
+            ssr_max_steps: 64,
+            ssr_roughness_threshold: 0.5,
+
+            vol_fog_enabled: false,
+            vol_fog_density: 0.02,
+            vol_fog_scattering: 0.7,
+            vol_fog_step_count: 64,
+
+            ibl_enabled: false,
+
+            bloom_enabled: false,
+
+            tonemap_operator: TonemapOperator::Aces,
+            tonemap_exposure: 1.0,
         }
     }
 
@@ -549,6 +662,164 @@ impl WorldPanel {
                         "Validate Tree Placement",
                     );
                 }
+            });
+
+        ui.separator();
+
+        // ── Shadow Quality ──────────────────────────────────────────
+        egui::CollapsingHeader::new("Shadow Quality")
+            .default_open(false)
+            .show(ui, |ui| {
+                // TODO: Wire shadow_quality / pcss_light_size to the renderer.
+                ui.horizontal(|ui| {
+                    ui.label("Filter");
+                    egui::ComboBox::from_id_salt("shadow_quality")
+                        .selected_text(self.shadow_quality.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.shadow_quality,
+                                ShadowQuality::Hard,
+                                ShadowQuality::Hard.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.shadow_quality,
+                                ShadowQuality::Pcf,
+                                ShadowQuality::Pcf.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.shadow_quality,
+                                ShadowQuality::Pcss,
+                                ShadowQuality::Pcss.label(),
+                            );
+                        });
+                });
+                if self.shadow_quality == ShadowQuality::Pcss {
+                    ui.horizontal(|ui| {
+                        ui.label("Light Size");
+                        ui.add(
+                            egui::Slider::new(&mut self.pcss_light_size, 0.001..=0.1)
+                                .logarithmic(true),
+                        );
+                    });
+                }
+            });
+
+        ui.separator();
+
+        // ── Post Process ────────────────────────────────────────────
+        egui::CollapsingHeader::new("Post Process")
+            .default_open(false)
+            .show(ui, |ui| {
+                // TODO: Wire all post-process toggles to PostProcessConfig / renderer.
+
+                // ── TAA ─────────────────────────────────────────────
+                ui.checkbox(&mut self.taa_enabled, "Temporal Anti-Aliasing");
+
+                ui.separator();
+
+                // ── GTAO ────────────────────────────────────────────
+                ui.checkbox(&mut self.gtao_enabled, "Ambient Occlusion (GTAO)");
+                if self.gtao_enabled {
+                    ui.indent("gtao_opts", |ui| {
+                        ui.checkbox(&mut self.gtao_temporal, "Temporal Filter");
+                        ui.checkbox(&mut self.gtao_half_res, "Half Resolution");
+                    });
+                }
+
+                ui.separator();
+
+                // ── SSR ─────────────────────────────────────────────
+                ui.checkbox(&mut self.ssr_enabled, "Screen-Space Reflections");
+                if self.ssr_enabled {
+                    ui.indent("ssr_opts", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Max Steps");
+                            ui.add(
+                                egui::Slider::new(&mut self.ssr_max_steps, 8..=256),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Roughness Threshold");
+                            ui.add(
+                                egui::Slider::new(&mut self.ssr_roughness_threshold, 0.0..=1.0),
+                            );
+                        });
+                    });
+                }
+
+                ui.separator();
+
+                // ── Volumetric Fog ──────────────────────────────────
+                ui.checkbox(&mut self.vol_fog_enabled, "Volumetric Fog");
+                if self.vol_fog_enabled {
+                    ui.indent("vol_fog_opts", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Density");
+                            ui.add(
+                                egui::Slider::new(&mut self.vol_fog_density, 0.0..=1.0)
+                                    .logarithmic(true),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Scattering");
+                            ui.add(
+                                egui::Slider::new(&mut self.vol_fog_scattering, 0.0..=1.0),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Step Count");
+                            ui.add(
+                                egui::Slider::new(&mut self.vol_fog_step_count, 8..=256),
+                            );
+                        });
+                    });
+                }
+
+                ui.separator();
+
+                // ── IBL ─────────────────────────────────────────────
+                ui.checkbox(&mut self.ibl_enabled, "Image-Based Lighting");
+
+                // ── Bloom ───────────────────────────────────────────
+                ui.checkbox(&mut self.bloom_enabled, "Bloom");
+
+                ui.separator();
+
+                // ── Tone-mapping ────────────────────────────────────
+                ui.horizontal(|ui| {
+                    ui.label("Tonemap");
+                    egui::ComboBox::from_id_salt("tonemap_op")
+                        .selected_text(self.tonemap_operator.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.tonemap_operator,
+                                TonemapOperator::Aces,
+                                TonemapOperator::Aces.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tonemap_operator,
+                                TonemapOperator::Reinhard,
+                                TonemapOperator::Reinhard.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tonemap_operator,
+                                TonemapOperator::Uncharted2,
+                                TonemapOperator::Uncharted2.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tonemap_operator,
+                                TonemapOperator::None,
+                                TonemapOperator::None.label(),
+                            );
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Exposure");
+                    ui.add(
+                        egui::Slider::new(&mut self.tonemap_exposure, 0.1..=10.0)
+                            .logarithmic(true),
+                    );
+                });
             });
 
         ui.separator();
