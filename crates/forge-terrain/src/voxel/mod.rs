@@ -10,8 +10,7 @@ pub mod tree;
 pub mod world;
 
 pub use physics::{
-    VoxelPhysicsConfig, VoxelPhysicsProperties, VoxelPhysicsState,
-    default_physics_for,
+    VoxelPhysicsConfig, VoxelPhysicsProperties, VoxelPhysicsState, default_physics_for,
 };
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +31,8 @@ impl VoxelMaterialId {
     pub const WOOD: Self = Self(9);
     pub const LEAVES: Self = Self(10);
     pub const LAVA: Self = Self(11);
+    pub const TALL_GRASS: Self = Self(12);
+    pub const BUSH_LEAVES: Self = Self(13);
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
@@ -82,6 +83,10 @@ pub struct VoxelMaterial {
     pub roughness: f32,
     #[serde(default)]
     pub metallic: f32,
+    #[serde(default = "default_detail_fade_start")]
+    pub detail_fade_start: f32,
+    #[serde(default = "default_detail_fade_end")]
+    pub detail_fade_end: f32,
 }
 
 fn default_texture_scale() -> f32 {
@@ -89,6 +94,12 @@ fn default_texture_scale() -> f32 {
 }
 fn default_roughness() -> f32 {
     0.8
+}
+fn default_detail_fade_start() -> f32 {
+    32.0
+}
+fn default_detail_fade_end() -> f32 {
+    64.0
 }
 
 pub fn default_materials() -> Vec<VoxelMaterial> {
@@ -107,6 +118,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.0,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::STONE,
@@ -122,6 +135,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.7,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::DIRT,
@@ -137,6 +152,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.95,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::GRASS,
@@ -152,6 +169,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.9,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::SAND,
@@ -167,6 +186,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.85,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::WATER,
@@ -182,6 +203,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.1,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::IRON_ORE,
@@ -197,6 +220,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.6,
             metallic: 0.15,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::GOLD_ORE,
@@ -212,6 +237,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.5,
             metallic: 0.2,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::DIAMOND,
@@ -227,6 +254,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.15,
             metallic: 0.3,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::WOOD,
@@ -242,6 +271,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.8,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::LEAVES,
@@ -257,6 +288,8 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.9,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
         VoxelMaterial {
             id: VoxelMaterialId::LAVA,
@@ -272,6 +305,42 @@ pub fn default_materials() -> Vec<VoxelMaterial> {
             texture_scale: 1.0,
             roughness: 0.4,
             metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
+        },
+        VoxelMaterial {
+            id: VoxelMaterialId::TALL_GRASS,
+            name: "Tall Grass".into(),
+            color: [0.3, 0.75, 0.22],
+            hardness: 0.1,
+            rarity: 0.0,
+            emissive: false,
+            transparent: true,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.95,
+            metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
+        },
+        VoxelMaterial {
+            id: VoxelMaterialId::BUSH_LEAVES,
+            name: "Bush Leaves".into(),
+            color: [0.18, 0.47, 0.14],
+            hardness: 0.25,
+            rarity: 0.0,
+            emissive: false,
+            transparent: true,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: 1.0,
+            roughness: 0.92,
+            metallic: 0.0,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         },
     ]
 }

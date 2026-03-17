@@ -104,7 +104,6 @@ pub struct WorldPanel {
 
     // ── Rendering / Post-Process state ──────────────────────────────
     // TODO: Wire these to the actual renderer / PostProcessConfig.
-
     /// Shadow filtering quality (0=Hard, 1=PCF, 2=PCSS).
     pub shadow_quality: ShadowQuality,
     /// Light source size used by PCSS soft shadows.
@@ -388,8 +387,9 @@ impl WorldPanel {
                                 egui::CollapsingHeader::new("Tree Settings")
                                     .default_open(false)
                                     .show(ui, |ui| {
-                                        let tree_config =
-                                            biome.tree_config.get_or_insert_with(TreeConfig::default);
+                                        let tree_config = biome
+                                            .tree_config
+                                            .get_or_insert_with(TreeConfig::default);
 
                                         // Species dropdown
                                         ui.horizontal(|ui| {
@@ -429,14 +429,18 @@ impl WorldPanel {
                                         ui.horizontal(|ui| {
                                             ui.label("Trunk Height");
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.trunk_height[0])
-                                                    .speed(0.1)
-                                                    .prefix("min: "),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.trunk_height[0],
+                                                )
+                                                .speed(0.1)
+                                                .prefix("min: "),
                                             );
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.trunk_height[1])
-                                                    .speed(0.1)
-                                                    .prefix("max: "),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.trunk_height[1],
+                                                )
+                                                .speed(0.1)
+                                                .prefix("max: "),
                                             );
                                         });
                                         ui.horizontal(|ui| {
@@ -473,16 +477,20 @@ impl WorldPanel {
                                         ui.horizontal(|ui| {
                                             ui.label("Branch Angle");
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.branch_angle[0])
-                                                    .speed(1.0)
-                                                    .prefix("min: ")
-                                                    .suffix("\u{00b0}"),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.branch_angle[0],
+                                                )
+                                                .speed(1.0)
+                                                .prefix("min: ")
+                                                .suffix("\u{00b0}"),
                                             );
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.branch_angle[1])
-                                                    .speed(1.0)
-                                                    .prefix("max: ")
-                                                    .suffix("\u{00b0}"),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.branch_angle[1],
+                                                )
+                                                .speed(1.0)
+                                                .prefix("max: ")
+                                                .suffix("\u{00b0}"),
                                             );
                                         });
                                         ui.horizontal(|ui| {
@@ -528,16 +536,150 @@ impl WorldPanel {
                                         ui.horizontal(|ui| {
                                             ui.label("Scale Range");
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.scale_range[0])
-                                                    .speed(0.05)
-                                                    .prefix("min: "),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.scale_range[0],
+                                                )
+                                                .speed(0.05)
+                                                .prefix("min: "),
                                             );
                                             ui.add(
-                                                egui::DragValue::new(&mut tree_config.scale_range[1])
-                                                    .speed(0.05)
-                                                    .prefix("max: "),
+                                                egui::DragValue::new(
+                                                    &mut tree_config.scale_range[1],
+                                                )
+                                                .speed(0.05)
+                                                .prefix("max: "),
                                             );
                                         });
+                                    });
+                                egui::CollapsingHeader::new("Vegetation Settings")
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        egui::CollapsingHeader::new("Grass")
+                                            .default_open(index == 0)
+                                            .show(ui, |ui| {
+                                                let grass = &mut biome.vegetation.grass;
+
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Density");
+                                                    ui.add(egui::Slider::new(
+                                                        &mut grass.density,
+                                                        0.0..=1.0,
+                                                    ));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Material Id");
+                                                    ui.add(
+                                                        egui::DragValue::new(
+                                                            &mut grass.material_id,
+                                                        )
+                                                        .range(0..=u16::MAX),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Cell Size");
+                                                    ui.add(
+                                                        egui::Slider::new(
+                                                            &mut grass.cell_size,
+                                                            0.25..=4.0,
+                                                        )
+                                                        .logarithmic(true),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Radius");
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut grass.radius[0])
+                                                            .speed(0.05)
+                                                            .prefix("min: "),
+                                                    );
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut grass.radius[1])
+                                                            .speed(0.05)
+                                                            .prefix("max: "),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Height");
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut grass.height[0])
+                                                            .speed(0.05)
+                                                            .prefix("min: "),
+                                                    );
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut grass.height[1])
+                                                            .speed(0.05)
+                                                            .prefix("max: "),
+                                                    );
+                                                });
+                                            });
+
+                                        egui::CollapsingHeader::new("Bushes")
+                                            .default_open(false)
+                                            .show(ui, |ui| {
+                                                let bush = &mut biome.vegetation.bush;
+
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Density");
+                                                    ui.add(egui::Slider::new(
+                                                        &mut bush.density,
+                                                        0.0..=1.0,
+                                                    ));
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Leaf Material");
+                                                    ui.add(
+                                                        egui::DragValue::new(
+                                                            &mut bush.leaf_material_id,
+                                                        )
+                                                        .range(0..=u16::MAX),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Stem Material");
+                                                    ui.add(
+                                                        egui::DragValue::new(
+                                                            &mut bush.stem_material_id,
+                                                        )
+                                                        .range(0..=u16::MAX),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Cell Size");
+                                                    ui.add(
+                                                        egui::Slider::new(
+                                                            &mut bush.cell_size,
+                                                            0.5..=8.0,
+                                                        )
+                                                        .logarithmic(true),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Radius");
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut bush.radius[0])
+                                                            .speed(0.05)
+                                                            .prefix("min: "),
+                                                    );
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut bush.radius[1])
+                                                            .speed(0.05)
+                                                            .prefix("max: "),
+                                                    );
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    ui.label("Height");
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut bush.height[0])
+                                                            .speed(0.05)
+                                                            .prefix("min: "),
+                                                    );
+                                                    ui.add(
+                                                        egui::DragValue::new(&mut bush.height[1])
+                                                            .speed(0.05)
+                                                            .prefix("max: "),
+                                                    );
+                                                });
+                                            });
                                     });
                                 ui.horizontal(|ui| {
                                     ui.label("Min Height");
@@ -734,15 +876,14 @@ impl WorldPanel {
                     ui.indent("ssr_opts", |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Max Steps");
-                            ui.add(
-                                egui::Slider::new(&mut self.ssr_max_steps, 8..=256),
-                            );
+                            ui.add(egui::Slider::new(&mut self.ssr_max_steps, 8..=256));
                         });
                         ui.horizontal(|ui| {
                             ui.label("Roughness Threshold");
-                            ui.add(
-                                egui::Slider::new(&mut self.ssr_roughness_threshold, 0.0..=1.0),
-                            );
+                            ui.add(egui::Slider::new(
+                                &mut self.ssr_roughness_threshold,
+                                0.0..=1.0,
+                            ));
                         });
                     });
                 }
@@ -762,15 +903,11 @@ impl WorldPanel {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Scattering");
-                            ui.add(
-                                egui::Slider::new(&mut self.vol_fog_scattering, 0.0..=1.0),
-                            );
+                            ui.add(egui::Slider::new(&mut self.vol_fog_scattering, 0.0..=1.0));
                         });
                         ui.horizontal(|ui| {
                             ui.label("Step Count");
-                            ui.add(
-                                egui::Slider::new(&mut self.vol_fog_step_count, 8..=256),
-                            );
+                            ui.add(egui::Slider::new(&mut self.vol_fog_step_count, 8..=256));
                         });
                     });
                 }
@@ -816,8 +953,7 @@ impl WorldPanel {
                 ui.horizontal(|ui| {
                     ui.label("Exposure");
                     ui.add(
-                        egui::Slider::new(&mut self.tonemap_exposure, 0.1..=10.0)
-                            .logarithmic(true),
+                        egui::Slider::new(&mut self.tonemap_exposure, 0.1..=10.0).logarithmic(true),
                     );
                 });
             });
@@ -979,6 +1115,100 @@ impl WorldPanel {
                                 });
                                 ui.checkbox(&mut material.emissive, "Emissive");
                                 ui.checkbox(&mut material.transparent, "Transparent");
+
+                                ui.separator();
+                                ui.label("PBR Properties");
+
+                                ui.horizontal(|ui| {
+                                    ui.label("Roughness");
+                                    ui.add(egui::Slider::new(&mut material.roughness, 0.0..=1.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Metallic");
+                                    ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Texture Scale");
+                                    ui.add(egui::DragValue::new(&mut material.texture_scale).speed(0.1).range(0.01..=10.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Detail Fade Start");
+                                    ui.add(egui::DragValue::new(&mut material.detail_fade_start).speed(1.0).range(1.0..=200.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Detail Fade End");
+                                    ui.add(egui::DragValue::new(&mut material.detail_fade_end).speed(1.0).range(1.0..=500.0));
+                                });
+
+                                ui.separator();
+                                ui.label("Textures");
+
+                                // Albedo texture
+                                ui.horizontal(|ui| {
+                                    let display = material.albedo_texture.as_ref()
+                                        .and_then(|p| std::path::Path::new(p).file_name())
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "None".to_string());
+                                    ui.label("Albedo:");
+                                    ui.label(&display);
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .set_title("Select Albedo Texture")
+                                            .pick_file()
+                                        {
+                                            material.albedo_texture = Some(path.to_string_lossy().to_string());
+                                        }
+                                    }
+                                    if material.albedo_texture.is_some() && ui.button("X").clicked() {
+                                        material.albedo_texture = None;
+                                    }
+                                });
+
+                                // Normal texture
+                                ui.horizontal(|ui| {
+                                    let display = material.normal_texture.as_ref()
+                                        .and_then(|p| std::path::Path::new(p).file_name())
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "None".to_string());
+                                    ui.label("Normal:");
+                                    ui.label(&display);
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .set_title("Select Normal Map")
+                                            .pick_file()
+                                        {
+                                            material.normal_texture = Some(path.to_string_lossy().to_string());
+                                        }
+                                    }
+                                    if material.normal_texture.is_some() && ui.button("X").clicked() {
+                                        material.normal_texture = None;
+                                    }
+                                });
+
+                                // ARM texture
+                                ui.horizontal(|ui| {
+                                    let display = material.roughness_metallic_texture.as_ref()
+                                        .and_then(|p| std::path::Path::new(p).file_name())
+                                        .map(|f| f.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "None".to_string());
+                                    ui.label("Rough/Metal:");
+                                    ui.label(&display);
+                                    if ui.button("Browse...").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .set_title("Select Roughness/Metallic Texture")
+                                            .pick_file()
+                                        {
+                                            material.roughness_metallic_texture = Some(path.to_string_lossy().to_string());
+                                        }
+                                    }
+                                    if material.roughness_metallic_texture.is_some() && ui.button("X").clicked() {
+                                        material.roughness_metallic_texture = None;
+                                    }
+                                });
+
                                 if ui.button("Delete Material").clicked() {
                                     delete_index = Some(index);
                                 }
@@ -1024,6 +1254,8 @@ impl WorldPanel {
                         texture_scale: 1.0,
                         roughness: 0.8,
                         metallic: 0.0,
+                        detail_fade_start: 32.0,
+                        detail_fade_end: 64.0,
                     });
                     self.add_material_name.clear();
                     self.add_material_color = [0.5, 0.5, 0.5];
