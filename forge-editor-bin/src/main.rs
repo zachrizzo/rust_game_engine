@@ -853,6 +853,11 @@ struct Scene3D {
     #[allow(dead_code)]
     voxel_tex_bgl: wgpu::BindGroupLayout,
     voxel_tex_bg: wgpu::BindGroup,
+    // Multi-light storage buffer (group 3)
+    light_storage_buffer: wgpu::Buffer,
+    #[allow(dead_code)]
+    light_storage_bgl: wgpu::BindGroupLayout,
+    light_storage_bg: wgpu::BindGroup,
 }
 
 impl Scene3D {
@@ -930,9 +935,38 @@ impl Scene3D {
             }],
         });
 
+        // Group 3: Multi-light storage buffer
+        let light_storage_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("light_storage_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let light_storage_buffer = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light_storage_buffer"),
+            size: std::mem::size_of::<LightBufferData>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_storage_bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light_storage_bg"),
+            layout: &light_storage_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: light_storage_buffer.as_entire_binding(),
+            }],
+        });
+
         let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("main_pl"),
-            bind_group_layouts: &[&frame_bgl, &object_bgl, &voxel_tex_bgl],
+            bind_group_layouts: &[&frame_bgl, &object_bgl, &voxel_tex_bgl, &light_storage_bgl],
             ..Default::default()
         });
         let vb_layout = wgpu::VertexBufferLayout {
@@ -1523,6 +1557,9 @@ impl Scene3D {
             voxel_chunk_cache: HashMap::new(),
             voxel_tex_bgl,
             voxel_tex_bg,
+            light_storage_buffer,
+            light_storage_bgl,
+            light_storage_bg,
         }
     }
 
@@ -2021,6 +2058,60 @@ impl Scene3D {
         };
         q.write_buffer(&self.sky_ub, 0, bytemuck::bytes_of(&sky_uniforms));
 
+        // Populate multi-light storage buffer from ECS
+        {
+            let mut light_data = LightBufferData::default();
+            let mut idx = 0usize;
+
+            // Directional lights (reuse what we already queried above)
+            if idx < MAX_LIGHTS {
+                light_data.lights[idx] = GpuLight {
+                    position_range: [0.0, 0.0, 0.0, 0.0],
+                    direction_type: [light_dir_vec[0], light_dir_vec[1], light_dir_vec[2], 0.0],
+                    color_intensity: light_color_vec,
+                    spot_params: [0.0; 4],
+                };
+                idx += 1;
+                light_data.header.directional_count = 1;
+            }
+
+            // Point lights
+            let mut plq = QueryState::<(&PointLight, &Transform)>::new(world);
+            let point_lights: Vec<_> = plq.collect(world);
+            for (pl, transform) in &point_lights {
+                if idx >= MAX_LIGHTS { break; }
+                let pos = transform.translation;
+                light_data.lights[idx] = GpuLight {
+                    position_range: [pos.x, pos.y, pos.z, pl.range],
+                    direction_type: [0.0, 0.0, 0.0, 1.0],
+                    color_intensity: [pl.color[0], pl.color[1], pl.color[2], pl.intensity],
+                    spot_params: [0.0; 4],
+                };
+                idx += 1;
+                light_data.header.point_count += 1;
+            }
+
+            // Spot lights
+            let mut slq = QueryState::<(&SpotLight, &Transform)>::new(world);
+            let spot_lights: Vec<_> = slq.collect(world);
+            for (sl, transform) in &spot_lights {
+                if idx >= MAX_LIGHTS { break; }
+                let pos = transform.translation;
+                let dir = transform.forward();
+                light_data.lights[idx] = GpuLight {
+                    position_range: [pos.x, pos.y, pos.z, sl.range],
+                    direction_type: [dir.x, dir.y, dir.z, 2.0],
+                    color_intensity: [sl.color[0], sl.color[1], sl.color[2], sl.intensity],
+                    spot_params: [sl.inner_angle.cos(), sl.outer_angle.cos(), -1.0, 0.0],
+                };
+                idx += 1;
+                light_data.header.spot_count += 1;
+            }
+
+            light_data.header.total_count = idx as u32;
+            q.write_buffer(&self.light_storage_buffer, 0, bytemuck::bytes_of(&light_data));
+        }
+
         // Query ECS entities with MeshRenderer + Transform
         let mut mq = QueryState::<(&MeshRenderer, &Transform)>::new(world);
         let items: Vec<_> = mq
@@ -2249,6 +2340,7 @@ impl Scene3D {
             pass.set_pipeline(&self.pipe);
             pass.set_bind_group(0, &frame_bg, &[]);
             pass.set_bind_group(2, &self.voxel_tex_bg, &[]);
+            pass.set_bind_group(3, &self.light_storage_bg, &[]);
 
             if !items.is_empty() {
                 // Render ECS entities with varied PBR materials
@@ -2363,6 +2455,7 @@ impl Scene3D {
                 pass.set_pipeline(&self.voxel_pipe);
                 pass.set_bind_group(0, &frame_bg, &[]);
                 pass.set_bind_group(2, &self.voxel_tex_bg, &[]);
+                pass.set_bind_group(3, &self.light_storage_bg, &[]);
                 for chunk in self.voxel_chunk_cache.values() {
                     pass.set_bind_group(1, &chunk.object_bind_group, &[]);
                     pass.set_vertex_buffer(0, chunk.vertex_buffer.slice(..));
