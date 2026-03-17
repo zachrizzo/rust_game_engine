@@ -76,10 +76,12 @@ impl VoxelWorldSettings {
 
     /// Convert authoring settings to runtime generation config.
     pub fn as_world_config(&self) -> VoxelWorldConfig {
+        let mut world_gen = self.world_gen.clone();
+        world_gen.smoothness = self.smoothness;
         VoxelWorldConfig {
             chunk_load_radius: self.chunk_load_radius,
             meshing_mode: self.meshing_mode,
-            world_gen: self.world_gen.clone(),
+            world_gen,
             voxel_scale: self.effective_voxel_scale(),
         }
     }

@@ -154,7 +154,7 @@ fn simple_hash(seed: u64, x: i32, z: i32) -> u64 {
 pub const DEFAULT_CHUNK_WORLD_SPAN: f32 = 16.0;
 
 const MIN_VOXEL_SCALE: f32 = 1e-4;
-const SURFACE_BLEND_WIDTH_WORLD: f32 = 6.0;
+const SURFACE_BLEND_WIDTH_BASE: f32 = 6.0;
 const SURFACE_GRASS_BAND_WORLD: f32 = 0.5;
 const SURFACE_DIRT_BAND_WORLD: f32 = 4.5;
 const TREE_CELL_WORLD: f32 = 1.0;
@@ -209,22 +209,45 @@ fn sample_surface_height_world(
     config.base_height as f32 + height_noise * config.height_amplitude as f32
 }
 
+/// Compute the true signed distance to the terrain surface at a world point,
+/// accounting for the surface gradient so cliffs get smooth iso-surfaces
+/// instead of horizontal stair-steps.
+///
+/// Returns `(density, slope, vertical_dist)` where:
+/// - density: 0.0 = air, 1.0 = solid, with smooth gradient at surface
+/// - slope: surface normal.y component (1.0 = flat, 0.0 = vertical cliff)
+/// - vertical_dist: raw `surface_y - world_y` for material classification
 #[inline]
-fn estimate_surface_slope(
+fn sample_density_3d(
     config: &WorldGenConfig,
     perm: &[u8; 512],
     world_x: f32,
+    world_y: f32,
     world_z: f32,
     voxel_scale: f32,
-) -> f32 {
+    blend_width: f32,
+) -> (f32, f32, f32) {
+    let surface_y = sample_surface_height_world(config, perm, world_x, world_z);
+    let vertical_dist = surface_y - world_y;
+
+    // Compute surface gradient for true signed distance
     let eps = voxel_scale.max(0.1);
-    let h_center = sample_surface_height_world(config, perm, world_x, world_z);
     let h_px = sample_surface_height_world(config, perm, world_x + eps, world_z);
     let h_pz = sample_surface_height_world(config, perm, world_x, world_z + eps);
-    let dx = (h_px - h_center) / eps;
-    let dz = (h_pz - h_center) / eps;
-    // Returns normal.y component: 1.0 = flat, 0.0 = vertical cliff
-    1.0 / (1.0 + dx * dx + dz * dz).sqrt()
+    let dh_dx = (h_px - surface_y) / eps;
+    let dh_dz = (h_pz - surface_y) / eps;
+
+    // Surface normal length = sqrt(1 + dh_dx^2 + dh_dz^2)
+    let normal_len = (1.0 + dh_dx * dh_dx + dh_dz * dh_dz).sqrt();
+    let slope = 1.0 / normal_len; // normal.y component
+
+    // True signed distance = vertical distance projected onto surface normal.
+    // This makes the iso-surface perpendicular to the actual terrain surface,
+    // eliminating horizontal shelf artifacts on cliffs.
+    let signed_dist = vertical_dist / normal_len;
+
+    let density = (signed_dist / blend_width + 0.5).clamp(0.0, 1.0);
+    (density, slope, vertical_dist)
 }
 
 /// Slope threshold below which grass is replaced by dirt/stone.
@@ -235,7 +258,6 @@ fn classify_surface_material(dist_to_surface_world: f32, slope: f32) -> VoxelMat
     if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD && slope > SLOPE_GRASS_THRESHOLD {
         VoxelMaterialId::GRASS
     } else if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD {
-        // Too steep for grass
         VoxelMaterialId::DIRT
     } else if dist_to_surface_world < SURFACE_DIRT_BAND_WORLD {
         VoxelMaterialId::DIRT
@@ -244,9 +266,12 @@ fn classify_surface_material(dist_to_surface_world: f32, slope: f32) -> VoxelMat
     }
 }
 
+/// Compute blend width from the smoothness parameter.
+/// smoothness 0.0 → blend 1.0 (sharp), smoothness 1.0 → blend 12.0 (very smooth).
 #[inline]
-fn sample_density(dist_to_surface_world: f32) -> f32 {
-    (dist_to_surface_world / SURFACE_BLEND_WIDTH_WORLD + 0.5).clamp(0.0, 1.0)
+fn blend_width_from_smoothness(smoothness: f32) -> f32 {
+    let s = smoothness.clamp(0.0, 1.0);
+    1.0 + s * (SURFACE_BLEND_WIDTH_BASE * 2.0 - 1.0)
 }
 
 /// Returns world-space origin (meters) for a chunk index.
@@ -286,18 +311,24 @@ pub fn generate_chunk_with_resolution(
     let perm = build_perm_table(config.seed);
     let origin = chunk_world_origin(position);
 
-    // Pass 1: terrain shape from world-space scalar field with slope-based material.
+    // Pass 1: terrain shape using true signed-distance density field.
+    let blend_width = blend_width_from_smoothness(config.smoothness);
     for lx in 0..resolution {
         for lz in 0..resolution {
             let world_x = local_to_world(origin.x, lx, voxel_scale);
             let world_z = local_to_world(origin.z, lz, voxel_scale);
-            let surface_y_world = sample_surface_height_world(config, &perm, world_x, world_z);
-            let slope = estimate_surface_slope(config, &perm, world_x, world_z, voxel_scale);
 
             for ly in 0..resolution {
                 let world_y = local_to_world(origin.y, ly, voxel_scale);
-                let dist_to_surface_world = surface_y_world - world_y;
-                let density = sample_density(dist_to_surface_world);
+                let (density, slope, vertical_dist) = sample_density_3d(
+                    config,
+                    &perm,
+                    world_x,
+                    world_y,
+                    world_z,
+                    voxel_scale,
+                    blend_width,
+                );
                 if density <= 0.01 {
                     continue;
                 }
@@ -307,7 +338,7 @@ pub fn generate_chunk_with_resolution(
                     ly,
                     lz,
                     Voxel {
-                        material: classify_surface_material(dist_to_surface_world, slope),
+                        material: classify_surface_material(vertical_dist, slope),
                         density,
                     },
                 );

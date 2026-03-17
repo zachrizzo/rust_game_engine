@@ -87,6 +87,9 @@ pub struct WorldGenConfig {
     pub terrain_persistence: f32,
     pub cave_frequency: f32,
     pub cave_threshold: f32,
+    /// Surface blend width multiplier. Higher = smoother terrain surface.
+    /// 0.0 = sharp (blend 1 voxel), 1.0 = very smooth (blend 10 voxels).
+    pub smoothness: f32,
     pub ores: Vec<OreConfig>,
     pub biomes: Vec<BiomeConfig>,
 }
@@ -104,6 +107,7 @@ impl Default for WorldGenConfig {
             terrain_persistence: 0.5,
             cave_frequency: 0.05,
             cave_threshold: 0.6,
+            smoothness: 0.5,
             ores: vec![
                 OreConfig {
                     material_id: 6, // IRON_ORE

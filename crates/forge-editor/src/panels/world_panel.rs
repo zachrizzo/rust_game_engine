@@ -146,7 +146,7 @@ impl WorldPanel {
                 ui.horizontal(|ui| {
                     ui.label("Voxel Size");
                     ui.add(
-                        egui::Slider::new(&mut self.settings.voxel_size, 0.25..=2.0)
+                        egui::Slider::new(&mut self.settings.voxel_size, 0.1..=2.0)
                             .text("detail only"),
                     );
                 });
