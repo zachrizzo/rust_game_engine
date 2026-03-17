@@ -1,7 +1,7 @@
-// Voxel PBR shader with triplanar texture projection.
+// Voxel PBR shader with triplanar texture projection and IBL ambient.
 // Samples albedo, normal, and ARM (AO/Roughness/Metallic) texture arrays
 // using the per-vertex material_id, then applies Cook-Torrance BRDF with
-// shadow mapping.  Outputs linear HDR (Rgba16Float).
+// shadow mapping and image-based lighting.  Outputs linear HDR (Rgba16Float).
 
 const PI: f32 = 3.14159265359;
 
@@ -29,7 +29,7 @@ struct ObjectUniforms {
 
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
-// ---- Bind group 2: Voxel texture arrays -----------------------------------
+// ---- Bind group 2: Voxel texture arrays + IBL textures --------------------
 @group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
 @group(2) @binding(1) var normal_array: texture_2d_array<f32>;
 @group(2) @binding(2) var arm_array: texture_2d_array<f32>;
@@ -43,6 +43,12 @@ struct GpuMaterialData {
     has_textures: u32,
 };
 @group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
+
+// IBL textures (group 2, bindings 5-8)
+@group(2) @binding(5) var irradiance_map: texture_cube<f32>;
+@group(2) @binding(6) var prefiltered_map: texture_cube<f32>;
+@group(2) @binding(7) var brdf_lut: texture_2d<f32>;
+@group(2) @binding(8) var ibl_sampler: sampler;
 
 // ---- Vertex I/O -----------------------------------------------------------
 struct VertexInput {
@@ -258,8 +264,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let radiance = frame.light_color.rgb * frame.light_color.a;
     let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
 
-    // --- Ambient (not affected by shadow) ----------------------------------
-    let ambient_color = frame.ambient.rgb * frame.ambient.a * albedo;
+    // --- IBL ambient (image-based lighting) --------------------------------
+    // ambient.w carries the IBL intensity (0 = disabled, use flat ambient).
+    let ibl_intensity = frame.ambient.w;
+
+    // IBL diffuse: irradiance cubemap lookup
+    let irradiance = textureSample(irradiance_map, ibl_sampler, N).rgb;
+    let kD_ibl = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
+    let diffuse_ibl = kD_ibl * albedo * irradiance;
+
+    // IBL specular: prefiltered environment map + BRDF LUT
+    let R = reflect(-V, N);
+    let prefiltered = textureSampleLevel(prefiltered_map, ibl_sampler, R, roughness * 4.0).rgb;
+    let brdf_val = textureSample(brdf_lut, ibl_sampler, vec2<f32>(NdotV, roughness)).rg;
+    let specular_ibl = prefiltered * (F0 * brdf_val.x + brdf_val.y);
+
+    let ambient_ibl = (diffuse_ibl + specular_ibl) * ibl_intensity;
+
+    // Flat ambient fallback (used when ibl_intensity == 0 or as a complement)
+    let flat_ambient = frame.ambient.rgb * (1.0 - ibl_intensity) * albedo;
+
+    let ambient_color = ambient_ibl + flat_ambient;
 
     var color = direct + ambient_color;
 

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bloom::BloomConfig;
 use crate::gtao::GtaoConfig;
+use crate::ibl::IblConfig;
 use crate::tonemap::ToneMapConfig;
 
 /// Master configuration for the entire post-processing stack.
@@ -18,6 +19,9 @@ pub struct PostProcessConfig {
     pub bloom: BloomConfig,
     /// HDR → SDR tone mapping settings.
     pub tonemap: ToneMapConfig,
+    /// Image-Based Lighting settings.
+    #[serde(default)]
+    pub ibl: IblConfig,
     /// Master switch – disables the entire post-processing stack.
     pub enabled: bool,
 }
@@ -28,6 +32,7 @@ impl Default for PostProcessConfig {
             gtao: GtaoConfig::default(),
             bloom: BloomConfig::default(),
             tonemap: ToneMapConfig::default(),
+            ibl: IblConfig::default(),
             enabled: true,
         }
     }
@@ -67,6 +72,7 @@ mod tests {
                 exposure: 2.0,
                 gamma: 2.4,
             },
+            ibl: IblConfig::default(),
             enabled: false,
         };
         let serialized = ron::to_string(&cfg).expect("serialize");

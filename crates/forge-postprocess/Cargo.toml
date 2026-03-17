@@ -9,3 +9,4 @@ forge-render-graph = { workspace = true }
 forge-shader = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+glam = { workspace = true }

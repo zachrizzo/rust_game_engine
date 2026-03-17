@@ -578,7 +578,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let radiance = frame.light_color.rgb * frame.light_color.a;
     let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
 
-    let ambient_color = frame.ambient.rgb * frame.ambient.a * albedo;
+    // --- IBL ambient (image-based lighting) --------------------------------
+    // ambient.w carries the IBL intensity (0 = disabled, use flat ambient).
+    let ibl_intensity = frame.ambient.w;
+
+    // IBL diffuse: irradiance cubemap lookup
+    let irradiance = textureSample(irradiance_map, ibl_sampler, N).rgb;
+    let kD_ibl = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
+    let diffuse_ibl = kD_ibl * albedo * irradiance;
+
+    // IBL specular: prefiltered environment map + BRDF LUT
+    let R = reflect(-V, N);
+    let prefiltered = textureSampleLevel(prefiltered_map, ibl_sampler, R, roughness * 4.0).rgb;
+    let brdf_val = textureSample(brdf_lut, ibl_sampler, vec2<f32>(NdotV, roughness)).rg;
+    let specular_ibl = prefiltered * (F0 * brdf_val.x + brdf_val.y);
+
+    let ambient_ibl = (diffuse_ibl + specular_ibl) * ibl_intensity;
+
+    // Flat ambient fallback (used when ibl_intensity == 0 or as a complement)
+    let flat_ambient = frame.ambient.rgb * (1.0 - ibl_intensity) * albedo;
+
+    let ambient_color = ambient_ibl + flat_ambient;
 
     var color = direct + ambient_color;
 
@@ -1625,7 +1645,7 @@ impl Scene3D {
         }
     }
 
-    /// Build the voxel texture array GPU resources (3 texture arrays + sampler + storage buffer + bind group).
+    /// Build the voxel texture array GPU resources (3 texture arrays + sampler + storage buffer + IBL textures + bind group).
     fn make_voxel_texture_array(
         dev: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1715,10 +1735,142 @@ impl Scene3D {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
 
-        // Bind group layout
+        // --- IBL resources ---------------------------------------------------
+
+        // BRDF LUT (256x256, Rgba8Unorm — filterable; scale in R, bias in G)
+        let brdf_data = forge_postprocess::ibl::generate_brdf_lut(256);
+        let brdf_bytes: Vec<u8> = brdf_data
+            .iter()
+            .flat_map(|[s, b]| {
+                // Quantize [0,1] floats to 8-bit unorm
+                let r = (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let g = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                [r, g, 0u8, 255u8]
+            })
+            .collect();
+        let brdf_lut_tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: Some("brdf_lut"),
+            size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &brdf_lut_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &brdf_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * 4), // 4 x u8 = 4 bytes per texel
+                rows_per_image: None,
+            },
+            wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+        );
+        let brdf_lut_view = brdf_lut_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("brdf_lut_view"),
+            ..Default::default()
+        });
+
+        // Placeholder irradiance cubemap (1x1, 6 faces, filled with ambient sky color)
+        // Using Rgba8Unorm (filterable on all hardware)
+        let irradiance_tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: Some("irradiance_cubemap"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // Ambient sky color placeholder: [0.15, 0.15, 0.2, 1.0] quantized to 8-bit
+        let ambient_pixel: [u8; 4] = [
+            (0.15f32 * 255.0 + 0.5) as u8,
+            (0.15f32 * 255.0 + 0.5) as u8,
+            (0.20f32 * 255.0 + 0.5) as u8,
+            255u8,
+        ];
+        for face in 0..6u32 {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &irradiance_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &ambient_pixel,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4), // 4 x u8 = 4 bytes
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+        }
+        let irradiance_view = irradiance_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("irradiance_cubemap_view"),
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+
+        // Placeholder prefiltered specular cubemap (1x1, 6 faces, 1 mip)
+        let prefiltered_tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: Some("prefiltered_cubemap"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for face in 0..6u32 {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &prefiltered_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &ambient_pixel,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            );
+        }
+        let prefiltered_view = prefiltered_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("prefiltered_cubemap_view"),
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+
+        // IBL sampler (linear, clamp-to-edge)
+        let ibl_sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ibl_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        // --- Bind group layout (bindings 0-8) --------------------------------
         let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("voxel_texture_array_bgl"),
             entries: &[
+                // 0: albedo texture array
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1729,6 +1881,7 @@ impl Scene3D {
                     },
                     count: None,
                 },
+                // 1: normal texture array
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1739,6 +1892,7 @@ impl Scene3D {
                     },
                     count: None,
                 },
+                // 2: ARM texture array
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1749,12 +1903,14 @@ impl Scene3D {
                     },
                     count: None,
                 },
+                // 3: material sampler
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // 4: material storage buffer
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1765,10 +1921,50 @@ impl Scene3D {
                     },
                     count: None,
                 },
+                // 5: irradiance cubemap
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // 6: prefiltered specular cubemap
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // 7: BRDF LUT (Rgba8Unorm — filterable)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // 8: IBL sampler (linear, clamp)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
-        // Bind group
+        // --- Bind group (bindings 0-8) ---------------------------------------
         let bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("voxel_texture_array_bg"),
             layout: &bgl,
@@ -1792,6 +1988,22 @@ impl Scene3D {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: material_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&irradiance_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&prefiltered_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&brdf_lut_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&ibl_sampler),
                 },
             ],
         });
