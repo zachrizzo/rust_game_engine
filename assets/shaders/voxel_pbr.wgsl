@@ -32,6 +32,10 @@ struct GpuMaterialData {
     roughness: f32,
     texture_scale: f32,
     has_textures: u32,
+    detail_fade_start: f32,
+    detail_fade_end: f32,
+    _pad0: f32,
+    _pad1: f32,
 };
 @group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
 
@@ -120,6 +124,54 @@ fn triplanar_normal(
     return normalize(n_x * b.x + n_y * b.y + n_z * b.z);
 }
 
+fn triplanar_sample_adaptive(
+    tex: texture_2d_array<f32>,
+    tex_sampler: sampler,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    layer: i32,
+    base_scale: f32,
+    camera_dist: f32,
+    fade_start: f32,
+    fade_end: f32,
+) -> vec4<f32> {
+    let detail = triplanar_sample(tex, tex_sampler, world_pos, normal, layer, base_scale);
+
+    if camera_dist < fade_start {
+        return detail;
+    }
+
+    let coarse_scale = base_scale * 0.25;
+    let coarse = triplanar_sample(tex, tex_sampler, world_pos, normal, layer, coarse_scale);
+
+    let t = clamp((camera_dist - fade_start) / max(fade_end - fade_start, 0.001), 0.0, 1.0);
+    return mix(detail, coarse, t);
+}
+
+fn triplanar_normal_adaptive(
+    tex: texture_2d_array<f32>,
+    tex_sampler: sampler,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    layer: i32,
+    base_scale: f32,
+    camera_dist: f32,
+    fade_start: f32,
+    fade_end: f32,
+) -> vec3<f32> {
+    let detail = triplanar_normal(tex, tex_sampler, world_pos, normal, layer, base_scale);
+
+    if camera_dist < fade_start {
+        return detail;
+    }
+
+    let coarse_scale = base_scale * 0.25;
+    let coarse = triplanar_normal(tex, tex_sampler, world_pos, normal, layer, coarse_scale);
+
+    let t = clamp((camera_dist - fade_start) / max(fade_end - fade_start, 0.001), 0.0, 1.0);
+    return mix(detail, coarse, t);
+}
+
 fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
     let a = roughness * roughness;
     let a2 = a * a;
@@ -202,26 +254,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
     let mat = materials[in.material_id];
 
+    let camera_dist = length(frame.camera_pos.xyz - in.world_pos);
+
     var albedo: vec3<f32>;
     var N: vec3<f32>;
     var metallic: f32;
     var roughness: f32;
 
     if (mat.has_textures & 1u) != 0u {
-        albedo = triplanar_sample(albedo_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale).rgb;
+        albedo = triplanar_sample_adaptive(
+            albedo_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        ).rgb;
     } else {
         let vc = in.vert_color;
         albedo = select(mat.color.rgb, vc, length(vc) > 0.01);
     }
 
     if (mat.has_textures & 2u) != 0u {
-        N = triplanar_normal(normal_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale);
+        N = triplanar_normal_adaptive(
+            normal_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        );
     } else {
         N = N_geom;
     }
 
     if (mat.has_textures & 4u) != 0u {
-        let arm = triplanar_sample(arm_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale);
+        let arm = triplanar_sample_adaptive(
+            arm_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        );
         roughness = arm.g;
         metallic = arm.b;
     } else {

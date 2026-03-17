@@ -10,9 +10,9 @@ use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
 use forge_renderer::{
-    build_material_data, pick_entity, DirectionalLight, EditorCamera, GizmoAxis, GizmoMode,
-    GizmoState, GpuLight, GridConfig, LightBufferData, MaterialDesc, MeshRenderer, PointLight,
-    SpotLight, MAX_LIGHTS,
+    DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GpuLight, GridConfig,
+    LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer, PointLight, SpotLight,
+    build_material_data, pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -83,6 +83,10 @@ struct GpuMaterialData {
     roughness: f32,
     texture_scale: f32,
     has_textures: u32,
+    detail_fade_start: f32,
+    detail_fade_end: f32,
+    _pad0: f32,
+    _pad1: f32,
 };
 @group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
 
@@ -372,6 +376,10 @@ struct GpuMaterialData {
     roughness: f32,
     texture_scale: f32,
     has_textures: u32,
+    detail_fade_start: f32,
+    detail_fade_end: f32,
+    _pad0: f32,
+    _pad1: f32,
 };
 @group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
 
@@ -458,6 +466,54 @@ fn triplanar_normal(
     let n_z = vec3(tn_z.x, tn_z.y, tn_z.z * sign(normal.z));
 
     return normalize(n_x * b.x + n_y * b.y + n_z * b.z);
+}
+
+fn triplanar_sample_adaptive(
+    tex: texture_2d_array<f32>,
+    tex_sampler: sampler,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    layer: i32,
+    base_scale: f32,
+    camera_dist: f32,
+    fade_start: f32,
+    fade_end: f32,
+) -> vec4<f32> {
+    let detail = triplanar_sample(tex, tex_sampler, world_pos, normal, layer, base_scale);
+
+    if camera_dist < fade_start {
+        return detail;
+    }
+
+    let coarse_scale = base_scale * 0.25;
+    let coarse = triplanar_sample(tex, tex_sampler, world_pos, normal, layer, coarse_scale);
+
+    let t = clamp((camera_dist - fade_start) / max(fade_end - fade_start, 0.001), 0.0, 1.0);
+    return mix(detail, coarse, t);
+}
+
+fn triplanar_normal_adaptive(
+    tex: texture_2d_array<f32>,
+    tex_sampler: sampler,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    layer: i32,
+    base_scale: f32,
+    camera_dist: f32,
+    fade_start: f32,
+    fade_end: f32,
+) -> vec3<f32> {
+    let detail = triplanar_normal(tex, tex_sampler, world_pos, normal, layer, base_scale);
+
+    if camera_dist < fade_start {
+        return detail;
+    }
+
+    let coarse_scale = base_scale * 0.25;
+    let coarse = triplanar_normal(tex, tex_sampler, world_pos, normal, layer, coarse_scale);
+
+    let t = clamp((camera_dist - fade_start) / max(fade_end - fade_start, 0.001), 0.0, 1.0);
+    return mix(detail, coarse, t);
 }
 
 fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
@@ -547,26 +603,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let mat = materials[in.material_id];
 
     // --- Sample PBR textures via triplanar projection ----------------------
+    let camera_dist = length(frame.camera_pos.xyz - in.world_pos);
+
     var albedo: vec3<f32>;
     var N: vec3<f32>;
     var metallic: f32;
     var roughness: f32;
 
     if (mat.has_textures & 1u) != 0u {
-        albedo = triplanar_sample(albedo_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale).rgb;
+        albedo = triplanar_sample_adaptive(
+            albedo_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        ).rgb;
     } else {
         let vc = in.vert_color;
         albedo = select(mat.color.rgb, vc, length(vc) > 0.01);
     }
 
     if (mat.has_textures & 2u) != 0u {
-        N = triplanar_normal(normal_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale);
+        N = triplanar_normal_adaptive(
+            normal_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        );
     } else {
         N = N_geom;
     }
 
     if (mat.has_textures & 4u) != 0u {
-        let arm = triplanar_sample(arm_array, material_sampler, in.world_pos, N_geom, i32(in.material_id), mat.texture_scale);
+        let arm = triplanar_sample_adaptive(
+            arm_array, material_sampler, in.world_pos, N_geom,
+            i32(in.material_id), mat.texture_scale, camera_dist,
+            mat.detail_fade_start, mat.detail_fade_end
+        );
         roughness = arm.g;
         metallic = arm.b;
     } else {
@@ -969,7 +1039,7 @@ struct BloomParams {
 struct TonemapParams {
     exposure: f32,
     gamma: f32,
-    tone_op: u32,  // 0=ACES, 1=Reinhard, 2=None
+    tone_op: u32, // 0=ACES, 1=Reinhard, 2=None
     _pad: u32,
 }
 
@@ -1139,13 +1209,24 @@ impl Scene3D {
                 albedo_texture: m.albedo_texture.clone(),
                 normal_texture: m.normal_texture.clone(),
                 roughness_metallic_texture: m.roughness_metallic_texture.clone(),
+                detail_fade_start: m.detail_fade_start,
+                detail_fade_end: m.detail_fade_end,
             })
             .collect();
-        let (gpu_materials, albedo_pixels, normal_pixels, arm_pixels) =
-            build_material_data(&material_descs);
+        let tex_res: u32 = 512;
+        let (gpu_materials, albedo_layers, normal_layers, arm_layers) =
+            build_material_data(&material_descs, tex_res);
         let layer_count = material_descs.len().max(1) as u32;
-        let (voxel_tex_bgl, voxel_tex_bg) =
-            Self::make_voxel_texture_array(dev, queue, &gpu_materials, &albedo_pixels, &normal_pixels, &arm_pixels, layer_count);
+        let (voxel_tex_bgl, voxel_tex_bg) = Self::make_voxel_texture_array(
+            dev,
+            queue,
+            &gpu_materials,
+            &albedo_layers,
+            &normal_layers,
+            &arm_layers,
+            layer_count,
+            tex_res,
+        );
 
         let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pbr_shader"),
@@ -1865,8 +1946,21 @@ impl Scene3D {
         let (ct, cv, dt, dv) = Self::make_rt(dev, 800, 600);
         let (hdr_t, hdr_v) = Self::make_hdr_rt(dev, 800, 600);
         let (taa_hist_t, taa_hist_v, taa_out_t, taa_out_v) = Self::make_taa_rt(dev, 800, 600);
-        let taa_bg = Self::make_taa_bg(dev, &taa_bgl, &hdr_v, &taa_hist_v, &taa_sampler, &taa_params_ub);
-        let tonemap_bg = Self::make_tonemap_bg(dev, &tonemap_bgl, &taa_out_v, &tonemap_sampler, &tonemap_params_ub);
+        let taa_bg = Self::make_taa_bg(
+            dev,
+            &taa_bgl,
+            &hdr_v,
+            &taa_hist_v,
+            &taa_sampler,
+            &taa_params_ub,
+        );
+        let tonemap_bg = Self::make_tonemap_bg(
+            dev,
+            &tonemap_bgl,
+            &taa_out_v,
+            &tonemap_sampler,
+            &tonemap_params_ub,
+        );
         let (ba, bva, bb, bvb) = Self::make_bloom_rt(dev, 400, 300);
         let (sct, scv) = Self::make_copy_rt(dev, 800, 600);
         Self {
@@ -1942,20 +2036,22 @@ impl Scene3D {
         dev: &wgpu::Device,
         queue: &wgpu::Queue,
         gpu_materials: &[forge_renderer::GpuMaterialData],
-        albedo_pixels: &[[u8; 4]],
-        normal_pixels: &[[u8; 4]],
-        arm_pixels: &[[u8; 4]],
+        albedo_layers: &[Vec<u8>],
+        normal_layers: &[Vec<u8>],
+        arm_layers: &[Vec<u8>],
         layer_count: u32,
+        tex_res: u32,
     ) -> (wgpu::BindGroupLayout, wgpu::BindGroup) {
-        // Create 2D-array textures (1x1 per layer)
+        // Create 2D-array textures at the requested resolution
+        let tex_size = wgpu::Extent3d {
+            width: tex_res,
+            height: tex_res,
+            depth_or_array_layers: layer_count,
+        };
         let make_array_tex = |label, format: wgpu::TextureFormat| {
             dev.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: layer_count,
-                },
+                size: tex_size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1968,28 +2064,63 @@ impl Scene3D {
         let normal_tex = make_array_tex("voxel_normal_array", wgpu::TextureFormat::Rgba8Unorm);
         let arm_tex = make_array_tex("voxel_arm_array", wgpu::TextureFormat::Rgba8Unorm);
 
-        // Upload 1x1 data per layer
-        for i in 0..layer_count as usize {
-            let write_layer = |texture: &wgpu::Texture, pixel: &[u8; 4]| {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    pixel,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(4),
-                        rows_per_image: Some(1),
-                    },
-                    wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                );
-            };
-            write_layer(&albedo_tex, &albedo_pixels[i]);
-            write_layer(&normal_tex, &normal_pixels[i]);
-            write_layer(&arm_tex, &arm_pixels[i]);
+        // Upload full-resolution pixel data per layer
+        let bytes_per_row = tex_res * 4;
+        let single_layer_extent = wgpu::Extent3d {
+            width: tex_res,
+            height: tex_res,
+            depth_or_array_layers: 1,
+        };
+        for (i, pixels) in albedo_layers.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &albedo_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(tex_res),
+                },
+                single_layer_extent,
+            );
+        }
+        for (i, pixels) in normal_layers.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &normal_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(tex_res),
+                },
+                single_layer_extent,
+            );
+        }
+        for (i, pixels) in arm_layers.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &arm_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(tex_res),
+                },
+                single_layer_extent,
+            );
         }
 
         // Texture views (2D array)
@@ -2042,7 +2173,11 @@ impl Scene3D {
             .collect();
         let brdf_lut_tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("brdf_lut"),
-            size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -2063,7 +2198,11 @@ impl Scene3D {
                 bytes_per_row: Some(256 * 4), // 4 x u8 = 4 bytes per texel
                 rows_per_image: None,
             },
-            wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
         );
         let brdf_lut_view = brdf_lut_tex.create_view(&wgpu::TextureViewDescriptor {
             label: Some("brdf_lut_view"),
@@ -2074,7 +2213,11 @@ impl Scene3D {
         // Using Rgba8Unorm (filterable on all hardware)
         let irradiance_tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("irradiance_cubemap"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -2094,7 +2237,11 @@ impl Scene3D {
                 wgpu::TexelCopyTextureInfo {
                     texture: &irradiance_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: face,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &ambient_pixel,
@@ -2103,7 +2250,11 @@ impl Scene3D {
                     bytes_per_row: Some(4), // 4 x u8 = 4 bytes
                     rows_per_image: Some(1),
                 },
-                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
             );
         }
         let irradiance_view = irradiance_tex.create_view(&wgpu::TextureViewDescriptor {
@@ -2115,7 +2266,11 @@ impl Scene3D {
         // Placeholder prefiltered specular cubemap (1x1, 6 faces, 1 mip)
         let prefiltered_tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("prefiltered_cubemap"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 6,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -2128,7 +2283,11 @@ impl Scene3D {
                 wgpu::TexelCopyTextureInfo {
                     texture: &prefiltered_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: face,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &ambient_pixel,
@@ -2137,7 +2296,11 @@ impl Scene3D {
                     bytes_per_row: Some(4),
                     rows_per_image: Some(1),
                 },
-                wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
             );
         }
         let prefiltered_view = prefiltered_tex.create_view(&wgpu::TextureViewDescriptor {
@@ -2303,11 +2466,56 @@ impl Scene3D {
         (bgl, bg)
     }
 
+    /// Rebuild the voxel texture arrays, material buffer, and bind group
+    /// when materials change (e.g. after world regeneration).
+    fn rebuild_voxel_texture_array(
+        &mut self,
+        dev: &wgpu::Device,
+        queue: &wgpu::Queue,
+        materials: &[forge_terrain::voxel::VoxelMaterial],
+    ) {
+        let material_descs: Vec<MaterialDesc> = materials
+            .iter()
+            .map(|m| MaterialDesc {
+                color: m.color,
+                roughness: m.roughness,
+                metallic: m.metallic,
+                texture_scale: m.texture_scale,
+                albedo_texture: m.albedo_texture.clone(),
+                normal_texture: m.normal_texture.clone(),
+                roughness_metallic_texture: m.roughness_metallic_texture.clone(),
+                detail_fade_start: m.detail_fade_start,
+                detail_fade_end: m.detail_fade_end,
+            })
+            .collect();
+        let tex_res: u32 = 512;
+        let (gpu_materials, albedo_layers, normal_layers, arm_layers) =
+            build_material_data(&material_descs, tex_res);
+        let layer_count = material_descs.len().max(1) as u32;
+        let (_bgl, new_bg) = Self::make_voxel_texture_array(
+            dev,
+            queue,
+            &gpu_materials,
+            &albedo_layers,
+            &normal_layers,
+            &arm_layers,
+            layer_count,
+            tex_res,
+        );
+        // Replace the bind group (layout is identical, no pipeline rebuild needed).
+        self.voxel_tex_bg = new_bg;
+    }
+
     fn make_rt(
         d: &wgpu::Device,
         w: u32,
         h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+    ) -> (
+        wgpu::Texture,
+        wgpu::TextureView,
+        wgpu::Texture,
+        wgpu::TextureView,
+    ) {
         let w = w.max(1);
         let h = h.max(1);
         let c = d.create_texture(&wgpu::TextureDescriptor {
@@ -2368,7 +2576,12 @@ impl Scene3D {
         d: &wgpu::Device,
         w: u32,
         h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+    ) -> (
+        wgpu::Texture,
+        wgpu::TextureView,
+        wgpu::Texture,
+        wgpu::TextureView,
+    ) {
         let w = w.max(1);
         let h = h.max(1);
         let make = |label| {
@@ -2527,9 +2740,22 @@ impl Scene3D {
             self.taa_history_view = taa_hist_v;
             self.taa_output_tex = taa_out_t;
             self.taa_output_view = taa_out_v;
-            self.taa_bg = Self::make_taa_bg(d, &self.taa_bgl, &self.hdr_view, &self.taa_history_view, &self.taa_sampler, &self.taa_params_ub);
+            self.taa_bg = Self::make_taa_bg(
+                d,
+                &self.taa_bgl,
+                &self.hdr_view,
+                &self.taa_history_view,
+                &self.taa_sampler,
+                &self.taa_params_ub,
+            );
             // Tonemap reads from TAA output (TAA always runs; passthrough when disabled)
-            self.tonemap_bg = Self::make_tonemap_bg(d, &self.tonemap_bgl, &self.taa_output_view, &self.tonemap_sampler, &self.tonemap_params_ub);
+            self.tonemap_bg = Self::make_tonemap_bg(
+                d,
+                &self.tonemap_bgl,
+                &self.taa_output_view,
+                &self.tonemap_sampler,
+                &self.tonemap_params_ub,
+            );
             // Resize bloom textures (half-res)
             let (ba, bva, bb, bvb) = Self::make_bloom_rt(d, w / 2, h / 2);
             self.bloom_tex_a = ba;
@@ -2546,6 +2772,7 @@ impl Scene3D {
     fn sync_voxel_chunk_cache(
         &mut self,
         d: &wgpu::Device,
+        q: &wgpu::Queue,
         voxel_res: Option<&forge_editor::VoxelWorldResource>,
     ) {
         let Some(voxel_res) = voxel_res else {
@@ -2557,6 +2784,9 @@ impl Scene3D {
         if self.voxel_chunk_cache_generation == voxel_res.generation {
             return;
         }
+
+        // Rebuild texture arrays from the (possibly updated) material list
+        self.rebuild_voxel_texture_array(d, q, &voxel_res.settings.materials);
 
         self.voxel_chunk_cache.clear();
 
@@ -2687,7 +2917,7 @@ impl Scene3D {
             light_view_proj: light_view_proj.to_cols_array_2d(),
         };
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
-        self.sync_voxel_chunk_cache(d, world.resource::<forge_editor::VoxelWorldResource>());
+        self.sync_voxel_chunk_cache(d, q, world.resource::<forge_editor::VoxelWorldResource>());
 
         // Write SkyUniforms — derive sun direction from light direction
         let sun_dir =
@@ -2725,7 +2955,9 @@ impl Scene3D {
             let mut plq = QueryState::<(&PointLight, &Transform)>::new(world);
             let point_lights: Vec<_> = plq.collect(world);
             for (pl, transform) in &point_lights {
-                if idx >= MAX_LIGHTS { break; }
+                if idx >= MAX_LIGHTS {
+                    break;
+                }
                 let pos = transform.translation;
                 light_data.lights[idx] = GpuLight {
                     position_range: [pos.x, pos.y, pos.z, pl.range],
@@ -2741,7 +2973,9 @@ impl Scene3D {
             let mut slq = QueryState::<(&SpotLight, &Transform)>::new(world);
             let spot_lights: Vec<_> = slq.collect(world);
             for (sl, transform) in &spot_lights {
-                if idx >= MAX_LIGHTS { break; }
+                if idx >= MAX_LIGHTS {
+                    break;
+                }
                 let pos = transform.translation;
                 let dir = transform.forward();
                 light_data.lights[idx] = GpuLight {
@@ -2755,7 +2989,11 @@ impl Scene3D {
             }
 
             light_data.header.total_count = idx as u32;
-            q.write_buffer(&self.light_storage_buffer, 0, bytemuck::bytes_of(&light_data));
+            q.write_buffer(
+                &self.light_storage_buffer,
+                0,
+                bytemuck::bytes_of(&light_data),
+            );
         }
 
         // Query ECS entities with MeshRenderer + Transform
@@ -3178,7 +3416,11 @@ impl Scene3D {
                 tone_op: 0, // ACES filmic
                 _pad: 0,
             };
-            q.write_buffer(&self.tonemap_params_ub, 0, bytemuck::bytes_of(&tonemap_params));
+            q.write_buffer(
+                &self.tonemap_params_ub,
+                0,
+                bytemuck::bytes_of(&tonemap_params),
+            );
 
             let mut tonemap_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tonemap_resolve"),
