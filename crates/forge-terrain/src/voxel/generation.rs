@@ -1,5 +1,6 @@
 use super::chunk::VoxelChunk;
 use super::config::WorldGenConfig;
+use super::tree::{self, TreeConfig};
 use super::{Voxel, VoxelMaterialId};
 
 fn build_perm_table(seed: u64) -> [u8; 512] {
@@ -158,9 +159,6 @@ const SURFACE_GRASS_BAND_WORLD: f32 = 0.5;
 const SURFACE_DIRT_BAND_WORLD: f32 = 4.5;
 const TREE_CELL_WORLD: f32 = 1.0;
 const TREE_MARGIN_WORLD: f32 = 2.0;
-const TREE_CANOPY_LAYERS_WORLD: f32 = 3.0;
-const TREE_CANOPY_LARGE_RADIUS_WORLD: f32 = 2.0;
-const TREE_CANOPY_SMALL_RADIUS_WORLD: f32 = 1.0;
 
 #[inline]
 fn world_units_to_voxels(distance_world: f32, voxel_scale: f32) -> i32 {
@@ -396,16 +394,13 @@ pub fn generate_chunk_with_resolution(
         }
     }
 
-    // Pass 4: trees placed on world-space cells for resolution-invariant density.
+    // Pass 4: trees placed on world-space cells using botanical tree generation.
     if !config.biomes.is_empty() {
         let biome = &config.biomes[0];
+        let default_tree_config = TreeConfig::default();
+        let tree_config = biome.tree_config.as_ref().unwrap_or(&default_tree_config);
         let margin = world_units_to_voxels(TREE_MARGIN_WORLD, voxel_scale) as usize;
         if resolution > margin.saturating_mul(2) {
-            let trunk_extra_max = world_units_to_voxels(2.0, voxel_scale);
-            let canopy_layers = world_units_to_voxels(TREE_CANOPY_LAYERS_WORLD, voxel_scale);
-            let canopy_large_r = world_units_to_voxels(TREE_CANOPY_LARGE_RADIUS_WORLD, voxel_scale);
-            let canopy_small_r = world_units_to_voxels(TREE_CANOPY_SMALL_RADIUS_WORLD, voxel_scale);
-
             for lx in margin..(resolution - margin) {
                 for lz in margin..(resolution - margin) {
                     let world_x = local_to_world(origin.x, lx, voxel_scale);
@@ -427,45 +422,61 @@ pub fn generate_chunk_with_resolution(
                         continue;
                     };
 
-                    let trunk_height_voxels = world_units_to_voxels(4.0, voxel_scale)
-                        + ((hash % trunk_extra_max.max(1) as u64) as i32);
-                    for ty in 1..=trunk_height_voxels {
-                        let ly = local_surface_y as i32 + ty;
-                        if is_in_bounds_i32(ly, resolution) {
-                            chunk.set_voxel(
-                                lx,
-                                ly as usize,
-                                lz,
-                                Voxel::solid(VoxelMaterialId::WOOD),
-                            );
-                        }
+                    // Ground validation: skip if surface voxel is air (e.g. cave below).
+                    if chunk.get_voxel(lx, local_surface_y, lz).is_air() {
+                        continue;
                     }
 
-                    let canopy_base = local_surface_y as i32 + trunk_height_voxels - 1;
-                    for dy in 0..canopy_layers {
-                        let radius = if dy < canopy_layers - 1 {
-                            canopy_large_r
-                        } else {
-                            canopy_small_r
-                        };
-                        for dx in -radius..=radius {
-                            for dz in -radius..=radius {
-                                let lxl = lx as i32 + dx;
-                                let lyl = canopy_base + dy;
-                                let lzl = lz as i32 + dz;
-                                if is_in_bounds_i32(lxl, resolution)
-                                    && is_in_bounds_i32(lyl, resolution)
-                                    && is_in_bounds_i32(lzl, resolution)
-                                {
-                                    let cur =
-                                        chunk.get_voxel(lxl as usize, lyl as usize, lzl as usize);
-                                    if cur.is_air() {
-                                        chunk.set_voxel(
-                                            lxl as usize,
-                                            lyl as usize,
-                                            lzl as usize,
-                                            Voxel::solid(VoxelMaterialId::LEAVES),
-                                        );
+                    // Generate tree blueprint using the botanical tree system.
+                    let origin_world = glam::Vec3::new(world_x, surface_y_world, world_z);
+                    let blueprint = tree::generate_tree(tree_config, origin_world, hash);
+
+                    // Stamp wood segments into the chunk.
+                    tree::stamp_wood_segments(
+                        &mut chunk,
+                        origin,
+                        resolution,
+                        voxel_scale,
+                        &blueprint.wood_segments,
+                    );
+
+                    // Stamp leaf clusters as spherical fills at the terrain voxel scale.
+                    for cluster in &blueprint.leaf_clusters {
+                        let radius_voxels = world_units_to_voxels(cluster.radius, voxel_scale);
+                        for dx in -radius_voxels..=radius_voxels {
+                            for dy in -radius_voxels..=radius_voxels {
+                                for dz in -radius_voxels..=radius_voxels {
+                                    let dist_sq = (dx * dx + dy * dy + dz * dz) as f32;
+                                    if dist_sq
+                                        > (radius_voxels as f32 * radius_voxels as f32)
+                                    {
+                                        continue;
+                                    }
+                                    let wx =
+                                        cluster.center.x + dx as f32 * voxel_scale;
+                                    let wy =
+                                        cluster.center.y + dy as f32 * voxel_scale;
+                                    let wz =
+                                        cluster.center.z + dz as f32 * voxel_scale;
+                                    if let (Some(clx), Some(cly), Some(clz)) = (
+                                        world_to_local_index(
+                                            wx, origin.x, voxel_scale, resolution,
+                                        ),
+                                        world_to_local_index(
+                                            wy, origin.y, voxel_scale, resolution,
+                                        ),
+                                        world_to_local_index(
+                                            wz, origin.z, voxel_scale, resolution,
+                                        ),
+                                    ) {
+                                        if chunk.get_voxel(clx, cly, clz).is_air() {
+                                            chunk.set_voxel(
+                                                clx,
+                                                cly,
+                                                clz,
+                                                Voxel::solid(VoxelMaterialId::LEAVES),
+                                            );
+                                        }
                                     }
                                 }
                             }

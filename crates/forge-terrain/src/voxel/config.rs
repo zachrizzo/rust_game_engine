@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use super::tree::TreeConfig;
+
 /// Physical world-space span of a chunk edge (meters/units).
 pub const CHUNK_WORLD_SPAN: f32 = 16.0;
 /// Lower bound for runtime chunk resolution.
@@ -53,6 +55,8 @@ pub struct BiomeConfig {
     pub tree_density: f32,
     pub min_height: f32,
     pub max_height: f32,
+    #[serde(default)]
+    pub tree_config: Option<TreeConfig>,
 }
 
 impl Default for BiomeConfig {
@@ -64,6 +68,7 @@ impl Default for BiomeConfig {
             tree_density: 0.02,
             min_height: 0.3,
             max_height: 0.6,
+            tree_config: Some(TreeConfig::default()),
         }
     }
 }
