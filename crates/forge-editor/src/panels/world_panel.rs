@@ -1,6 +1,7 @@
 //! World panel — voxel world authoring UI.
 
 use forge_terrain::voxel::config::{BiomeConfig, MeshingMode, OreConfig};
+use forge_terrain::voxel::tree::{TreeConfig, TreeSpecies};
 use forge_terrain::{VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings};
 
 /// Sculpting tool selection.
@@ -271,6 +272,160 @@ impl WorldPanel {
                                     ui.label("Tree Density");
                                     ui.add(egui::Slider::new(&mut biome.tree_density, 0.0..=1.0));
                                 });
+                                egui::CollapsingHeader::new("Tree Settings")
+                                    .default_open(false)
+                                    .show(ui, |ui| {
+                                        let tree_config =
+                                            biome.tree_config.get_or_insert_with(TreeConfig::default);
+
+                                        // Species dropdown
+                                        ui.horizontal(|ui| {
+                                            ui.label("Species");
+                                            egui::ComboBox::from_id_salt(("tree_species", index))
+                                                .selected_text(format!("{:?}", tree_config.species))
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut tree_config.species,
+                                                        TreeSpecies::Oak,
+                                                        "Oak",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut tree_config.species,
+                                                        TreeSpecies::Pine,
+                                                        "Pine",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut tree_config.species,
+                                                        TreeSpecies::Birch,
+                                                        "Birch",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut tree_config.species,
+                                                        TreeSpecies::Willow,
+                                                        "Willow",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut tree_config.species,
+                                                        TreeSpecies::Custom,
+                                                        "Custom",
+                                                    );
+                                                });
+                                        });
+
+                                        // Trunk sliders
+                                        ui.horizontal(|ui| {
+                                            ui.label("Trunk Height");
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.trunk_height[0])
+                                                    .speed(0.1)
+                                                    .prefix("min: "),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.trunk_height[1])
+                                                    .speed(0.1)
+                                                    .prefix("max: "),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Trunk Base Radius");
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.trunk_base_radius,
+                                                0.1..=2.0,
+                                            ));
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Root Flare");
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.root_flare_radius,
+                                                0.0..=1.0,
+                                            ));
+                                        });
+
+                                        // Branch sliders
+                                        ui.horizontal(|ui| {
+                                            ui.label("Branch Count");
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut tree_config.primary_branch_count[0],
+                                                )
+                                                .prefix("min: "),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut tree_config.primary_branch_count[1],
+                                                )
+                                                .prefix("max: "),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Branch Angle");
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.branch_angle[0])
+                                                    .speed(1.0)
+                                                    .prefix("min: ")
+                                                    .suffix("\u{00b0}"),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.branch_angle[1])
+                                                    .speed(1.0)
+                                                    .prefix("max: ")
+                                                    .suffix("\u{00b0}"),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Branch Length");
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut tree_config.branch_length[0],
+                                                )
+                                                .speed(0.1)
+                                                .prefix("min: "),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut tree_config.branch_length[1],
+                                                )
+                                                .speed(0.1)
+                                                .prefix("max: "),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Max Branch Depth");
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.max_branch_depth,
+                                                0..=4,
+                                            ));
+                                        });
+
+                                        // Leaf sliders
+                                        ui.horizontal(|ui| {
+                                            ui.label("Leaf Cluster Radius");
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.leaf_cluster_radius,
+                                                0.1..=4.0,
+                                            ));
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Leaf Voxel Scale");
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.leaf_voxel_scale,
+                                                0.1..=1.0,
+                                            ));
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("Scale Range");
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.scale_range[0])
+                                                    .speed(0.05)
+                                                    .prefix("min: "),
+                                            );
+                                            ui.add(
+                                                egui::DragValue::new(&mut tree_config.scale_range[1])
+                                                    .speed(0.05)
+                                                    .prefix("max: "),
+                                            );
+                                        });
+                                    });
                                 ui.horizontal(|ui| {
                                     ui.label("Min Height");
                                     ui.add(egui::Slider::new(&mut biome.min_height, 0.0..=1.0));
@@ -357,6 +512,42 @@ impl WorldPanel {
                         frequency: 0.1,
                         threshold: 0.75,
                     });
+                }
+            });
+
+        ui.separator();
+
+        egui::CollapsingHeader::new("Voxel Physics")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.checkbox(&mut self.settings.physics.enabled, "Enable Physics");
+
+                if self.settings.physics.enabled {
+                    ui.horizontal(|ui| {
+                        ui.label("Max Evaluations/Tick");
+                        ui.add(egui::Slider::new(
+                            &mut self.settings.physics.max_evaluations_per_tick,
+                            64..=4096,
+                        ));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Max Collapses/Tick");
+                        ui.add(egui::Slider::new(
+                            &mut self.settings.physics.max_collapses_per_tick,
+                            8..=512,
+                        ));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Tick Interval");
+                        ui.add(egui::Slider::new(
+                            &mut self.settings.physics.tick_interval,
+                            1..=10,
+                        ));
+                    });
+                    ui.checkbox(
+                        &mut self.settings.physics.validate_tree_placement,
+                        "Validate Tree Placement",
+                    );
                 }
             });
 

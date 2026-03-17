@@ -848,6 +848,52 @@ impl McpTool for SetMeshingModeTool {
     }
 }
 
+pub struct SetVoxelPhysicsTool;
+impl McpTool for SetVoxelPhysicsTool {
+    fn name(&self) -> &str {
+        "forge_set_voxel_physics"
+    }
+    fn description(&self) -> &str {
+        "Enable or disable voxel physics simulation and configure parameters."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "enabled": { "type": "boolean", "description": "Enable or disable physics" },
+                "max_evaluations_per_tick": { "type": "integer", "description": "Max voxel evaluations per tick" },
+                "max_collapses_per_tick": { "type": "integer", "description": "Max collapses per tick" },
+                "tick_interval": { "type": "integer", "description": "Frames between physics ticks" }
+            },
+            "required": ["enabled"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let enabled = input
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or("Missing required parameter: enabled")?;
+        let max_evaluations = input
+            .get("max_evaluations_per_tick")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let max_collapses = input
+            .get("max_collapses_per_tick")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let tick_interval = input
+            .get("tick_interval")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
+        Ok(EngineCommand::SetVoxelPhysics {
+            enabled,
+            max_evaluations_per_tick: max_evaluations,
+            max_collapses_per_tick: max_collapses,
+            tick_interval,
+        })
+    }
+}
+
 /// Returns all built-in MCP tools.
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     vec![
@@ -877,6 +923,7 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(SculptSphereTool),
         Box::new(AddVoxelMaterialTool),
         Box::new(SetMeshingModeTool),
+        Box::new(SetVoxelPhysicsTool),
     ]
 }
 

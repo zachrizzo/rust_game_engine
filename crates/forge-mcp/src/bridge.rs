@@ -91,6 +91,12 @@ pub enum EngineCommand {
         mode: String,
         smoothness: f32,
     },
+    SetVoxelPhysics {
+        enabled: bool,
+        max_evaluations_per_tick: Option<usize>,
+        max_collapses_per_tick: Option<usize>,
+        tick_interval: Option<u32>,
+    },
 }
 
 /// A response from the engine to the MCP server.

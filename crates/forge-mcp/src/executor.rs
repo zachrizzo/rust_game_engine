@@ -162,6 +162,18 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::SetMeshingMode { mode, smoothness } => {
             execute_set_voxel_meshing_mode(world, mode, smoothness)
         }
+        EngineCommand::SetVoxelPhysics {
+            enabled,
+            max_evaluations_per_tick,
+            max_collapses_per_tick,
+            tick_interval,
+        } => execute_set_voxel_physics(
+            world,
+            enabled,
+            max_evaluations_per_tick,
+            max_collapses_per_tick,
+            tick_interval,
+        ),
     }
 }
 
@@ -340,6 +352,31 @@ fn execute_set_voxel_meshing_mode(
         state.regeneration_count += 1;
     }) {
         Ok(state) => response_with_voxel_state("meshing_mode_set", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_set_voxel_physics(
+    world: &mut World,
+    enabled: bool,
+    max_evaluations_per_tick: Option<usize>,
+    max_collapses_per_tick: Option<usize>,
+    tick_interval: Option<u32>,
+) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        state.settings.physics.enabled = enabled;
+        if let Some(max_eval) = max_evaluations_per_tick {
+            state.settings.physics.max_evaluations_per_tick = max_eval;
+        }
+        if let Some(max_col) = max_collapses_per_tick {
+            state.settings.physics.max_collapses_per_tick = max_col;
+        }
+        if let Some(interval) = tick_interval {
+            state.settings.physics.tick_interval = interval;
+        }
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => response_with_voxel_state("voxel_physics_updated", &state),
         Err(err) => err,
     }
 }
