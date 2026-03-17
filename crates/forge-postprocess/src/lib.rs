@@ -11,10 +11,12 @@ pub mod bloom;
 pub mod config;
 pub mod gtao;
 pub mod ibl;
+pub mod taa;
 pub mod tonemap;
 
 pub use bloom::BloomConfig;
 pub use config::PostProcessConfig;
 pub use gtao::GtaoConfig;
 pub use ibl::IblConfig;
+pub use taa::TaaConfig;
 pub use tonemap::{ToneMapConfig, ToneMapOperator};

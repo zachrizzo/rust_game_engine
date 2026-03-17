@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::bloom::BloomConfig;
 use crate::gtao::GtaoConfig;
 use crate::ibl::IblConfig;
+use crate::taa::TaaConfig;
 use crate::tonemap::ToneMapConfig;
 
 /// Master configuration for the entire post-processing stack.
@@ -22,6 +23,9 @@ pub struct PostProcessConfig {
     /// Image-Based Lighting settings.
     #[serde(default)]
     pub ibl: IblConfig,
+    /// Temporal Anti-Aliasing settings.
+    #[serde(default)]
+    pub taa: TaaConfig,
     /// Master switch – disables the entire post-processing stack.
     pub enabled: bool,
 }
@@ -33,6 +37,7 @@ impl Default for PostProcessConfig {
             bloom: BloomConfig::default(),
             tonemap: ToneMapConfig::default(),
             ibl: IblConfig::default(),
+            taa: TaaConfig::default(),
             enabled: true,
         }
     }
@@ -73,6 +78,7 @@ mod tests {
                 gamma: 2.4,
             },
             ibl: IblConfig::default(),
+            taa: TaaConfig::default(),
             enabled: false,
         };
         let serialized = ron::to_string(&cfg).expect("serialize");

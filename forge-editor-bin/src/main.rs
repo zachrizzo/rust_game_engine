@@ -766,6 +766,74 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+// TAA resolve shader: blends current frame with history using neighborhood clamping in YCoCg
+const TAA_SHADER: &str = r#"
+@group(0) @binding(0) var current_frame: texture_2d<f32>;
+@group(0) @binding(1) var history_frame: texture_2d<f32>;
+@group(0) @binding(2) var taa_sampler: sampler;
+
+struct TaaParams {
+    current_weight: f32,
+    frame_index: u32,
+    _pad0: u32,
+    _pad1: u32,
+};
+@group(0) @binding(3) var<uniform> params: TaaParams;
+
+// Convert RGB to YCoCg for better neighborhood clamping
+fn rgb_to_ycocg(c: vec3<f32>) -> vec3<f32> {
+    return vec3(
+        0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+        0.5 * c.r - 0.5 * c.b,
+        -0.25 * c.r + 0.5 * c.g - 0.25 * c.b
+    );
+}
+
+fn ycocg_to_rgb(c: vec3<f32>) -> vec3<f32> {
+    return vec3(
+        c.x + c.y - c.z,
+        c.x + c.z,
+        c.x - c.y - c.z
+    );
+}
+
+@vertex
+fn vs_taa(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_taa(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(current_frame));
+    let uv = pos.xy / dims;
+    let texel = vec2<i32>(pos.xy);
+
+    let current = textureLoad(current_frame, texel, 0).rgb;
+    let history = textureSample(history_frame, taa_sampler, uv).rgb;
+
+    // Neighborhood clamping: compute min/max of 3x3 in YCoCg space
+    var min_c = rgb_to_ycocg(current);
+    var max_c = min_c;
+    for (var dy: i32 = -1; dy <= 1; dy++) {
+        for (var dx: i32 = -1; dx <= 1; dx++) {
+            let s = textureLoad(current_frame, texel + vec2(dx, dy), 0).rgb;
+            let ycocg = rgb_to_ycocg(s);
+            min_c = min(min_c, ycocg);
+            max_c = max(max_c, ycocg);
+        }
+    }
+
+    // Clamp history to neighborhood to prevent ghosting
+    let history_ycocg = rgb_to_ycocg(history);
+    let clamped = ycocg_to_rgb(clamp(history_ycocg, min_c, max_c));
+
+    // Blend: mix(clamped_history, current, weight)
+    let result = mix(clamped, current, params.current_weight);
+    return vec4(result, 1.0);
+}
+"#;
+
 // FrameUniforms: 192 bytes — matches WGSL layout exactly
 // view_proj:       64 bytes (mat4x4)
 // camera_pos:      16 bytes (vec4)
@@ -809,6 +877,16 @@ struct TonemapParams {
     gamma: f32,
     operator: u32,  // 0=ACES, 1=Reinhard, 2=None
     _pad: u32,
+}
+
+// TaaParams: matches TAA shader uniform
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct TaaParams {
+    current_weight: f32,
+    frame_index: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 // ObjectUniforms: 160 bytes — matches WGSL layout exactly
@@ -940,6 +1018,17 @@ struct Scene3D {
     #[allow(dead_code)]
     light_storage_bgl: wgpu::BindGroupLayout,
     light_storage_bg: wgpu::BindGroup,
+    // TAA (Temporal Anti-Aliasing) resources
+    taa_pipe: wgpu::RenderPipeline,
+    taa_bgl: wgpu::BindGroupLayout,
+    taa_history_tex: wgpu::Texture,
+    taa_history_view: wgpu::TextureView,
+    taa_output_tex: wgpu::Texture,
+    taa_output_view: wgpu::TextureView,
+    taa_sampler: wgpu::Sampler,
+    taa_params_ub: wgpu::Buffer,
+    taa_bg: wgpu::BindGroup,
+    taa_frame_index: u32,
 }
 
 impl Scene3D {
@@ -1580,11 +1669,110 @@ impl Scene3D {
             mapped_at_creation: false,
         });
 
+        // --- TAA (Temporal Anti-Aliasing) pipeline ---
+        let taa_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("taa_shader"),
+            source: wgpu::ShaderSource::Wgsl(TAA_SHADER.into()),
+        });
+        let taa_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa_bgl"),
+            entries: &[
+                // binding 0: current frame (HDR)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // binding 1: history frame
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // binding 2: sampler
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                // binding 3: TaaParams uniform
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let taa_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("taa_pl"),
+            bind_group_layouts: &[&taa_bgl],
+            ..Default::default()
+        });
+        let taa_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("taa_pipe"),
+            layout: Some(&taa_pl),
+            vertex: wgpu::VertexState {
+                module: &taa_sh,
+                entry_point: Some("vs_taa"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &taa_sh,
+                entry_point: Some("fs_taa"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float, // TAA output is HDR
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let taa_sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("taa_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let taa_params_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("taa_params"),
+            size: std::mem::size_of::<TaaParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
         let (ct, cv, dt, dv) = Self::make_rt(dev, 800, 600);
         let (hdr_t, hdr_v) = Self::make_hdr_rt(dev, 800, 600);
-        let tonemap_bg = Self::make_tonemap_bg(dev, &tonemap_bgl, &hdr_v, &tonemap_sampler, &tonemap_params_ub);
+        let (taa_hist_t, taa_hist_v, taa_out_t, taa_out_v) = Self::make_taa_rt(dev, 800, 600);
+        let taa_bg = Self::make_taa_bg(dev, &taa_bgl, &hdr_v, &taa_hist_v, &taa_sampler, &taa_params_ub);
+        let tonemap_bg = Self::make_tonemap_bg(dev, &tonemap_bgl, &taa_out_v, &tonemap_sampler, &tonemap_params_ub);
         let (ba, bva, bb, bvb) = Self::make_bloom_rt(dev, 400, 300);
         let (sct, scv) = Self::make_copy_rt(dev, 800, 600);
         Self {
@@ -1642,6 +1830,16 @@ impl Scene3D {
             light_storage_buffer,
             light_storage_bgl,
             light_storage_bg,
+            taa_pipe,
+            taa_bgl,
+            taa_history_tex: taa_hist_t,
+            taa_history_view: taa_hist_v,
+            taa_output_tex: taa_out_t,
+            taa_output_view: taa_out_v,
+            taa_sampler,
+            taa_params_ub,
+            taa_bg,
+            taa_frame_index: 0,
         }
     }
 
@@ -2072,6 +2270,69 @@ impl Scene3D {
         let v = t.create_view(&Default::default());
         (t, v)
     }
+    fn make_taa_rt(
+        d: &wgpu::Device,
+        w: u32,
+        h: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let make = |label| {
+            let t = d.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            (t, v)
+        };
+        let (hist_t, hist_v) = make("taa_history");
+        let (out_t, out_v) = make("taa_output");
+        (hist_t, hist_v, out_t, out_v)
+    }
+    fn make_taa_bg(
+        d: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        current_view: &wgpu::TextureView,
+        history_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        params_ub: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("taa_bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(current_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(history_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: params_ub.as_entire_binding(),
+                },
+            ],
+        })
+    }
     fn make_tonemap_bg(
         d: &wgpu::Device,
         bgl: &wgpu::BindGroupLayout,
@@ -2166,8 +2427,15 @@ impl Scene3D {
             let (hdr_t, hdr_v) = Self::make_hdr_rt(d, w, h);
             self.hdr_tex = hdr_t;
             self.hdr_view = hdr_v;
-            // Rebuild tonemap bind group (references HDR texture view)
-            self.tonemap_bg = Self::make_tonemap_bg(d, &self.tonemap_bgl, &self.hdr_view, &self.tonemap_sampler, &self.tonemap_params_ub);
+            // Resize TAA textures and rebuild TAA + tonemap bind groups
+            let (taa_hist_t, taa_hist_v, taa_out_t, taa_out_v) = Self::make_taa_rt(d, w, h);
+            self.taa_history_tex = taa_hist_t;
+            self.taa_history_view = taa_hist_v;
+            self.taa_output_tex = taa_out_t;
+            self.taa_output_view = taa_out_v;
+            self.taa_bg = Self::make_taa_bg(d, &self.taa_bgl, &self.hdr_view, &self.taa_history_view, &self.taa_sampler, &self.taa_params_ub);
+            // Tonemap reads from TAA output (TAA always runs; passthrough when disabled)
+            self.tonemap_bg = Self::make_tonemap_bg(d, &self.tonemap_bgl, &self.taa_output_view, &self.tonemap_sampler, &self.tonemap_params_ub);
             // Resize bloom textures (half-res)
             let (ba, bva, bb, bvb) = Self::make_bloom_rt(d, w / 2, h / 2);
             self.bloom_tex_a = ba;
@@ -2275,7 +2543,17 @@ impl Scene3D {
         let aspect = self.vw as f32 / self.vh.max(1) as f32;
         let proj = cam.projection_matrix(aspect);
         let view = cam.view_matrix();
-        let view_proj = proj * view;
+
+        // Apply TAA subpixel jitter to projection matrix.
+        // TAA always runs; when "disabled", current_weight=1.0 makes it a passthrough.
+        let jitter = forge_postprocess::taa::halton_jitter(
+            self.taa_frame_index,
+            self.vw as f32,
+            self.vh as f32,
+        );
+        let jitter_matrix = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0));
+        let jittered_proj = jitter_matrix * proj;
+        let view_proj = jittered_proj * view;
 
         // Query directional light from world for light direction; fall back to default
         let (light_dir_vec, light_color_vec) = {
@@ -2740,7 +3018,64 @@ impl Scene3D {
         }
 
         // =====================================================================
-        // Pass 3.5: TONEMAP RESOLVE — HDR (Rgba16Float) -> LDR (Bgra8UnormSrgb)
+        // Pass 3.4: TAA RESOLVE — blend HDR + history -> taa_output (Rgba16Float)
+        // TAA always runs; when disabled, current_weight=1.0 makes it passthrough.
+        // =====================================================================
+        {
+            let taa_weight = 0.1f32; // TODO: read from TaaConfig
+            let taa_params = TaaParams {
+                current_weight: taa_weight,
+                frame_index: self.taa_frame_index,
+                _pad0: 0,
+                _pad1: 0,
+            };
+            q.write_buffer(&self.taa_params_ub, 0, bytemuck::bytes_of(&taa_params));
+
+            let mut taa_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa_resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.taa_output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            taa_pass.set_pipeline(&self.taa_pipe);
+            taa_pass.set_bind_group(0, &self.taa_bg, &[]);
+            taa_pass.draw(0..3, 0..1);
+        }
+
+        // Copy TAA output to history for next frame
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.taa_output_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.taa_history_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: self.vw,
+                height: self.vh,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        // Increment TAA frame index (wraps at 256)
+        self.taa_frame_index = (self.taa_frame_index + 1) % 256;
+
+        // =====================================================================
+        // Pass 3.5: TONEMAP RESOLVE — TAA output (Rgba16Float) -> LDR (Bgra8UnormSrgb)
         // =====================================================================
         {
             let tonemap_params = TonemapParams {
