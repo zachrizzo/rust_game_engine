@@ -774,7 +774,13 @@ impl McpTool for AddVoxelMaterialTool {
                 },
                 "hardness": { "type": "number", "description": "Mining hardness", "default": 1.0 },
                 "rarity": { "type": "number", "description": "Generation rarity (0.0-1.0)", "default": 0.5 },
-                "emissive": { "type": "boolean", "description": "Whether material emits light", "default": false }
+                "emissive": { "type": "boolean", "description": "Whether material emits light", "default": false },
+                "roughness": { "type": "number", "description": "PBR roughness 0.0-1.0, default 0.8" },
+                "metallic": { "type": "number", "description": "PBR metallic 0.0-1.0, default 0.0" },
+                "texture_scale": { "type": "number", "description": "Triplanar texture tiling scale, default 1.0" },
+                "albedo_texture": { "type": "string", "description": "Path to albedo texture image file" },
+                "normal_texture": { "type": "string", "description": "Path to normal map image file" },
+                "roughness_metallic_texture": { "type": "string", "description": "Path to AO/Roughness/Metallic packed texture" }
             },
             "required": ["name", "color"]
         })
@@ -806,12 +812,127 @@ impl McpTool for AddVoxelMaterialTool {
             .get("emissive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let roughness = input
+            .get("roughness")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let metallic = input
+            .get("metallic")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let texture_scale = input
+            .get("texture_scale")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let albedo_texture = input
+            .get("albedo_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let normal_texture = input
+            .get("normal_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let roughness_metallic_texture = input
+            .get("roughness_metallic_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
         Ok(EngineCommand::AddVoxelMaterial {
             name,
             color,
             hardness,
             rarity,
             emissive,
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+        })
+    }
+}
+
+pub struct UpdateVoxelMaterialTool;
+impl McpTool for UpdateVoxelMaterialTool {
+    fn name(&self) -> &str {
+        "forge_update_voxel_material"
+    }
+    fn description(&self) -> &str {
+        "Update an existing voxel material by name, changing any provided fields."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Name of material to update" },
+                "color": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "RGB color [0.0-1.0, 0.0-1.0, 0.0-1.0]"
+                },
+                "roughness": { "type": "number", "description": "PBR roughness 0.0-1.0" },
+                "metallic": { "type": "number", "description": "PBR metallic 0.0-1.0" },
+                "texture_scale": { "type": "number", "description": "Triplanar texture tiling scale" },
+                "albedo_texture": { "type": "string", "description": "Path to albedo texture image file" },
+                "normal_texture": { "type": "string", "description": "Path to normal map image file" },
+                "roughness_metallic_texture": { "type": "string", "description": "Path to AO/Roughness/Metallic packed texture" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let color = if let Some(arr) = input.get("color").and_then(|v| v.as_array()) {
+            if arr.len() != 3 {
+                return Err("color must be an array of 3 numbers".to_string());
+            }
+            Some([
+                arr[0].as_f64().ok_or("color[0] must be number")? as f32,
+                arr[1].as_f64().ok_or("color[1] must be number")? as f32,
+                arr[2].as_f64().ok_or("color[2] must be number")? as f32,
+            ])
+        } else {
+            None
+        };
+        let roughness = input
+            .get("roughness")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let metallic = input
+            .get("metallic")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let texture_scale = input
+            .get("texture_scale")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let albedo_texture = input
+            .get("albedo_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let normal_texture = input
+            .get("normal_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let roughness_metallic_texture = input
+            .get("roughness_metallic_texture")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        Ok(EngineCommand::UpdateVoxelMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
         })
     }
 }
@@ -922,6 +1043,7 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(FillRegionTool),
         Box::new(SculptSphereTool),
         Box::new(AddVoxelMaterialTool),
+        Box::new(UpdateVoxelMaterialTool),
         Box::new(SetMeshingModeTool),
         Box::new(SetVoxelPhysicsTool),
     ]

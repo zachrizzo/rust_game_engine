@@ -158,7 +158,46 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             hardness,
             rarity,
             emissive,
-        } => execute_add_voxel_material(world, name, color, hardness, rarity, emissive),
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+        } => execute_add_voxel_material(
+            world,
+            name,
+            color,
+            hardness,
+            rarity,
+            emissive,
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+        ),
+        EngineCommand::UpdateVoxelMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+        } => execute_update_voxel_material(
+            world,
+            name,
+            color,
+            roughness,
+            metallic,
+            texture_scale,
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+        ),
         EngineCommand::SetMeshingMode { mode, smoothness } => {
             execute_set_voxel_meshing_mode(world, mode, smoothness)
         }
@@ -309,6 +348,12 @@ fn execute_add_voxel_material(
     hardness: f32,
     rarity: f32,
     emissive: bool,
+    roughness: Option<f32>,
+    metallic: Option<f32>,
+    texture_scale: Option<f32>,
+    albedo_texture: Option<String>,
+    normal_texture: Option<String>,
+    roughness_metallic_texture: Option<String>,
 ) -> EngineResponse {
     match update_voxel_world_state(world, |state| {
         let next_id = state
@@ -327,16 +372,71 @@ fn execute_add_voxel_material(
             rarity,
             emissive,
             transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.8,
-            metallic: 0.0,
+            roughness: roughness.unwrap_or(0.8),
+            metallic: metallic.unwrap_or(0.0),
+            texture_scale: texture_scale.unwrap_or(1.0),
+            albedo_texture,
+            normal_texture,
+            roughness_metallic_texture,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
         });
         state.regeneration_count += 1;
     }) {
         Ok(state) => response_with_voxel_state("material_added", &state),
+        Err(err) => err,
+    }
+}
+
+fn execute_update_voxel_material(
+    world: &mut World,
+    name: String,
+    color: Option<[f32; 3]>,
+    roughness: Option<f32>,
+    metallic: Option<f32>,
+    texture_scale: Option<f32>,
+    albedo_texture: Option<String>,
+    normal_texture: Option<String>,
+    roughness_metallic_texture: Option<String>,
+) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        if let Some(mat) = state.settings.materials.iter_mut().find(|m| m.name == name) {
+            if let Some(c) = color {
+                mat.color = c;
+            }
+            if let Some(r) = roughness {
+                mat.roughness = r;
+            }
+            if let Some(m) = metallic {
+                mat.metallic = m;
+            }
+            if let Some(ts) = texture_scale {
+                mat.texture_scale = ts;
+            }
+            if albedo_texture.is_some() {
+                mat.albedo_texture = albedo_texture;
+            }
+            if normal_texture.is_some() {
+                mat.normal_texture = normal_texture;
+            }
+            if roughness_metallic_texture.is_some() {
+                mat.roughness_metallic_texture = roughness_metallic_texture;
+            }
+            state.regeneration_count += 1;
+        }
+    }) {
+        Ok(state) => {
+            let found = state.settings.materials.iter().any(|m| m.name == name);
+            if found {
+                response_with_voxel_state("material_updated", &state)
+            } else {
+                EngineResponse::error_with_suggestion(
+                    "MATERIAL_NOT_FOUND",
+                    format!("No material named '{}'", name),
+                    "Use forge_add_voxel_material to create it first, or check existing material names.",
+                )
+            }
+        }
         Err(err) => err,
     }
 }
