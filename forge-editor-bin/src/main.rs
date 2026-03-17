@@ -320,6 +320,58 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+// Tonemap resolve shader: reads HDR buffer, applies tonemapping, writes to LDR sRGB output
+const TONEMAP_SHADER: &str = r#"
+@group(0) @binding(0) var hdr_texture: texture_2d<f32>;
+@group(0) @binding(1) var hdr_sampler: sampler;
+
+struct TonemapParams {
+    exposure: f32,
+    gamma: f32,
+    operator: u32,  // 0=ACES, 1=Reinhard, 2=None
+    _pad: u32,
+};
+@group(0) @binding(2) var<uniform> params: TonemapParams;
+
+// ACES Filmic (Narkowicz 2015)
+fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3(0.0), vec3(1.0));
+}
+
+@vertex
+fn vs_tonemap(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    // Fullscreen triangle
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / vec2<f32>(textureDimensions(hdr_texture));
+    var color = textureSample(hdr_texture, hdr_sampler, uv).rgb;
+
+    // Exposure
+    color = color * params.exposure;
+
+    // Tone map
+    if params.operator == 0u {
+        color = aces_filmic(color);
+    } else if params.operator == 1u {
+        color = color / (color + vec3(1.0));  // Reinhard
+    }
+
+    // Gamma (sRGB approximation)
+    color = pow(color, vec3(1.0 / params.gamma));
+
+    return vec4<f32>(color, 1.0);
+}
+"#;
+
 // FrameUniforms: 192 bytes — matches WGSL layout exactly
 // view_proj:       64 bytes (mat4x4)
 // camera_pos:      16 bytes (vec4)
@@ -353,6 +405,16 @@ struct BloomParams {
     intensity: f32,
     texel_size_x: f32,
     texel_size_y: f32,
+}
+
+// TonemapParams: matches tonemap shader uniform
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct TonemapParams {
+    exposure: f32,
+    gamma: f32,
+    operator: u32,  // 0=ACES, 1=Reinhard, 2=None
+    _pad: u32,
 }
 
 // ObjectUniforms: 160 bytes — matches WGSL layout exactly
@@ -430,7 +492,17 @@ struct Scene3D {
     plane_cnt: u32,
     color_tex: wgpu::Texture,
     color_view: wgpu::TextureView,
+    depth_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    // HDR intermediate render target (Rgba16Float)
+    hdr_tex: wgpu::Texture,
+    hdr_view: wgpu::TextureView,
+    // Tonemap resolve pass (HDR -> sRGB)
+    tonemap_pipe: wgpu::RenderPipeline,
+    tonemap_bgl: wgpu::BindGroupLayout,
+    tonemap_sampler: wgpu::Sampler,
+    tonemap_params_ub: wgpu::Buffer,
+    tonemap_bg: wgpu::BindGroup,
     vw: u32,
     vh: u32,
     // Sky rendering
@@ -568,7 +640,7 @@ impl Scene3D {
                 module: &sh,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                    format: wgpu::TextureFormat::Rgba16Float, // HDR render target
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -730,7 +802,7 @@ impl Scene3D {
                 module: &sky_sh,
                 entry_point: Some("fs"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                    format: wgpu::TextureFormat::Rgba16Float, // HDR render target
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -951,9 +1023,94 @@ impl Scene3D {
             ..Default::default()
         });
 
+        // --- Tonemap resolve pipeline (HDR -> sRGB) ---
+        let tonemap_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tonemap_shader"),
+            source: wgpu::ShaderSource::Wgsl(TONEMAP_SHADER.into()),
+        });
+        let tonemap_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tonemap_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let tonemap_pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tonemap_pl"),
+            bind_group_layouts: &[&tonemap_bgl],
+            ..Default::default()
+        });
+        let tonemap_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tonemap_pipe"),
+            layout: Some(&tonemap_pl),
+            vertex: wgpu::VertexState {
+                module: &tonemap_sh,
+                entry_point: Some("vs_tonemap"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &tonemap_sh,
+                entry_point: Some("fs_tonemap"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8UnormSrgb, // final LDR output
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            cache: None,
+            multiview: None,
+        });
+        let tonemap_sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tonemap_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let tonemap_params_ub = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tonemap_params"),
+            size: std::mem::size_of::<TonemapParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
-        let (ct, cv, dv) = Self::make_rt(dev, 800, 600);
+        let (ct, cv, dt, dv) = Self::make_rt(dev, 800, 600);
+        let (hdr_t, hdr_v) = Self::make_hdr_rt(dev, 800, 600);
+        let tonemap_bg = Self::make_tonemap_bg(dev, &tonemap_bgl, &hdr_v, &tonemap_sampler, &tonemap_params_ub);
         let (ba, bva, bb, bvb) = Self::make_bloom_rt(dev, 400, 300);
         let (sct, scv) = Self::make_copy_rt(dev, 800, 600);
         Self {
@@ -969,7 +1126,15 @@ impl Scene3D {
             plane_cnt,
             color_tex: ct,
             color_view: cv,
+            depth_tex: dt,
             depth_view: dv,
+            hdr_tex: hdr_t,
+            hdr_view: hdr_v,
+            tonemap_pipe,
+            tonemap_bgl,
+            tonemap_sampler,
+            tonemap_params_ub,
+            tonemap_bg,
             vw: 800,
             vh: 600,
             sky_pipe,
@@ -1180,7 +1345,7 @@ impl Scene3D {
         d: &wgpu::Device,
         w: u32,
         h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::Texture, wgpu::TextureView) {
         let w = w.max(1);
         let h = h.max(1);
         let c = d.create_texture(&wgpu::TextureDescriptor {
@@ -1201,7 +1366,7 @@ impl Scene3D {
         });
         let cv = c.create_view(&Default::default());
         let dt = d.create_texture(&wgpu::TextureDescriptor {
-            label: None,
+            label: Some("depth"),
             size: wgpu::Extent3d {
                 width: w,
                 height: h,
@@ -1211,10 +1376,57 @@ impl Scene3D {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        (c, cv, dt.create_view(&Default::default()))
+        let dv = dt.create_view(&Default::default());
+        (c, cv, dt, dv)
+    }
+    fn make_hdr_rt(d: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+        let w = w.max(1);
+        let h = h.max(1);
+        let t = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hdr_color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let v = t.create_view(&Default::default());
+        (t, v)
+    }
+    fn make_tonemap_bg(
+        d: &wgpu::Device,
+        bgl: &wgpu::BindGroupLayout,
+        hdr_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        params_ub: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tonemap_bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(hdr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params_ub.as_entire_binding(),
+                },
+            ],
+        })
     }
     fn make_bloom_rt(
         d: &wgpu::Device,
@@ -1273,12 +1485,19 @@ impl Scene3D {
     }
     fn resize(&mut self, d: &wgpu::Device, w: u32, h: u32) {
         if w > 0 && h > 0 && (w != self.vw || h != self.vh) {
-            let (c, v, dv) = Self::make_rt(d, w, h);
+            let (c, v, dt, dv) = Self::make_rt(d, w, h);
             self.color_tex = c;
             self.color_view = v;
+            self.depth_tex = dt;
             self.depth_view = dv;
             self.vw = w;
             self.vh = h;
+            // Resize HDR intermediate buffer
+            let (hdr_t, hdr_v) = Self::make_hdr_rt(d, w, h);
+            self.hdr_tex = hdr_t;
+            self.hdr_view = hdr_v;
+            // Rebuild tonemap bind group (references HDR texture view)
+            self.tonemap_bg = Self::make_tonemap_bg(d, &self.tonemap_bgl, &self.hdr_view, &self.tonemap_sampler, &self.tonemap_params_ub);
             // Resize bloom textures (half-res)
             let (ba, bva, bb, bvb) = Self::make_bloom_rt(d, w / 2, h / 2);
             self.bloom_tex_a = ba;
@@ -1596,13 +1815,13 @@ impl Scene3D {
         }
 
         // =====================================================================
-        // Pass 2: SKY — fullscreen triangle, color only, no depth
+        // Pass 2: SKY — fullscreen triangle into HDR buffer, color only, no depth
         // =====================================================================
         {
             let mut sky_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sky_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.color_view,
+                    view: &self.hdr_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -1644,13 +1863,13 @@ impl Scene3D {
         });
 
         // =====================================================================
-        // Pass 3: SCENE — PBR geometry on top of sky, with shadow mapping
+        // Pass 3: SCENE — PBR geometry on top of sky (HDR buffer), with shadow mapping
         // =====================================================================
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.color_view,
+                    view: &self.hdr_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load, // preserve sky
@@ -1787,6 +2006,37 @@ impl Scene3D {
                 pass.set_index_buffer(chunk.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
+        }
+
+        // =====================================================================
+        // Pass 3.5: TONEMAP RESOLVE — HDR (Rgba16Float) -> LDR (Bgra8UnormSrgb)
+        // =====================================================================
+        {
+            let tonemap_params = TonemapParams {
+                exposure: 1.0,
+                gamma: 2.2,
+                operator: 0, // ACES filmic
+                _pad: 0,
+            };
+            q.write_buffer(&self.tonemap_params_ub, 0, bytemuck::bytes_of(&tonemap_params));
+
+            let mut tonemap_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tonemap_resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            tonemap_pass.set_pipeline(&self.tonemap_pipe);
+            tonemap_pass.set_bind_group(0, &self.tonemap_bg, &[]);
+            tonemap_pass.draw(0..3, 0..1); // fullscreen triangle
         }
 
         // =====================================================================
