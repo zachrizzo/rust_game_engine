@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use crate::bloom::BloomConfig;
 use crate::gtao::GtaoConfig;
 use crate::ibl::IblConfig;
+use crate::ssr::SsrConfig;
 use crate::taa::TaaConfig;
 use crate::tonemap::ToneMapConfig;
+use crate::volumetric_fog::VolumetricFogConfig;
 
 /// Master configuration for the entire post-processing stack.
 ///
@@ -26,6 +28,12 @@ pub struct PostProcessConfig {
     /// Temporal Anti-Aliasing settings.
     #[serde(default)]
     pub taa: TaaConfig,
+    /// Screen-Space Reflections settings.
+    #[serde(default)]
+    pub ssr: SsrConfig,
+    /// Volumetric fog / god rays settings.
+    #[serde(default)]
+    pub volumetric_fog: VolumetricFogConfig,
     /// Master switch – disables the entire post-processing stack.
     pub enabled: bool,
 }
@@ -38,6 +46,8 @@ impl Default for PostProcessConfig {
             tonemap: ToneMapConfig::default(),
             ibl: IblConfig::default(),
             taa: TaaConfig::default(),
+            ssr: SsrConfig::default(),
+            volumetric_fog: VolumetricFogConfig::default(),
             enabled: true,
         }
     }
@@ -66,6 +76,10 @@ mod tests {
                 slices: 8,
                 steps: 8,
                 half_res: false,
+                temporal_enabled: true,
+                temporal_blend: 0.85,
+                multi_bounce: true,
+                bilateral_upsample: false,
             },
             bloom: BloomConfig {
                 threshold: 0.5,
@@ -79,6 +93,8 @@ mod tests {
             },
             ibl: IblConfig::default(),
             taa: TaaConfig::default(),
+            ssr: SsrConfig::default(),
+            volumetric_fog: VolumetricFogConfig::default(),
             enabled: false,
         };
         let serialized = ron::to_string(&cfg).expect("serialize");
