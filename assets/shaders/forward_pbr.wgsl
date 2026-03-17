@@ -37,6 +37,7 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) color: vec3<f32>,
 };
 
 struct VertexOutput {
@@ -44,6 +45,7 @@ struct VertexOutput {
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) vert_color: vec3<f32>,
 };
 
 // ---------- Cook-Torrance BRDF ----------
@@ -82,6 +84,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.world_pos = world_pos;
     out.world_normal = world_normal;
     out.uv = in.uv;
+    out.vert_color = in.color;
     return out;
 }
 
@@ -96,7 +99,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let metallic = object.material_params.x;
     let roughness = clamp(object.material_params.y, 0.04, 1.0);
-    let albedo = object.base_color.rgb;
+    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
 
     let NdotL = max(dot(N, L), 0.0);
     let NdotV = max(dot(N, V), 0.001);
@@ -141,7 +144,7 @@ fn fs_main_shadowed(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let metallic = object.material_params.x;
     let roughness = clamp(object.material_params.y, 0.04, 1.0);
-    let albedo = object.base_color.rgb;
+    let albedo = select(object.base_color.rgb, in.vert_color, length(in.vert_color) > 0.01);
 
     let NdotL = max(dot(N, L), 0.0);
     let NdotV = max(dot(N, V), 0.001);
