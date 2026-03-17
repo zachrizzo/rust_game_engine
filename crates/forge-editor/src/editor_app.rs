@@ -22,15 +22,19 @@ use forge_math::Transform;
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
+use forge_terrain::voxel::physics::VoxelPhysicsState;
 use forge_terrain::voxel::world::VoxelWorld;
-use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
+use forge_terrain::{VoxelWorldSettings, VOXEL_WORLD_ENTITY_NAME};
 
 /// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
 pub struct VoxelWorldResource {
+    pub generation: u64,
     pub settings: VoxelWorldSettings,
     pub voxel_world: VoxelWorld,
     /// Pre-computed meshes keyed by chunk position.
     pub chunk_meshes: HashMap<glam::IVec3, ChunkMesh>,
+    /// Runtime state for voxel physics simulation.
+    pub physics_state: VoxelPhysicsState,
 }
 
 /// Deferred actions that need to happen outside the UI frame.
@@ -221,6 +225,10 @@ impl EditorApp {
     }
 
     fn rebuild_voxel_world_resource(world: &mut World, settings: &VoxelWorldSettings) {
+        let generation = world
+            .resource::<VoxelWorldResource>()
+            .map(|resource| resource.generation.saturating_add(1))
+            .unwrap_or(1);
         let voxel_world = VoxelWorld::from_settings(settings);
         let chunk_positions: Vec<glam::IVec3> = voxel_world.chunks.keys().copied().collect();
         let mut chunk_meshes = HashMap::new();
@@ -234,9 +242,11 @@ impl EditorApp {
         }
 
         world.insert_resource(VoxelWorldResource {
+            generation,
             settings: settings.clone(),
             voxel_world,
             chunk_meshes,
+            physics_state: VoxelPhysicsState::new(),
         });
     }
 
@@ -628,11 +638,8 @@ impl EditorApp {
         }
 
         let settings = self.persist_world_panel_to_world(world);
-        let should_rebuild = self.world_panel.generate_requested
-            || world
-                .resource::<VoxelWorldResource>()
-                .map(|resource| resource.settings != settings)
-                .unwrap_or(true);
+        let should_rebuild =
+            self.world_panel.generate_requested || world.resource::<VoxelWorldResource>().is_none();
         if should_rebuild {
             Self::rebuild_voxel_world_resource(world, &settings);
             self.world_panel.generate_requested = false;
@@ -649,6 +656,40 @@ impl EditorApp {
                     mesh_count,
                     total_verts
                 );
+            }
+        }
+
+        // Tick voxel physics if enabled
+        if let Some(resource) = world.resource_mut::<VoxelWorldResource>() {
+            if resource.settings.physics.enabled {
+                let config = resource.settings.physics.clone();
+                let vw = &resource.voxel_world;
+                let getter = |pos: glam::IVec3| -> forge_terrain::voxel::Voxel {
+                    vw.get_voxel(pos.x, pos.y, pos.z)
+                };
+                let mut pending_sets: Vec<(glam::IVec3, forge_terrain::voxel::Voxel)> = Vec::new();
+                let mut setter = |pos: glam::IVec3, v: forge_terrain::voxel::Voxel| {
+                    pending_sets.push((pos, v));
+                };
+                resource.physics_state.tick(&config, &getter, &mut setter);
+                // Apply pending voxel writes
+                for (pos, v) in pending_sets {
+                    resource.voxel_world.set_voxel(pos.x, pos.y, pos.z, v);
+                }
+                // Remesh dirty chunks
+                let dirty_chunks = resource.physics_state.take_dirty_chunks();
+                for chunk_pos in dirty_chunks {
+                    if let Some(mesh) = resource.voxel_world.mesh_chunk(&chunk_pos) {
+                        if !mesh.vertices.is_empty() {
+                            resource.chunk_meshes.insert(chunk_pos, mesh);
+                        } else {
+                            resource.chunk_meshes.remove(&chunk_pos);
+                        }
+                    }
+                }
+                if !resource.chunk_meshes.is_empty() {
+                    resource.generation = resource.generation.wrapping_add(1);
+                }
             }
         }
 
