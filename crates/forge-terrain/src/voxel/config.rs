@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::lod::VoxelLodConfig;
 use super::tree::TreeConfig;
 
 /// Physical world-space span of a chunk edge (meters/units).
@@ -150,6 +151,9 @@ pub struct VoxelWorldConfig {
     /// Smaller values = more voxels = smoother marching cubes.
     /// 0.5 = double resolution, 0.25 = quadruple resolution.
     pub voxel_scale: f32,
+    /// Level-of-detail configuration for distance-based chunk resolution.
+    #[serde(default)]
+    pub lod: VoxelLodConfig,
 }
 
 impl VoxelWorldConfig {
@@ -186,6 +190,7 @@ impl Default for VoxelWorldConfig {
             meshing_mode: MeshingMode::Blocky,
             world_gen: WorldGenConfig::default(),
             voxel_scale: 1.0,
+            lod: VoxelLodConfig::default(),
         }
     }
 }

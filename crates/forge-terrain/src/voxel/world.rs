@@ -230,6 +230,35 @@ impl VoxelWorld {
 
         Some(mesh)
     }
+
+    /// Mesh a chunk at a reduced level of detail. `lod_divisor` of 1 means full
+    /// resolution (equivalent to `mesh_chunk`), 2 means half, 4 means quarter, etc.
+    pub fn mesh_chunk_lod(&self, chunk_pos: &glam::IVec3, lod_divisor: u32) -> Option<ChunkMesh> {
+        let chunk = self.chunks.get(chunk_pos)?;
+        if lod_divisor <= 1 {
+            return self.mesh_chunk(chunk_pos);
+        }
+
+        let downsampled = chunk.downsample(lod_divisor as usize);
+        let vs = self.config.effective_voxel_scale() * lod_divisor as f32;
+        let mesh = match self.config.meshing_mode {
+            MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
+                &downsampled,
+                &self.materials,
+                |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                vs,
+            ),
+            MeshingMode::MarchingCubes => {
+                super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
+                    &downsampled,
+                    &self.materials,
+                    |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                    vs,
+                )
+            }
+        };
+        Some(mesh)
+    }
 }
 
 #[cfg(test)]
@@ -388,5 +417,60 @@ mod tests {
         let world = VoxelWorld::from_settings(&settings);
         let voxel = world.get_voxel(1, 2, 3);
         assert_eq!(voxel.material, VoxelMaterialId::LAVA);
+    }
+
+    #[test]
+    fn test_mesh_chunk_lod_1_same_as_mesh_chunk() {
+        let config = VoxelWorldConfig {
+            chunk_load_radius: 0,
+            meshing_mode: MeshingMode::Blocky,
+            ..Default::default()
+        };
+        let mut world = VoxelWorld::new(config);
+        world.generate_terrain();
+
+        for pos in world.chunks.keys().cloned().collect::<Vec<_>>() {
+            let mesh_regular = world.mesh_chunk(&pos);
+            let mesh_lod1 = world.mesh_chunk_lod(&pos, 1);
+            match (mesh_regular, mesh_lod1) {
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.vertices.len(), b.vertices.len());
+                    assert_eq!(a.indices.len(), b.indices.len());
+                }
+                (None, None) => {}
+                _ => panic!("mesh_chunk and mesh_chunk_lod(1) should return the same Option variant"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_mesh_chunk_lod_2_produces_fewer_total_vertices() {
+        let config = VoxelWorldConfig {
+            chunk_load_radius: 1,
+            meshing_mode: MeshingMode::Blocky,
+            ..Default::default()
+        };
+        let mut world = VoxelWorld::new(config);
+        world.generate_terrain();
+
+        let mut total_full: usize = 0;
+        let mut total_lod2: usize = 0;
+        let positions: Vec<_> = world.chunks.keys().cloned().collect();
+        for pos in &positions {
+            if let Some(mesh_full) = world.mesh_chunk_lod(pos, 1) {
+                total_full += mesh_full.vertices.len();
+            }
+            if let Some(mesh_lod2) = world.mesh_chunk_lod(pos, 2) {
+                total_lod2 += mesh_lod2.vertices.len();
+            }
+        }
+        assert!(total_full > 0, "Full LOD should produce some vertices");
+        assert!(total_lod2 > 0, "LOD 2 should produce some vertices");
+        assert!(
+            total_lod2 < total_full,
+            "Total LOD 2 vertices ({}) should be fewer than full LOD ({})",
+            total_lod2,
+            total_full
+        );
     }
 }

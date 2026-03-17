@@ -2,6 +2,7 @@ use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
 
 use super::config::{CHUNK_WORLD_SPAN, MeshingMode, VoxelWorldConfig, WorldGenConfig};
+use super::lod::VoxelLodConfig;
 use super::physics::VoxelPhysicsConfig;
 use super::{VoxelMaterial, default_materials};
 
@@ -83,6 +84,7 @@ impl VoxelWorldSettings {
             meshing_mode: self.meshing_mode,
             world_gen,
             voxel_scale: self.effective_voxel_scale(),
+            lod: VoxelLodConfig::default(),
         }
     }
 

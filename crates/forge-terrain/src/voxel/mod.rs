@@ -1,6 +1,7 @@
 pub mod chunk;
 pub mod config;
 pub mod generation;
+pub mod lod;
 pub mod meshing_blocky;
 pub mod meshing_marching_cubes;
 pub mod physics;

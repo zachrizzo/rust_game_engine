@@ -53,6 +53,28 @@ impl VoxelChunk {
             self.mesh_dirty = true;
         }
     }
+
+    /// Create a lower-resolution version of this chunk by sampling density
+    /// in blocks of `factor x factor x factor` voxels.
+    pub fn downsample(&self, factor: usize) -> VoxelChunk {
+        let factor = factor.max(1);
+        let new_res = (self.resolution() / factor).max(2);
+        let mut downsampled = VoxelChunk::with_resolution(self.position, new_res);
+
+        for dx in 0..new_res {
+            for dy in 0..new_res {
+                for dz in 0..new_res {
+                    // Sample the center of each block
+                    let sx = (dx * factor + factor / 2).min(self.resolution() - 1);
+                    let sy = (dy * factor + factor / 2).min(self.resolution() - 1);
+                    let sz = (dz * factor + factor / 2).min(self.resolution() - 1);
+                    let voxel = self.get_voxel(sx, sy, sz);
+                    downsampled.set_voxel(dx, dy, dz, voxel);
+                }
+            }
+        }
+        downsampled
+    }
 }
 
 pub struct ChunkMesh {
@@ -75,6 +97,7 @@ pub struct VoxelVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 3],
+    pub material_id: u32,
 }
 
 #[cfg(test)]
@@ -129,5 +152,41 @@ mod tests {
         chunk.set_voxel(7, 7, 7, dirt);
         assert_eq!(chunk.get_voxel(7, 7, 7).material, VoxelMaterialId::DIRT);
         assert!(chunk.get_voxel(8, 7, 7).is_air());
+    }
+
+    #[test]
+    fn test_downsample_by_two_halves_resolution() {
+        let chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 16);
+        let downsampled = chunk.downsample(2);
+        assert_eq!(downsampled.resolution(), 8);
+    }
+
+    #[test]
+    fn test_downsample_preserves_center_voxel() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 16);
+        // Set a stone voxel at (5, 5, 5)
+        let stone = Voxel::solid(VoxelMaterialId::STONE);
+        chunk.set_voxel(5, 5, 5, stone);
+
+        let downsampled = chunk.downsample(2);
+        // With factor=2, downsampled voxel (2,2,2) samples from (2*2+1, 2*2+1, 2*2+1) = (5,5,5)
+        let v = downsampled.get_voxel(2, 2, 2);
+        assert_eq!(v.material, VoxelMaterialId::STONE);
+        assert_eq!(v.density, 1.0);
+    }
+
+    #[test]
+    fn test_downsample_factor_one_keeps_resolution() {
+        let chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 16);
+        let downsampled = chunk.downsample(1);
+        assert_eq!(downsampled.resolution(), 16);
+    }
+
+    #[test]
+    fn test_downsample_minimum_resolution_is_two() {
+        let chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 4);
+        // factor 8 would give 4/8=0 but we clamp to 2
+        let downsampled = chunk.downsample(8);
+        assert_eq!(downsampled.resolution(), 2);
     }
 }
