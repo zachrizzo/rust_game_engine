@@ -2,6 +2,7 @@ use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
 
 use super::config::{CHUNK_WORLD_SPAN, MeshingMode, VoxelWorldConfig, WorldGenConfig};
+use super::physics::VoxelPhysicsConfig;
 use super::{VoxelMaterial, default_materials};
 
 pub const VOXEL_WORLD_ENTITY_NAME: &str = "Voxel World";
@@ -39,6 +40,8 @@ pub struct VoxelWorldSettings {
     pub world_gen: WorldGenConfig,
     pub materials: Vec<VoxelMaterial>,
     pub edits: Vec<VoxelEditOp>,
+    #[serde(default)]
+    pub physics: VoxelPhysicsConfig,
 }
 
 impl Component for VoxelWorldSettings {}
@@ -54,6 +57,7 @@ impl Default for VoxelWorldSettings {
             world_gen: config.world_gen,
             materials: default_materials(),
             edits: Vec::new(),
+            physics: VoxelPhysicsConfig::default(),
         }
     }
 }
