@@ -2925,6 +2925,13 @@ impl App {
         // TASK 2: Run physics update system
         forge_physics::physics_update_system(&mut self.world);
 
+        // NOTE: Voxel physics tick (structural collapse, sand-falling) is handled
+        // inside EditorApp::process_deferred() which runs above.  The physics state
+        // lives inside VoxelWorldResource.physics_state and is automatically reset
+        // when the voxel world is rebuilt (rebuild_voxel_world_resource creates a
+        // fresh VoxelPhysicsState).  Dirty chunks are remeshed in-place and the
+        // generation counter is bumped so sync_voxel_chunk_cache picks up changes.
+
         let (Some(w), Some(g)) = (self.win.as_ref(), self.gpu.as_ref()) else {
             return;
         };

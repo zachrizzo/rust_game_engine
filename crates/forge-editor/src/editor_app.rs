@@ -241,6 +241,10 @@ impl EditorApp {
             }
         }
 
+        // A fresh VoxelPhysicsState is created here, which effectively resets
+        // any in-flight falling voxels, dirty queues, and tick counters from
+        // the previous world.  The frame loop in forge-editor-bin/src/main.rs
+        // accesses this physics_state each frame for the voxel physics tick.
         world.insert_resource(VoxelWorldResource {
             generation,
             settings: settings.clone(),
@@ -676,18 +680,18 @@ impl EditorApp {
                 for (pos, v) in pending_sets {
                     resource.voxel_world.set_voxel(pos.x, pos.y, pos.z, v);
                 }
-                // Remesh dirty chunks
+                // Remesh dirty chunks and bump generation so the GPU cache is re-synced
                 let dirty_chunks = resource.physics_state.take_dirty_chunks();
-                for chunk_pos in dirty_chunks {
-                    if let Some(mesh) = resource.voxel_world.mesh_chunk(&chunk_pos) {
-                        if !mesh.vertices.is_empty() {
-                            resource.chunk_meshes.insert(chunk_pos, mesh);
-                        } else {
-                            resource.chunk_meshes.remove(&chunk_pos);
+                if !dirty_chunks.is_empty() {
+                    for chunk_pos in dirty_chunks {
+                        if let Some(mesh) = resource.voxel_world.mesh_chunk(&chunk_pos) {
+                            if !mesh.vertices.is_empty() {
+                                resource.chunk_meshes.insert(chunk_pos, mesh);
+                            } else {
+                                resource.chunk_meshes.remove(&chunk_pos);
+                            }
                         }
                     }
-                }
-                if !resource.chunk_meshes.is_empty() {
                     resource.generation = resource.generation.wrapping_add(1);
                 }
             }
