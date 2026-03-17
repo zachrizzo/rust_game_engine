@@ -159,8 +159,6 @@ const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
     vec2(0.14383161, -0.14100790),
 );
 
-// PCSS soft shadow: 16-sample Poisson disk with distance-based filter radius.
-// Shadows are sharp near contact and softer at distance from the occluder.
 fn calc_shadow(world_pos: vec3<f32>) -> f32 {
     let light_clip = frame.light_view_proj * vec4<f32>(world_pos, 1.0);
     let light_ndc = light_clip.xyz / light_clip.w;
@@ -171,8 +169,6 @@ fn calc_shadow(world_pos: vec3<f32>) -> f32 {
         return 1.0;
     }
 
-    // Soft shadow radius scales with depth: larger depth = farther from
-    // light = wider penumbra. light_size controls apparent source size.
     let light_size = 0.02;
     let filter_radius = light_size * max(depth, 0.001);
     let bias = 0.002;
@@ -204,8 +200,6 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let N_geom = normalize(in.world_normal);
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
-    let L = normalize(-frame.light_dir.xyz);
-    let H = normalize(L + V);
     let mat = materials[in.material_id];
 
     var albedo: vec3<f32>;
@@ -237,39 +231,106 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     roughness = clamp(roughness, 0.04, 1.0);
 
-    let NdotL = max(dot(N, L), 0.0);
     let NdotV = max(dot(N, V), 0.001);
-    let NdotH = max(dot(N, H), 0.0);
-    let HdotV = max(dot(H, V), 0.0);
 
     let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-    let D = D_GGX(NdotH, roughness);
-    let F = F_Schlick(HdotV, F0);
-    let G = G_SmithGGX(NdotV, NdotL, roughness);
+    // Accumulated outgoing radiance from all lights
+    var lo = vec3<f32>(0.0, 0.0, 0.0);
 
-    let numerator = D * G;
-    let denominator = max(4.0 * NdotV * NdotL, 0.001);
-    let specular_brdf = vec3<f32>(numerator / denominator) * F;
+    // Directional light (from FrameUniforms, with shadow mapping)
+    {
+        let L = normalize(-frame.light_dir.xyz);
+        let H = normalize(L + V);
+        let NdotL = max(dot(N, L), 0.0);
+        let NdotH = max(dot(N, H), 0.0);
+        let HdotV = max(dot(H, V), 0.0);
 
-    let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
-    let diffuse_brdf = kD * albedo / PI;
+        let D = D_GGX(NdotH, roughness);
+        let F = F_Schlick(HdotV, F0);
+        let G = G_SmithGGX(NdotV, NdotL, roughness);
 
-    let shadow = calc_shadow(in.world_pos);
+        let numerator = D * G;
+        let denominator = max(4.0 * NdotV * NdotL, 0.001);
+        let specular_brdf = vec3<f32>(numerator / denominator) * F;
 
-    let radiance = frame.light_color.rgb * frame.light_color.a;
-    let direct = (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
+        let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+        let diffuse_brdf = kD * albedo / PI;
 
-    // --- IBL ambient (image-based lighting) --------------------------------
-    // ambient.w carries the IBL intensity (0 = disabled, use flat ambient).
+        let shadow = calc_shadow(in.world_pos);
+        let radiance = frame.light_color.rgb * frame.light_color.a;
+        lo += (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
+    }
+
+    // Point lights from storage buffer
+    let dir_count = light_buffer.header.dir_count;
+    let point_count = light_buffer.header.point_count;
+    let spot_count = light_buffer.header.spot_count;
+
+    for (var li: u32 = dir_count; li < dir_count + point_count; li++) {
+        let light = light_buffer.lights[li];
+        let light_vec = light.position_range.xyz - in.world_pos;
+        let dist = length(light_vec);
+        let range = light.position_range.w;
+        if dist > range { continue; }
+
+        let L = light_vec / dist;
+        let d_over_r = dist / range;
+        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
+        let attenuation = atten * atten * light.color_intensity.w;
+
+        let H = normalize(L + V);
+        let NdotL_p = max(dot(N, L), 0.0);
+        let NdotH_p = max(dot(N, H), 0.0);
+        let HdotV_p = max(dot(H, V), 0.0);
+
+        let D_p = D_GGX(NdotH_p, roughness);
+        let F_p = F_Schlick(HdotV_p, F0);
+        let G_p = G_SmithGGX(NdotV, NdotL_p, roughness);
+        let spec_p = vec3<f32>(D_p * G_p / max(4.0 * NdotV * NdotL_p, 0.001)) * F_p;
+        let kD_p = (vec3<f32>(1.0) - F_p) * (1.0 - metallic);
+
+        lo += (kD_p * albedo / PI + spec_p) * light.color_intensity.rgb * attenuation * NdotL_p;
+    }
+
+    // Spot lights from storage buffer
+    for (var li: u32 = dir_count + point_count; li < dir_count + point_count + spot_count; li++) {
+        let light = light_buffer.lights[li];
+        let light_vec = light.position_range.xyz - in.world_pos;
+        let dist = length(light_vec);
+        let range = light.position_range.w;
+        if dist > range { continue; }
+
+        let L = light_vec / dist;
+        let cos_angle = dot(-L, normalize(light.direction_type.xyz));
+        let cone = smoothstep(light.spot_params.y, light.spot_params.x, cos_angle);
+        if cone <= 0.0 { continue; }
+
+        let d_over_r = dist / range;
+        let atten = saturate(1.0 - d_over_r * d_over_r * d_over_r * d_over_r);
+        let attenuation = atten * atten * cone * light.color_intensity.w;
+
+        let H = normalize(L + V);
+        let NdotL_s = max(dot(N, L), 0.0);
+        let NdotH_s = max(dot(N, H), 0.0);
+        let HdotV_s = max(dot(H, V), 0.0);
+
+        let D_s = D_GGX(NdotH_s, roughness);
+        let F_s = F_Schlick(HdotV_s, F0);
+        let G_s = G_SmithGGX(NdotV, NdotL_s, roughness);
+        let spec_s = vec3<f32>(D_s * G_s / max(4.0 * NdotV * NdotL_s, 0.001)) * F_s;
+        let kD_s = (vec3<f32>(1.0) - F_s) * (1.0 - metallic);
+
+        lo += (kD_s * albedo / PI + spec_s) * light.color_intensity.rgb * attenuation * NdotL_s;
+    }
+
+    // IBL ambient (image-based lighting)
     let ibl_intensity = frame.ambient.w;
 
-    // IBL diffuse: irradiance cubemap lookup
     let irradiance = textureSample(irradiance_map, ibl_sampler, N).rgb;
     let kD_ibl = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
     let diffuse_ibl = kD_ibl * albedo * irradiance;
 
-    // IBL specular: prefiltered environment map + BRDF LUT
     let R = reflect(-V, N);
     let prefiltered = textureSampleLevel(prefiltered_map, ibl_sampler, R, roughness * 4.0).rgb;
     let brdf_val = textureSample(brdf_lut, ibl_sampler, vec2<f32>(NdotV, roughness)).rg;
@@ -277,15 +338,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let ambient_ibl = (diffuse_ibl + specular_ibl) * ibl_intensity;
 
-    // Flat ambient fallback (used when ibl_intensity == 0 or as a complement)
     let flat_ambient = frame.ambient.rgb * (1.0 - ibl_intensity) * albedo;
 
     let ambient_color = ambient_ibl + flat_ambient;
 
-    var color = direct + ambient_color;
+    var color = lo + ambient_color;
 
-    let dist = length(frame.camera_pos.xyz - in.world_pos);
-    let fog_factor = 1.0 - exp(-dist * 0.005);
+    let fog_dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_factor = 1.0 - exp(-fog_dist * 0.005);
     let fog_color = vec3<f32>(0.5, 0.6, 0.8);
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
