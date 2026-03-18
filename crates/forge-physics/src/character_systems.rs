@@ -1,0 +1,361 @@
+//! Character controller movement systems.
+//!
+//! These systems run each frame during play mode, **before** the physics step.
+//! They read the current [`InputState`](forge_input::InputState) and
+//! [`InputMap`](forge_input::InputMap) resources and translate player input
+//! into velocity and rotation changes on entities that carry a
+//! [`CharacterController`] component.
+
+use forge_ecs::{QueryState, World};
+use forge_math::Transform;
+
+use crate::character_controller::{CameraMode, CharacterController};
+use crate::components::Velocity;
+
+/// Snapshot of the input values needed by the character controller.
+///
+/// We extract these from the `InputState` and `InputMap` resources *before*
+/// entering the mutable query so the world borrow is released.
+struct InputSnapshot {
+    mouse_dx: f64,
+    mouse_dy: f64,
+    move_forward: f32,
+    move_right: f32,
+    sprint_pressed: bool,
+    crouch_pressed: bool,
+    jump_just_pressed: bool,
+    toggle_camera_just_pressed: bool,
+}
+
+/// Run the character controller movement system.
+///
+/// Call this each frame during play mode, **before** the physics step.
+/// Reads `InputState` and `InputMap` resources, then updates every entity
+/// that has `CharacterController`, `Transform`, and `Velocity`.
+pub fn character_controller_system(world: &mut World) {
+    // ── 1. Read resources and snapshot input (immutable borrow) ──────────
+    let snapshot = {
+        let input = match world.resource::<forge_input::InputState>() {
+            Some(i) => i,
+            None => return,
+        };
+        let map = match world.resource::<forge_input::InputMap>() {
+            Some(m) => m,
+            None => return,
+        };
+
+        let (mouse_dx, mouse_dy) = input.mouse_delta();
+
+        InputSnapshot {
+            mouse_dx,
+            mouse_dy,
+            move_forward: map.axis_value("MoveForward"),
+            move_right: map.axis_value("MoveRight"),
+            sprint_pressed: map.action_pressed("Sprint"),
+            crouch_pressed: map.action_pressed("Crouch"),
+            jump_just_pressed: map.action_just_pressed("Jump"),
+            toggle_camera_just_pressed: map.action_just_pressed("ToggleCamera"),
+        }
+    };
+
+    let dt = world
+        .resource::<forge_core::Time>()
+        .map(|t| t.delta_seconds())
+        .unwrap_or(1.0 / 60.0);
+
+    // ── 2. Collect entity data we need to mutate ─────────────────────────
+    // We collect entity IDs first, then apply changes per-entity, following
+    // the same borrow-safe pattern used by `physics_update_system`.
+    let entities: Vec<forge_ecs::Entity> = {
+        let mut q = QueryState::<(forge_ecs::Entity, &CharacterController, &Transform, &Velocity)>::new(world);
+        let mut ids = Vec::new();
+        q.for_each(world, |(e, _cc, _t, _v)| {
+            ids.push(e);
+        });
+        ids
+    };
+
+    // ── 3. Update each character controller ──────────────────────────────
+    for entity in entities {
+        // Mouse look
+        if let Some(controller) = world.get_mut::<CharacterController>(entity) {
+            controller.yaw -= snapshot.mouse_dx as f32 * controller.mouse_sensitivity;
+            controller.pitch -= snapshot.mouse_dy as f32 * controller.mouse_sensitivity;
+            let pmin = controller.pitch_min;
+            let pmax = controller.pitch_max;
+            controller.pitch = controller.pitch.clamp(pmin, pmax);
+
+            // Sprint / crouch
+            controller.is_sprinting = snapshot.sprint_pressed;
+            controller.is_crouching = snapshot.crouch_pressed;
+
+            // Camera toggle
+            if snapshot.toggle_camera_just_pressed {
+                controller.camera_mode = match controller.camera_mode {
+                    CameraMode::FirstPerson => CameraMode::ThirdPerson,
+                    CameraMode::ThirdPerson => CameraMode::FirstPerson,
+                };
+            }
+        }
+
+        // Read back controller values we need for velocity / transform math.
+        let (yaw, move_speed, sprint_mult, crouch_mult, air_control, is_grounded, is_sprinting, is_crouching, jump_force) = {
+            match world.get::<CharacterController>(entity) {
+                Some(c) => (
+                    c.yaw,
+                    c.move_speed,
+                    c.sprint_multiplier,
+                    c.crouch_multiplier,
+                    c.air_control,
+                    c.is_grounded,
+                    c.is_sprinting,
+                    c.is_crouching,
+                    c.jump_force,
+                ),
+                None => continue,
+            }
+        };
+
+        // Compute movement direction relative to yaw
+        let yaw_sin = yaw.sin();
+        let yaw_cos = yaw.cos();
+        let forward = glam::Vec3::new(-yaw_sin, 0.0, -yaw_cos);
+        let right = glam::Vec3::new(yaw_cos, 0.0, -yaw_sin);
+
+        let mut move_dir = forward * snapshot.move_forward + right * snapshot.move_right;
+        if move_dir.length_squared() > 0.001 {
+            move_dir = move_dir.normalize();
+        }
+
+        let speed_mult = if is_sprinting {
+            sprint_mult
+        } else if is_crouching {
+            crouch_mult
+        } else {
+            1.0
+        };
+
+        let control_factor = if is_grounded { 1.0 } else { air_control };
+        let target_horizontal = move_dir * move_speed * speed_mult * control_factor;
+
+        // Apply velocity
+        if let Some(velocity) = world.get_mut::<Velocity>(entity) {
+            velocity.linear.x = target_horizontal.x;
+            velocity.linear.z = target_horizontal.z;
+
+            // Jump
+            if is_grounded && snapshot.jump_just_pressed {
+                velocity.linear.y = jump_force;
+            }
+        }
+
+        // Update transform rotation (yaw only; pitch is camera-only)
+        if let Some(transform) = world.get_mut::<Transform>(entity) {
+            transform.rotation = glam::Quat::from_rotation_y(yaw);
+        }
+    }
+
+    // Suppress unused variable warning — dt is available for future
+    // acceleration / deceleration smoothing.
+    let _ = dt;
+}
+
+/// Simple ground detection based on vertical velocity.
+///
+/// A proper implementation would use Rapier raycasts, but this heuristic
+/// works as a starting point: if vertical velocity is near zero, assume
+/// grounded.
+pub fn ground_detection_system(world: &mut World) {
+    // Collect entities with both components.
+    let updates: Vec<(forge_ecs::Entity, bool)> = {
+        let mut q = QueryState::<(forge_ecs::Entity, &CharacterController, &Velocity)>::new(world);
+        let mut results = Vec::new();
+        q.for_each(world, |(entity, _cc, velocity)| {
+            let grounded = velocity.linear.y.abs() < 0.1;
+            results.push((entity, grounded));
+        });
+        results
+    };
+
+    for (entity, grounded) in updates {
+        if let Some(controller) = world.get_mut::<CharacterController>(entity) {
+            controller.is_grounded = grounded;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn character_controller_system_no_panic_on_empty_world() {
+        let mut world = World::new();
+        character_controller_system(&mut world);
+    }
+
+    #[test]
+    fn ground_detection_system_no_panic_on_empty_world() {
+        let mut world = World::new();
+        ground_detection_system(&mut world);
+    }
+
+    #[test]
+    fn character_controller_system_no_panic_with_resources_but_no_entities() {
+        let mut world = World::new();
+        world.insert_resource(forge_input::InputState::new());
+        world.insert_resource(forge_input::default_player_bindings());
+        world.insert_resource(forge_core::Time::new());
+
+        character_controller_system(&mut world);
+    }
+
+    #[test]
+    fn ground_detection_sets_grounded_when_vertical_velocity_near_zero() {
+        let mut world = World::new();
+
+        let entity = world.spawn((
+            CharacterController::default(),
+            Velocity {
+                linear: glam::Vec3::new(1.0, 0.0, 0.0),
+                angular: glam::Vec3::ZERO,
+            },
+        ));
+
+        ground_detection_system(&mut world);
+
+        let cc = world.get::<CharacterController>(entity).unwrap();
+        assert!(cc.is_grounded, "should be grounded when y-velocity is 0");
+    }
+
+    #[test]
+    fn ground_detection_clears_grounded_when_falling() {
+        let mut world = World::new();
+
+        let entity = world.spawn((
+            CharacterController::default(),
+            Velocity {
+                linear: glam::Vec3::new(0.0, -5.0, 0.0),
+                angular: glam::Vec3::ZERO,
+            },
+        ));
+
+        ground_detection_system(&mut world);
+
+        let cc = world.get::<CharacterController>(entity).unwrap();
+        assert!(
+            !cc.is_grounded,
+            "should not be grounded when falling (y-velocity = -5)"
+        );
+    }
+
+    #[test]
+    fn character_controller_system_updates_velocity_from_input() {
+        let mut world = World::new();
+
+        // Set up resources.
+        let mut input = forge_input::InputState::new();
+        let mut map = forge_input::default_player_bindings();
+
+        // Press W to move forward.
+        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
+            forge_input::KeyCode::W,
+        ));
+        map.update(&input);
+
+        world.insert_resource(input);
+        world.insert_resource(map);
+        world.insert_resource(forge_core::Time::new());
+
+        let entity = world.spawn((
+            CharacterController {
+                is_grounded: true,
+                ..Default::default()
+            },
+            Transform::default(),
+            Velocity::default(),
+        ));
+
+        character_controller_system(&mut world);
+
+        let vel = world.get::<Velocity>(entity).unwrap();
+        // Moving forward (W pressed) with default yaw=0 should produce
+        // non-zero velocity in the Z direction (negative Z is forward).
+        assert!(
+            vel.linear.length_squared() > 0.001,
+            "velocity should be non-zero after pressing W: {:?}",
+            vel.linear
+        );
+    }
+
+    #[test]
+    fn character_controller_system_jump_sets_vertical_velocity() {
+        let mut world = World::new();
+
+        let mut input = forge_input::InputState::new();
+        let mut map = forge_input::default_player_bindings();
+
+        // Press Space to jump.
+        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
+            forge_input::KeyCode::Space,
+        ));
+        map.update(&input);
+
+        world.insert_resource(input);
+        world.insert_resource(map);
+        world.insert_resource(forge_core::Time::new());
+
+        let entity = world.spawn((
+            CharacterController {
+                is_grounded: true,
+                ..Default::default()
+            },
+            Transform::default(),
+            Velocity::default(),
+        ));
+
+        character_controller_system(&mut world);
+
+        let vel = world.get::<Velocity>(entity).unwrap();
+        assert!(
+            vel.linear.y > 0.0,
+            "jump should set positive y-velocity, got {}",
+            vel.linear.y
+        );
+    }
+
+    #[test]
+    fn character_controller_system_no_jump_when_airborne() {
+        let mut world = World::new();
+
+        let mut input = forge_input::InputState::new();
+        let mut map = forge_input::default_player_bindings();
+
+        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
+            forge_input::KeyCode::Space,
+        ));
+        map.update(&input);
+
+        world.insert_resource(input);
+        world.insert_resource(map);
+        world.insert_resource(forge_core::Time::new());
+
+        let entity = world.spawn((
+            CharacterController {
+                is_grounded: false,
+                ..Default::default()
+            },
+            Transform::default(),
+            Velocity::default(),
+        ));
+
+        character_controller_system(&mut world);
+
+        let vel = world.get::<Velocity>(entity).unwrap();
+        assert_eq!(
+            vel.linear.y, 0.0,
+            "should not jump when airborne, got y={}",
+            vel.linear.y
+        );
+    }
+}

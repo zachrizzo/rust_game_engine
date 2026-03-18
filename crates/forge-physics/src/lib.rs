@@ -3,11 +3,15 @@
 //! Provides rigid body dynamics, collision detection, and raycasting
 //! powered by the Rapier3D physics engine.
 
+pub mod character_controller;
+pub mod character_systems;
 pub mod components;
 pub mod physics_world;
 pub mod plugin;
 pub mod systems;
 
+pub use character_controller::{CameraMode, CharacterController};
+pub use character_systems::{character_controller_system, ground_detection_system};
 pub use components::{
     Collider, ColliderShape, ExternalForce, ExternalImpulse, RigidBody, RigidBodyType, Velocity,
 };
