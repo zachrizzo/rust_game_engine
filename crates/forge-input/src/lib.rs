@@ -9,6 +9,7 @@
 
 pub mod action;
 pub mod axis;
+pub mod defaults;
 pub mod gamepad;
 pub mod keyboard;
 pub mod map;
@@ -17,6 +18,7 @@ pub mod state;
 
 pub use action::InputAction;
 pub use axis::InputAxis;
+pub use defaults::default_player_bindings;
 pub use gamepad::{GamepadAxis, GamepadButton};
 pub use keyboard::KeyCode;
 pub use map::InputMap;
