@@ -1,5 +1,6 @@
 pub mod chunk;
 pub mod config;
+pub mod distance_field;
 pub mod generation;
 pub mod lod;
 pub mod meshing_blocky;
@@ -9,6 +10,10 @@ pub mod settings;
 pub mod tree;
 pub mod world;
 
+pub use distance_field::{
+    TerrainDistanceFieldBuilder, TerrainDistanceFieldChunk, TerrainDistanceFieldSample,
+    TerrainDistanceFieldVolume,
+};
 pub use physics::{
     VoxelPhysicsConfig, VoxelPhysicsProperties, VoxelPhysicsState, default_physics_for,
 };

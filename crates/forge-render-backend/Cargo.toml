@@ -9,3 +9,4 @@ winit = { workspace = true }
 pollster = "0.4"
 tracing = { workspace = true }
 bytemuck = { workspace = true }
+serde = { workspace = true }

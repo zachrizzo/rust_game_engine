@@ -21,7 +21,14 @@ use crate::tab::EditorTab;
 
 use forge_ecs::World;
 use forge_math::Transform;
-use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
+use forge_physics::{
+    CharacterController, Collider, ColliderShape, RigidBody, RigidBodyType, Velocity,
+};
+use forge_postprocess::PostProcessConfig;
+use forge_renderer::{
+    Camera, DirectionalLight, GameCameraState, MeshRenderer, PointLight, RendererSettings,
+    ShadowConfig, SpotLight,
+};
 use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
 use forge_terrain::voxel::physics::VoxelPhysicsState;
@@ -85,6 +92,11 @@ pub struct EditorApp {
 
     /// Frame time tracking for FPS display.
     pub last_frame_time: std::time::Duration,
+
+    /// Editor camera position/yaw/pitch, set by main.rs each frame so that play mode
+    /// can spawn the player at the current camera location.
+    pub editor_camera_pos: forge_math::Vec3,
+    pub editor_camera_yaw: f32,
 }
 
 impl EditorApp {
@@ -107,6 +119,8 @@ impl EditorApp {
             play_mode: PlayModeState::new(),
             spawner: SceneSpawner::new(),
             last_frame_time: std::time::Duration::ZERO,
+            editor_camera_pos: forge_math::Vec3::ZERO,
+            editor_camera_yaw: 0.0,
         }
     }
 
@@ -217,12 +231,41 @@ impl EditorApp {
         if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
             self.world_panel.sync_from_settings(settings);
         }
+        if let (Some(shadow), Some(post_process), Some(renderer_settings)) = (
+            world.resource::<ShadowConfig>(),
+            world.resource::<PostProcessConfig>(),
+            world.resource::<RendererSettings>(),
+        ) {
+            self.world_panel
+                .sync_rendering_from_resources(shadow, post_process, renderer_settings);
+        }
     }
 
     fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
         let entity = Self::ensure_voxel_world_entity(world);
         let settings = self.world_panel.snapshot_settings();
         world.insert(entity, settings.clone());
+        let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
+        let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
+        let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
+        if let (
+            Some(mut shadow),
+            Some(mut post_process),
+            Some(mut renderer_settings),
+        ) = (
+            shadow_snapshot,
+            post_process_snapshot,
+            renderer_settings_snapshot,
+        ) {
+            self.world_panel.apply_rendering_to_resources(
+                &mut shadow,
+                &mut post_process,
+                &mut renderer_settings,
+            );
+            world.insert_resource(shadow);
+            world.insert_resource(post_process);
+            world.insert_resource(renderer_settings);
+        }
         settings
     }
 
@@ -583,7 +626,49 @@ impl EditorApp {
                 if self.play_mode.mode == PlayMode::Playing {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
-                    tracing::info!("Entered play mode");
+
+                    // Spawn player entity at the editor camera position.
+                    let player = world.spawn(EntityName("Player".into()));
+                    world.insert(
+                        player,
+                        Transform::from_translation(self.editor_camera_pos),
+                    );
+                    world.insert(player, CharacterController {
+                        yaw: self.editor_camera_yaw,
+                        ..Default::default()
+                    });
+                    world.insert(player, RigidBody {
+                        body_type: RigidBodyType::KinematicVelocityBased,
+                        mass: 80.0,
+                        gravity_scale: 1.0,
+                        ..Default::default()
+                    });
+                    world.insert(player, Collider {
+                        shape: ColliderShape::Capsule {
+                            half_height: 0.5,
+                            radius: 0.3,
+                        },
+                        ..Default::default()
+                    });
+                    world.insert(player, Velocity::default());
+                    world.insert(player, Camera {
+                        is_active: true,
+                        ..Camera::default()
+                    });
+                    self.play_mode.player_entity = Some(player);
+
+                    // Insert input resources for the character controller system.
+                    world.insert_resource(forge_input::InputState::new());
+                    world.insert_resource(forge_input::default_player_bindings());
+                    world.insert_resource(forge_core::Time::new());
+                    world.insert_resource(GameCameraState {
+                        active: true,
+                        player_position: self.editor_camera_pos,
+                        yaw: self.editor_camera_yaw,
+                        ..Default::default()
+                    });
+
+                    tracing::info!("Entered play mode — player spawned at {:?}", self.editor_camera_pos);
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
@@ -591,6 +676,9 @@ impl EditorApp {
                 self.selection.clear();
                 world.remove_resource::<forge_physics::PhysicsActive>();
                 world.remove_resource::<forge_scripting::ScriptingActive>();
+                world.remove_resource::<forge_input::InputState>();
+                world.remove_resource::<forge_input::InputMap>();
+                world.remove_resource::<GameCameraState>();
                 tracing::info!("Exited play mode");
             }
         }

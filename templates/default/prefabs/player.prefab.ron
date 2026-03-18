@@ -1,0 +1,64 @@
+// Default player prefab for Forge Engine.
+// Spawn this via the editor "Spawn Player Here" button or AI tooling.
+EntityDescriptor(
+    name: Some("Player"),
+    components: [
+        ComponentDescriptor(
+            type_name: "Transform",
+            data: {
+                "translation": [0.0, 1.0, 0.0],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+            },
+        ),
+        ComponentDescriptor(
+            type_name: "RigidBody",
+            data: {
+                "body_type": "Dynamic",
+                "mass": 70.0,
+                "linear_damping": 0.5,
+                "angular_damping": 0.5,
+                "gravity_scale": 1.0,
+            },
+        ),
+        ComponentDescriptor(
+            type_name: "Collider",
+            data: {
+                "shape": Capsule(
+                    half_height: 0.6,
+                    radius: 0.3,
+                ),
+                "friction": 0.5,
+                "restitution": 0.0,
+                "is_sensor": false,
+            },
+        ),
+        ComponentDescriptor(
+            type_name: "CharacterController",
+            data: {
+                "move_speed": 6.0,
+                "sprint_multiplier": 1.8,
+                "crouch_multiplier": 0.4,
+                "jump_force": 8.0,
+                "air_control": 0.3,
+                "ground_ray_length": 0.15,
+                "max_slope_angle": 45.0,
+                "camera_mode": "FirstPerson",
+                "mouse_sensitivity": 0.003,
+                "pitch_min": -1.5533,
+                "pitch_max": 1.5533,
+                "camera_distance": 5.0,
+                "camera_height_offset": 1.5,
+            },
+        ),
+        ComponentDescriptor(
+            type_name: "Camera",
+            data: {
+                "projection": "Perspective",
+                "is_active": true,
+                "clear_color": [0.1, 0.1, 0.1, 1.0],
+            },
+        ),
+    ],
+    children: [],
+)

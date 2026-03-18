@@ -34,9 +34,35 @@ struct GpuMaterialData {
     metallic: f32,
     roughness: f32,
     texture_scale: f32,
-    has_textures: u32,
+    packed_bits: u32,
+    detail_fade_start: f32,
+    detail_fade_end: f32,
+    emissive_g: f32,
+    emissive_b: f32,
 };
 @group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
+
+const MATERIAL_TEXTURE_MASK: u32 = 0xFFu;
+const MATERIAL_FLAG_CONTRIBUTES_GI: u32 = 1u;
+const MATERIAL_FLAG_RECEIVES_GI: u32 = 2u;
+const MATERIAL_FLAG_RECEIVES_REFLECTIONS: u32 = 4u;
+const MATERIAL_FLAG_EMISSIVE: u32 = 8u;
+
+fn material_texture_bits(mat: GpuMaterialData) -> u32 {
+    return mat.packed_bits & MATERIAL_TEXTURE_MASK;
+}
+
+fn material_surface_flags(mat: GpuMaterialData) -> u32 {
+    return mat.packed_bits >> 8u;
+}
+
+fn material_has_flag(mat: GpuMaterialData, flag: u32) -> bool {
+    return (material_surface_flags(mat) & flag) != 0u;
+}
+
+fn material_emissive(mat: GpuMaterialData) -> vec3<f32> {
+    return vec3<f32>(mat.color.a, mat.emissive_g, mat.emissive_b);
+}
 
 // IBL textures (group 2, bindings 5-8)
 @group(2) @binding(5) var irradiance_map: texture_cube<f32>;

@@ -1,12 +1,18 @@
 //! Command executor — runs EngineCommands against a live ECS World.
 
 use forge_ecs::{Entity, QueryState, World};
+use forge_math::Transform;
+use forge_physics::{
+    CameraMode, CharacterController, Collider, ColliderShape, RigidBody, RigidBodyType, Velocity,
+};
+use forge_renderer::Camera;
 use forge_scene::spawner::EntityName;
 use forge_scripting::ScriptEngine;
 use forge_terrain::voxel::config::MeshingMode;
 use forge_terrain::{
     VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings,
 };
+use glam::Vec3;
 
 use crate::bridge::{EngineCommand, EngineResponse};
 
@@ -213,6 +219,21 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             max_collapses_per_tick,
             tick_interval,
         ),
+        EngineCommand::SpawnPlayer {
+            position,
+            name,
+            camera_mode,
+        } => execute_spawn_player(world, position, name, camera_mode),
+        EngineCommand::TeleportPlayer { name, position } => {
+            execute_teleport_player(world, &name, position)
+        }
+        EngineCommand::SetCharacterProperty {
+            name,
+            property,
+            value,
+        } => execute_set_character_property(world, &name, &property, value),
+        EngineCommand::EnterPlayMode => execute_enter_play_mode(world),
+        EngineCommand::ExitPlayMode => execute_exit_play_mode(world),
     }
 }
 
@@ -677,6 +698,275 @@ fn execute_run_rhai(world: &mut World, code: &str) -> EngineResponse {
         }
         Err(e) => EngineResponse::error("SCRIPT_ERROR", e.to_string()),
     }
+}
+
+// ── SpawnPlayer ──
+
+fn execute_spawn_player(
+    world: &mut World,
+    position: [f32; 3],
+    name: Option<String>,
+    camera_mode: Option<String>,
+) -> EngineResponse {
+    let entity_name = name.unwrap_or_else(|| "Player".to_string());
+
+    let cam_mode = match camera_mode.as_deref() {
+        Some("third_person" | "ThirdPerson") => CameraMode::ThirdPerson,
+        _ => CameraMode::FirstPerson,
+    };
+
+    let entity = world.spawn(EntityName(entity_name.clone()));
+
+    world.insert(
+        entity,
+        Transform {
+            translation: Vec3::new(position[0], position[1], position[2]),
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        CharacterController {
+            camera_mode: cam_mode,
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        RigidBody {
+            body_type: RigidBodyType::Dynamic,
+            mass: 80.0,
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        Collider {
+            shape: ColliderShape::Capsule {
+                half_height: 0.5,
+                radius: 0.3,
+            },
+            ..Default::default()
+        },
+    );
+    world.insert(entity, Velocity::default());
+    world.insert(entity, Camera::default());
+
+    EngineResponse::success(serde_json::json!({
+        "status": "player_spawned",
+        "entity_id": entity.index(),
+        "name": entity_name,
+        "position": position,
+    }))
+}
+
+// ── TeleportPlayer ──
+
+fn execute_teleport_player(
+    world: &mut World,
+    name: &str,
+    position: [f32; 3],
+) -> EngineResponse {
+    let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+    let found: Vec<Entity> = query
+        .collect(world)
+        .into_iter()
+        .filter(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .collect();
+
+    match found.first() {
+        Some(&entity) => {
+            if let Some(transform) = world.get_mut::<Transform>(entity) {
+                transform.translation = Vec3::new(position[0], position[1], position[2]);
+                EngineResponse::success(serde_json::json!({
+                    "status": "player_teleported",
+                    "name": name,
+                    "position": position,
+                }))
+            } else {
+                // Entity exists but has no Transform — add one
+                world.insert(
+                    entity,
+                    Transform {
+                        translation: Vec3::new(position[0], position[1], position[2]),
+                        ..Default::default()
+                    },
+                );
+                EngineResponse::success(serde_json::json!({
+                    "status": "player_teleported",
+                    "name": name,
+                    "position": position,
+                    "note": "Transform component was added",
+                }))
+            }
+        }
+        None => EngineResponse::error_with_suggestion(
+            "ENTITY_NOT_FOUND",
+            format!("No entity named '{}'", name),
+            "Use forge_list_entities to see available entities, or forge_spawn_player to create one.",
+        ),
+    }
+}
+
+// ── SetCharacterProperty ──
+
+fn execute_set_character_property(
+    world: &mut World,
+    name: &str,
+    property: &str,
+    value: serde_json::Value,
+) -> EngineResponse {
+    let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+    let found: Vec<Entity> = query
+        .collect(world)
+        .into_iter()
+        .filter(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .collect();
+
+    let entity = match found.first() {
+        Some(&e) => e,
+        None => {
+            return EngineResponse::error_with_suggestion(
+                "ENTITY_NOT_FOUND",
+                format!("No entity named '{}'", name),
+                "Use forge_list_entities to see available entities.",
+            );
+        }
+    };
+
+    let Some(cc) = world.get_mut::<CharacterController>(entity) else {
+        return EngineResponse::error_with_suggestion(
+            "NO_CHARACTER_CONTROLLER",
+            format!("Entity '{}' has no CharacterController component", name),
+            "Use forge_spawn_player to create a player with a CharacterController.",
+        );
+    };
+
+    match property {
+        "move_speed" => {
+            if let Some(v) = value.as_f64() {
+                cc.move_speed = v as f32;
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "move_speed must be a number");
+            }
+        }
+        "sprint_multiplier" => {
+            if let Some(v) = value.as_f64() {
+                cc.sprint_multiplier = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "sprint_multiplier must be a number",
+                );
+            }
+        }
+        "crouch_multiplier" => {
+            if let Some(v) = value.as_f64() {
+                cc.crouch_multiplier = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "crouch_multiplier must be a number",
+                );
+            }
+        }
+        "jump_force" => {
+            if let Some(v) = value.as_f64() {
+                cc.jump_force = v as f32;
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "jump_force must be a number");
+            }
+        }
+        "air_control" => {
+            if let Some(v) = value.as_f64() {
+                cc.air_control = v as f32;
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "air_control must be a number");
+            }
+        }
+        "mouse_sensitivity" => {
+            if let Some(v) = value.as_f64() {
+                cc.mouse_sensitivity = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "mouse_sensitivity must be a number",
+                );
+            }
+        }
+        "camera_mode" => {
+            if let Some(s) = value.as_str() {
+                cc.camera_mode = match s {
+                    "third_person" | "ThirdPerson" => CameraMode::ThirdPerson,
+                    "first_person" | "FirstPerson" => CameraMode::FirstPerson,
+                    _ => {
+                        return EngineResponse::error_with_suggestion(
+                            "INVALID_VALUE",
+                            format!("Unknown camera mode: '{}'", s),
+                            "Valid modes: 'first_person', 'third_person'",
+                        );
+                    }
+                };
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "camera_mode must be a string");
+            }
+        }
+        "camera_distance" => {
+            if let Some(v) = value.as_f64() {
+                cc.camera_distance = v as f32;
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "camera_distance must be a number");
+            }
+        }
+        "camera_height_offset" => {
+            if let Some(v) = value.as_f64() {
+                cc.camera_height_offset = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "camera_height_offset must be a number",
+                );
+            }
+        }
+        _ => {
+            return EngineResponse::error_with_suggestion(
+                "UNKNOWN_PROPERTY",
+                format!("Unknown CharacterController property: '{}'", property),
+                "Valid properties: move_speed, sprint_multiplier, crouch_multiplier, jump_force, air_control, mouse_sensitivity, camera_mode, camera_distance, camera_height_offset",
+            );
+        }
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "property_set",
+        "entity": name,
+        "property": property,
+        "value": value,
+    }))
+}
+
+// ── Enter/Exit Play Mode ──
+
+fn execute_enter_play_mode(world: &mut World) -> EngineResponse {
+    world.insert_resource(forge_physics::PhysicsActive);
+    world.insert_resource(forge_scripting::ScriptingActive);
+    EngineResponse::success(serde_json::json!({
+        "status": "play_mode_entered",
+        "physics": true,
+        "scripting": true,
+    }))
+}
+
+fn execute_exit_play_mode(world: &mut World) -> EngineResponse {
+    world.remove_resource::<forge_physics::PhysicsActive>();
+    world.remove_resource::<forge_scripting::ScriptingActive>();
+    EngineResponse::success(serde_json::json!({
+        "status": "play_mode_exited",
+        "physics": false,
+        "scripting": false,
+    }))
 }
 
 // ── GetLogs ──

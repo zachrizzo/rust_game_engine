@@ -113,6 +113,22 @@ pub enum EngineCommand {
         max_collapses_per_tick: Option<usize>,
         tick_interval: Option<u32>,
     },
+    SpawnPlayer {
+        position: [f32; 3],
+        name: Option<String>,
+        camera_mode: Option<String>,
+    },
+    TeleportPlayer {
+        name: String,
+        position: [f32; 3],
+    },
+    SetCharacterProperty {
+        name: String,
+        property: String,
+        value: serde_json::Value,
+    },
+    EnterPlayMode,
+    ExitPlayMode,
 }
 
 /// A response from the engine to the MCP server.

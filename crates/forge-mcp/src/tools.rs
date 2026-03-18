@@ -1015,6 +1015,179 @@ impl McpTool for SetVoxelPhysicsTool {
     }
 }
 
+// ── Character / Play-mode tools ──
+
+pub struct SpawnPlayerTool;
+impl McpTool for SpawnPlayerTool {
+    fn name(&self) -> &str {
+        "forge_spawn_player"
+    }
+    fn description(&self) -> &str {
+        "Spawn a playable character entity with CharacterController, RigidBody, Capsule Collider, and Camera at a position."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "position": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Spawn position [x, y, z]"
+                },
+                "name": { "type": "string", "description": "Entity name (default: 'Player')" },
+                "camera_mode": { "type": "string", "description": "Camera mode: 'first_person' or 'third_person' (default: first_person)" }
+            },
+            "required": ["position"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let pos_arr = input
+            .get("position")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: position")?;
+        if pos_arr.len() != 3 {
+            return Err("position must be an array of 3 numbers".to_string());
+        }
+        let position = [
+            pos_arr[0].as_f64().ok_or("position[0] must be number")? as f32,
+            pos_arr[1].as_f64().ok_or("position[1] must be number")? as f32,
+            pos_arr[2].as_f64().ok_or("position[2] must be number")? as f32,
+        ];
+        let name = input.get("name").and_then(|v| v.as_str()).map(String::from);
+        let camera_mode = input
+            .get("camera_mode")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        Ok(EngineCommand::SpawnPlayer {
+            position,
+            name,
+            camera_mode,
+        })
+    }
+}
+
+pub struct TeleportPlayerTool;
+impl McpTool for TeleportPlayerTool {
+    fn name(&self) -> &str {
+        "forge_teleport_player"
+    }
+    fn description(&self) -> &str {
+        "Teleport a player entity to a new position."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name of the player to teleport" },
+                "position": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Target position [x, y, z]"
+                }
+            },
+            "required": ["name", "position"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let pos_arr = input
+            .get("position")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: position")?;
+        if pos_arr.len() != 3 {
+            return Err("position must be an array of 3 numbers".to_string());
+        }
+        let position = [
+            pos_arr[0].as_f64().ok_or("position[0] must be number")? as f32,
+            pos_arr[1].as_f64().ok_or("position[1] must be number")? as f32,
+            pos_arr[2].as_f64().ok_or("position[2] must be number")? as f32,
+        ];
+        Ok(EngineCommand::TeleportPlayer { name, position })
+    }
+}
+
+pub struct SetCharacterPropertyTool;
+impl McpTool for SetCharacterPropertyTool {
+    fn name(&self) -> &str {
+        "forge_set_character_property"
+    }
+    fn description(&self) -> &str {
+        "Update a CharacterController field by entity name. Properties: move_speed, sprint_multiplier, crouch_multiplier, jump_force, air_control, mouse_sensitivity, camera_mode, camera_distance, camera_height_offset."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "property": { "type": "string", "description": "CharacterController field name" },
+                "value": { "description": "New value for the property (number, string, or bool)" }
+            },
+            "required": ["name", "property", "value"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let property = input
+            .get("property")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: property")?
+            .to_string();
+        let value = input
+            .get("value")
+            .cloned()
+            .ok_or("Missing required parameter: value")?;
+        Ok(EngineCommand::SetCharacterProperty {
+            name,
+            property,
+            value,
+        })
+    }
+}
+
+pub struct EnterPlayModeTool;
+impl McpTool for EnterPlayModeTool {
+    fn name(&self) -> &str {
+        "forge_enter_play_mode"
+    }
+    fn description(&self) -> &str {
+        "Enter play mode: activate physics, scripting, and character controllers."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {} })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::EnterPlayMode)
+    }
+}
+
+pub struct ExitPlayModeTool;
+impl McpTool for ExitPlayModeTool {
+    fn name(&self) -> &str {
+        "forge_exit_play_mode"
+    }
+    fn description(&self) -> &str {
+        "Exit play mode: deactivate physics, scripting, and character controllers."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {} })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::ExitPlayMode)
+    }
+}
+
 /// Returns all built-in MCP tools.
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     vec![
@@ -1046,6 +1219,11 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(UpdateVoxelMaterialTool),
         Box::new(SetMeshingModeTool),
         Box::new(SetVoxelPhysicsTool),
+        Box::new(SpawnPlayerTool),
+        Box::new(TeleportPlayerTool),
+        Box::new(SetCharacterPropertyTool),
+        Box::new(EnterPlayModeTool),
+        Box::new(ExitPlayModeTool),
     ]
 }
 

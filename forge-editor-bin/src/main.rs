@@ -9,10 +9,11 @@ use egui_wgpu::wgpu;
 use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
+use forge_physics::CharacterController;
 use forge_renderer::{
-    DirectionalLight, EditorCamera, GizmoAxis, GizmoMode, GizmoState, GpuLight, GridConfig,
-    LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer, PointLight, SpotLight,
-    build_material_data, pick_entity,
+    DirectionalLight, EditorCamera, GameCameraMode, GameCameraState, GizmoAxis, GizmoMode,
+    GizmoState, GpuLight, GridConfig, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer,
+    PointLight, SpotLight, build_material_data, pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -1205,12 +1206,15 @@ impl Scene3D {
                 color: m.color,
                 roughness: m.roughness,
                 metallic: m.metallic,
+                emissive_color: if m.emissive { m.color } else { [0.0; 3] },
+                emissive_intensity: if m.emissive { 1.0 } else { 0.0 },
                 texture_scale: m.texture_scale,
                 albedo_texture: m.albedo_texture.clone(),
                 normal_texture: m.normal_texture.clone(),
                 roughness_metallic_texture: m.roughness_metallic_texture.clone(),
                 detail_fade_start: m.detail_fade_start,
                 detail_fade_end: m.detail_fade_end,
+                material_flags: forge_renderer::MaterialSurfaceFlags::default(),
             })
             .collect();
         let tex_res: u32 = 512;
@@ -2480,12 +2484,15 @@ impl Scene3D {
                 color: m.color,
                 roughness: m.roughness,
                 metallic: m.metallic,
+                emissive_color: if m.emissive { m.color } else { [0.0; 3] },
+                emissive_intensity: if m.emissive { 1.0 } else { 0.0 },
                 texture_scale: m.texture_scale,
                 albedo_texture: m.albedo_texture.clone(),
                 normal_texture: m.normal_texture.clone(),
                 roughness_metallic_texture: m.roughness_metallic_texture.clone(),
                 detail_fade_start: m.detail_fade_start,
                 detail_fade_end: m.detail_fade_end,
+                material_flags: forge_renderer::MaterialSurfaceFlags::default(),
             })
             .collect();
         let tex_res: u32 = 512;
@@ -3823,6 +3830,49 @@ fn mouse_button_id(button: MouseButton) -> Option<u8> {
     }
 }
 
+/// Map a winit KeyCode to a forge_input KeyCode for the play-mode input system.
+fn winit_to_forge_key(code: KeyCode) -> Option<forge_input::KeyCode> {
+    use forge_input::KeyCode as FK;
+    match code {
+        KeyCode::KeyA => Some(FK::A),
+        KeyCode::KeyB => Some(FK::B),
+        KeyCode::KeyC => Some(FK::C),
+        KeyCode::KeyD => Some(FK::D),
+        KeyCode::KeyE => Some(FK::E),
+        KeyCode::KeyF => Some(FK::F),
+        KeyCode::KeyG => Some(FK::G),
+        KeyCode::KeyH => Some(FK::H),
+        KeyCode::KeyI => Some(FK::I),
+        KeyCode::KeyJ => Some(FK::J),
+        KeyCode::KeyK => Some(FK::K),
+        KeyCode::KeyL => Some(FK::L),
+        KeyCode::KeyM => Some(FK::M),
+        KeyCode::KeyN => Some(FK::N),
+        KeyCode::KeyO => Some(FK::O),
+        KeyCode::KeyP => Some(FK::P),
+        KeyCode::KeyQ => Some(FK::Q),
+        KeyCode::KeyR => Some(FK::R),
+        KeyCode::KeyS => Some(FK::S),
+        KeyCode::KeyT => Some(FK::T),
+        KeyCode::KeyU => Some(FK::U),
+        KeyCode::KeyV => Some(FK::V),
+        KeyCode::KeyW => Some(FK::W),
+        KeyCode::KeyX => Some(FK::X),
+        KeyCode::KeyY => Some(FK::Y),
+        KeyCode::KeyZ => Some(FK::Z),
+        KeyCode::Space => Some(FK::Space),
+        KeyCode::ShiftLeft => Some(FK::ShiftLeft),
+        KeyCode::ShiftRight => Some(FK::ShiftRight),
+        KeyCode::ControlLeft => Some(FK::ControlLeft),
+        KeyCode::ControlRight => Some(FK::ControlRight),
+        KeyCode::AltLeft => Some(FK::AltLeft),
+        KeyCode::AltRight => Some(FK::AltRight),
+        KeyCode::Escape => Some(FK::Escape),
+        KeyCode::F5 => Some(FK::F5),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ViewportOverlayState {
     show_grid: bool,
@@ -4465,6 +4515,39 @@ impl ApplicationHandler for App {
             _ => {}
         }
 
+        // Forward input events to the play-mode InputState resource.
+        if self.ed.play_mode.is_playing() {
+            let is_playing = true;
+            match &ev {
+                WindowEvent::KeyboardInput { event, .. } => {
+                    if is_playing {
+                        if let PhysicalKey::Code(code) = event.physical_key {
+                            if let Some(fk) = winit_to_forge_key(code) {
+                                let raw = match event.state {
+                                    ElementState::Pressed => {
+                                        forge_input::state::RawInputEvent::KeyPressed(fk)
+                                    }
+                                    ElementState::Released => {
+                                        forge_input::state::RawInputEvent::KeyReleased(fk)
+                                    }
+                                };
+                                if let Some(input) =
+                                    self.world.resource_mut::<forge_input::InputState>()
+                                {
+                                    input.process_event(&raw);
+                                }
+                            }
+                        }
+                    }
+                }
+                WindowEvent::CursorMoved { .. } => {
+                    // Mouse delta is accumulated in self.mouse_delta above;
+                    // we send it to InputState in the frame() function instead.
+                }
+                _ => {}
+            }
+        }
+
         if let Some(s) = self.es.as_mut() {
             if s.on_window_event(w, &ev).consumed {
                 return;
@@ -4712,16 +4795,48 @@ impl App {
         let left_pressed = left_mouse_down && !self.left_mouse_was_down;
         let left_released = !left_mouse_down && self.left_mouse_was_down;
 
-        self.cam.update(
-            dt,
-            &self.keys_pressed,
-            (self.mouse_delta.0, self.mouse_delta.1),
-            &self.mouse_buttons,
-            self.scroll_delta,
-            viewport_hovered,
-        );
+        let is_playing = self.ed.play_mode.is_playing();
+
+        // Only update editor camera when not in play mode.
+        if !is_playing {
+            self.cam.update(
+                dt,
+                &self.keys_pressed,
+                (self.mouse_delta.0, self.mouse_delta.1),
+                &self.mouse_buttons,
+                self.scroll_delta,
+                viewport_hovered,
+            );
+        }
 
         self.update_viewport_interaction(viewport_hovered, cursor_pos, left_pressed, left_released);
+
+        // Set editor camera position so process_deferred can spawn the player there.
+        self.ed.editor_camera_pos = self.cam.position;
+        self.ed.editor_camera_yaw = self.cam.yaw;
+
+        // During play mode: feed mouse delta and begin_frame on InputState, update InputMap.
+        if is_playing {
+            if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
+                input.begin_frame();
+                input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
+                    dx: self.mouse_delta.0 as f64,
+                    dy: self.mouse_delta.1 as f64,
+                });
+            }
+            // Update InputMap from InputState — take the map out, update, put back.
+            // This avoids holding two resource borrows simultaneously.
+            let mut map_taken: Option<forge_input::InputMap> = None;
+            if let Some(map) = self.world.resource_mut::<forge_input::InputMap>() {
+                map_taken = Some(std::mem::replace(map, forge_input::InputMap::new()));
+            }
+            if let Some(mut map) = map_taken {
+                if let Some(input) = self.world.resource::<forge_input::InputState>() {
+                    map.update(input);
+                }
+                self.world.insert_resource(map);
+            }
+        }
 
         // Reset per-frame input accumulators
         self.mouse_delta = (0.0, 0.0);
@@ -4802,8 +4917,79 @@ impl App {
             }
         }
 
+        // Play mode: run character controller systems BEFORE physics.
+        if self.ed.play_mode.is_playing() {
+            forge_physics::character_controller_system(&mut self.world);
+            forge_physics::ground_detection_system(&mut self.world);
+        }
+
         // TASK 2: Run physics update system
         forge_physics::physics_update_system(&mut self.world);
+
+        // Play mode: bridge CharacterController state to GameCameraState, then
+        // run game_camera_system to position the camera entity.
+        if self.ed.play_mode.is_playing() {
+            if let Some(player) = self.ed.play_mode.player_entity {
+                let cc_data = self.world.get::<CharacterController>(player).map(|cc| {
+                    (
+                        cc.yaw,
+                        cc.pitch,
+                        cc.camera_mode.clone(),
+                        cc.camera_distance,
+                        cc.camera_height_offset,
+                    )
+                });
+                let pos = self
+                    .world
+                    .get::<Transform>(player)
+                    .map(|t| t.translation);
+                if let (Some((yaw, pitch, mode, dist, height_off)), Some(pos)) = (cc_data, pos) {
+                    let cam_mode = match mode {
+                        forge_physics::CameraMode::FirstPerson => GameCameraMode::FirstPerson,
+                        forge_physics::CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
+                    };
+                    if let Some(state) = self.world.resource_mut::<GameCameraState>() {
+                        state.active = true;
+                        state.player_position = pos;
+                        state.yaw = yaw;
+                        state.pitch = pitch;
+                        state.mode = cam_mode;
+                        state.distance = dist;
+                        state.height_offset = height_off;
+                    }
+                }
+            }
+            forge_renderer::game_camera_system(&mut self.world);
+
+            // Override the editor camera position/orientation so the 3D renderer
+            // draws from the game camera's perspective.
+            if let Some(state) = self.world.resource::<GameCameraState>() {
+                let eye = match state.mode {
+                    GameCameraMode::FirstPerson => {
+                        state.player_position
+                            + glam::Vec3::new(0.0, state.eye_height, 0.0)
+                    }
+                    GameCameraMode::ThirdPerson => {
+                        let target = state.player_position
+                            + glam::Vec3::new(0.0, state.height_offset, 0.0);
+                        let rot = glam::Quat::from_rotation_y(state.yaw)
+                            * glam::Quat::from_rotation_x(state.pitch);
+                        target + rot * glam::Vec3::new(0.0, 0.0, state.distance)
+                    }
+                };
+                self.cam.position = eye;
+                self.cam.yaw = state.yaw;
+                self.cam.pitch = state.pitch;
+                // Update focus so view_matrix (look_at_rh) works correctly.
+                let fwd = glam::Vec3::new(
+                    state.yaw.cos() * state.pitch.cos(),
+                    state.pitch.sin(),
+                    state.yaw.sin() * state.pitch.cos(),
+                )
+                .normalize();
+                self.cam.focus = eye + fwd;
+            }
+        }
 
         // NOTE: Voxel physics tick (structural collapse, sand-falling) is handled
         // inside EditorApp::process_deferred() which runs above.  The physics state

@@ -1,13 +1,37 @@
-//! RenderPlugin — registers mesh upload and render systems.
+//! RenderPlugin — registers shared renderer resources and systems.
+
+use forge_app::{App, Plugin};
+use forge_postprocess::PostProcessConfig;
 
 use crate::gpu_mesh::GpuMeshStorage;
-use forge_app::{App, Plugin};
+use crate::renderer::{
+    GlobalIlluminationConfig, ReflectionConfig, RenderConfig, Renderer, RendererSettings,
+};
+use crate::scene_history::RendererSceneHistory;
+use crate::shadows::ShadowConfig;
+use crate::trace_scene::TraceScene;
+use crate::viewport_renderer::RendererViewportOutput;
 
 pub struct RenderPlugin;
 
 impl Plugin for RenderPlugin {
     fn build(&self, app: &mut App) {
+        let render_config = RenderConfig::default();
+
         app.insert_resource(GpuMeshStorage::new());
+        app.insert_resource(Renderer::new(render_config.clone()));
+        app.insert_resource(render_config.clone());
+        app.insert_resource(RendererSettings::default());
+        app.insert_resource(ShadowConfig::default());
+        app.insert_resource(PostProcessConfig::default());
+        app.insert_resource(GlobalIlluminationConfig::default());
+        app.insert_resource(ReflectionConfig::default());
+        app.insert_resource(RendererSceneHistory::default());
+        app.insert_resource(RendererViewportOutput::SurfaceBacked {
+            width: render_config.width,
+            height: render_config.height,
+        });
+        app.insert_resource(TraceScene::default());
 
         // Mesh upload runs before rendering.
         app.add_system_to_stage(

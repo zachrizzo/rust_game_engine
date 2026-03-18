@@ -3,7 +3,7 @@
 use crate::resource::*;
 
 /// A closure that executes a render pass.
-pub type PassExecuteFn = Box<dyn FnOnce(&mut PassContext) + Send>;
+pub type PassExecuteFn = Box<dyn Fn(&mut PassContext) + Send + Sync>;
 
 /// Context provided to a pass's execute closure.
 pub struct PassContext {
@@ -69,7 +69,7 @@ impl<'a> PassBuilder<'a> {
     /// Set the execute closure for this pass.
     pub fn set_execute<F>(&mut self, f: F)
     where
-        F: FnOnce(&mut PassContext) + Send + 'static,
+        F: Fn(&mut PassContext) + Send + Sync + 'static,
     {
         self.graph.passes[self.pass_index].execute = Some(Box::new(f));
     }

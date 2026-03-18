@@ -9,7 +9,7 @@ impl CompiledRenderGraph {
     /// Execute all passes in the compiled graph in topological order.
     ///
     /// Each pass's execute closure is called with a `PassContext` providing
-    /// the pass index and label. Passes are consumed (execute closures are `FnOnce`).
+    /// the pass index and label.
     pub fn execute(&mut self) {
         debug!(
             "Executing render graph ({} passes)",
@@ -30,7 +30,7 @@ impl CompiledRenderGraph {
             }
 
             // Execute the pass closure.
-            if let Some(execute_fn) = pass.execute.take() {
+            if let Some(execute_fn) = pass.execute.as_ref() {
                 trace!("Executing pass '{}'", label);
                 let mut ctx = PassContext {
                     pass_index: pass_idx,

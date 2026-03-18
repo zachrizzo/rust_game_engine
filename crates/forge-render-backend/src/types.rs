@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 /// Opaque handle to a GPU texture.
 #[derive(Debug, Clone)]
 pub struct GpuTexture {
@@ -41,7 +43,7 @@ pub struct GpuBindGroup {
 }
 
 /// Texture format (mirrors wgpu::TextureFormat for key formats).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextureFormat {
     Rgba8Unorm,
     Rgba8UnormSrgb,
@@ -111,7 +113,7 @@ impl TextureFormat {
 }
 
 /// Bitflags for texture usage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextureUsages(u32);
 
 impl TextureUsages {
@@ -152,7 +154,7 @@ impl std::ops::BitOrAssign for TextureUsages {
 }
 
 /// Bitflags for buffer usage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BufferUsages(u32);
 
 impl BufferUsages {
@@ -504,6 +506,115 @@ pub struct SurfaceTexture {
 #[derive(Debug)]
 pub struct CommandBuffer {
     pub inner: wgpu::CommandBuffer,
+}
+
+/// Reported hardware ray-tracing support for a backend.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RayTracingCapabilities {
+    pub supported: bool,
+    pub max_recursion_depth: u32,
+    pub max_geometries_per_blas: u32,
+    pub prefers_hardware: bool,
+}
+
+impl RayTracingCapabilities {
+    pub const fn unsupported() -> Self {
+        Self {
+            supported: false,
+            max_recursion_depth: 0,
+            max_geometries_per_blas: 0,
+            prefers_hardware: false,
+        }
+    }
+}
+
+/// Native ray-tracing acceleration-structure level.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AccelerationStructureLevel {
+    Bottom,
+    Top,
+}
+
+/// Geometry kind used by a BLAS build.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RayTracingGeometryKind {
+    Triangles,
+    Aabbs,
+}
+
+/// One geometry contribution for a BLAS build.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccelerationStructureGeometryDesc {
+    pub geometry_kind: RayTracingGeometryKind,
+    pub vertex_buffer_id: u64,
+    pub index_buffer_id: Option<u64>,
+    pub primitive_count: u32,
+}
+
+/// Backend-neutral acceleration-structure descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccelerationStructureDescriptor {
+    pub label: String,
+    pub level: AccelerationStructureLevel,
+    pub geometries: Vec<AccelerationStructureGeometryDesc>,
+    pub instance_count: u32,
+}
+
+/// Opaque handle to a backend acceleration structure.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GpuAccelerationStructure {
+    pub id: u64,
+    pub desc: AccelerationStructureDescriptor,
+}
+
+/// Build/update mode for acceleration structures.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AccelerationStructureBuildMode {
+    Build,
+    Refit,
+}
+
+/// One acceleration-structure build request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccelerationStructureBuildDesc {
+    pub target_id: u64,
+    pub mode: AccelerationStructureBuildMode,
+    pub scratch_buffer_id: Option<u64>,
+}
+
+/// Backend-neutral ray-tracing pipeline descriptor.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RayTracingPipelineDescriptor {
+    pub label: String,
+    pub ray_generation_entry: String,
+    pub miss_entry: String,
+    pub closest_hit_entry: String,
+    pub max_recursion_depth: u32,
+}
+
+/// Opaque handle to a backend ray-tracing pipeline.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GpuRayTracingPipeline {
+    pub id: u64,
+    pub desc: RayTracingPipelineDescriptor,
+}
+
+/// Backend-neutral RT dispatch request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RayTracingDispatchDesc {
+    pub pipeline_id: u64,
+    pub scene_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+}
+
+/// Logical command recorder for backend RT work scheduling.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RayTracingCommandRecorder {
+    pub label: String,
+    pub build_count: usize,
+    pub dispatch_count: usize,
 }
 
 /// Load operation for a render pass attachment.

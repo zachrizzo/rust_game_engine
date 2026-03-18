@@ -1,5 +1,10 @@
 //! World panel — voxel world authoring UI.
 
+use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
+use forge_renderer::{
+    RendererDebugView, RendererSettings, ShadowConfig as RendererShadowConfig,
+    ShadowQuality as RendererShadowQuality, TracingBackend,
+};
 use forge_terrain::voxel::config::{BiomeConfig, MeshingMode, OreConfig};
 use forge_terrain::voxel::tree::{TreeConfig, TreeSpecies};
 use forge_terrain::{VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings};
@@ -77,7 +82,7 @@ impl ShadowQuality {
 pub enum TonemapOperator {
     Aces,
     Reinhard,
-    Uncharted2,
+    AgX,
     None,
 }
 
@@ -86,8 +91,154 @@ impl TonemapOperator {
         match self {
             Self::Aces => "ACES",
             Self::Reinhard => "Reinhard",
-            Self::Uncharted2 => "Uncharted 2",
+            Self::AgX => "AgX",
             Self::None => "None (Linear)",
+        }
+    }
+}
+
+fn tracing_mode_from_backend(
+    reflection_backend: TracingBackend,
+    gi_backend: TracingBackend,
+) -> TracingMode {
+    use TracingBackend as Backend;
+
+    match (reflection_backend, gi_backend) {
+        (Backend::Hardware, Backend::Hardware) => TracingMode::Hardware,
+        (Backend::Software, Backend::Software) => TracingMode::Software,
+        (Backend::ScreenOnly, Backend::ScreenOnly) => TracingMode::ScreenOnly,
+        _ => TracingMode::Hybrid,
+    }
+}
+
+fn tracing_backend_from_mode(mode: TracingMode) -> TracingBackend {
+    match mode {
+        TracingMode::ScreenOnly => TracingBackend::ScreenOnly,
+        TracingMode::Software => TracingBackend::Software,
+        TracingMode::Hybrid => TracingBackend::Hybrid,
+        TracingMode::Hardware => TracingBackend::Hardware,
+    }
+}
+
+fn lighting_quality_from_renderer(settings: &RendererSettings) -> LightingQualityPreset {
+    match settings.lighting_quality {
+        forge_renderer::LightingQuality::Low => LightingQualityPreset::Low,
+        forge_renderer::LightingQuality::Medium => LightingQualityPreset::Medium,
+        forge_renderer::LightingQuality::High => LightingQualityPreset::High,
+        forge_renderer::LightingQuality::Cinematic => LightingQualityPreset::Cinematic,
+    }
+}
+
+fn lighting_quality_to_renderer(
+    preset: LightingQualityPreset,
+) -> forge_renderer::LightingQuality {
+    match preset {
+        LightingQualityPreset::Low => forge_renderer::LightingQuality::Low,
+        LightingQualityPreset::Medium => forge_renderer::LightingQuality::Medium,
+        LightingQualityPreset::High => forge_renderer::LightingQuality::High,
+        LightingQualityPreset::Cinematic => forge_renderer::LightingQuality::Cinematic,
+    }
+}
+
+fn debug_view_from_renderer(view: RendererDebugView) -> DebugViewMode {
+    match view {
+        RendererDebugView::None => DebugViewMode::None,
+        RendererDebugView::GBufferAlbedo => DebugViewMode::GBufferAlbedo,
+        RendererDebugView::GBufferNormal => DebugViewMode::GBufferNormal,
+        RendererDebugView::GBufferMaterial => DebugViewMode::GBufferMaterial,
+        RendererDebugView::MotionVectors => DebugViewMode::MotionVectors,
+        RendererDebugView::SdfCoverage => DebugViewMode::SdfCoverage,
+        RendererDebugView::TerrainDistance => DebugViewMode::TerrainDistance,
+        RendererDebugView::SurfaceCache => DebugViewMode::SurfaceCache,
+        RendererDebugView::RadianceCache => DebugViewMode::RadianceCache,
+        RendererDebugView::ReflectionConfidence => DebugViewMode::ReflectionConfidence,
+        RendererDebugView::TraceSource => DebugViewMode::TraceSource,
+    }
+}
+
+fn debug_view_to_renderer(view: DebugViewMode) -> RendererDebugView {
+    match view {
+        DebugViewMode::None => RendererDebugView::None,
+        DebugViewMode::GBufferAlbedo => RendererDebugView::GBufferAlbedo,
+        DebugViewMode::GBufferNormal => RendererDebugView::GBufferNormal,
+        DebugViewMode::GBufferMaterial => RendererDebugView::GBufferMaterial,
+        DebugViewMode::MotionVectors => RendererDebugView::MotionVectors,
+        DebugViewMode::SdfCoverage => RendererDebugView::SdfCoverage,
+        DebugViewMode::TerrainDistance => RendererDebugView::TerrainDistance,
+        DebugViewMode::SurfaceCache => RendererDebugView::SurfaceCache,
+        DebugViewMode::RadianceCache => RendererDebugView::RadianceCache,
+        DebugViewMode::ReflectionConfidence => RendererDebugView::ReflectionConfidence,
+        DebugViewMode::TraceSource => RendererDebugView::TraceSource,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightingQualityPreset {
+    Low,
+    Medium,
+    High,
+    Cinematic,
+}
+
+impl LightingQualityPreset {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Cinematic => "Cinematic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TracingMode {
+    ScreenOnly,
+    Software,
+    Hybrid,
+    Hardware,
+}
+
+impl TracingMode {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::ScreenOnly => "Screen Only",
+            Self::Software => "Software",
+            Self::Hybrid => "Hybrid",
+            Self::Hardware => "Hardware",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugViewMode {
+    None,
+    GBufferAlbedo,
+    GBufferNormal,
+    GBufferMaterial,
+    MotionVectors,
+    SdfCoverage,
+    TerrainDistance,
+    SurfaceCache,
+    RadianceCache,
+    ReflectionConfidence,
+    TraceSource,
+}
+
+impl DebugViewMode {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::GBufferAlbedo => "GBuffer Albedo",
+            Self::GBufferNormal => "GBuffer Normal",
+            Self::GBufferMaterial => "GBuffer Material",
+            Self::MotionVectors => "Motion Vectors",
+            Self::SdfCoverage => "SDF Coverage",
+            Self::TerrainDistance => "Terrain Distance",
+            Self::SurfaceCache => "Surface Cache",
+            Self::RadianceCache => "Radiance Cache",
+            Self::ReflectionConfidence => "Reflection Confidence",
+            Self::TraceSource => "Trace Source",
         }
     }
 }
@@ -137,6 +288,13 @@ pub struct WorldPanel {
     /// Tone-mapping.
     pub tonemap_operator: TonemapOperator,
     pub tonemap_exposure: f32,
+
+    /// Lumen-style renderer controls.
+    pub gi_enabled: bool,
+    pub reflections_enabled: bool,
+    pub tracing_mode: TracingMode,
+    pub lighting_quality: LightingQualityPreset,
+    pub debug_view: DebugViewMode,
 }
 
 impl WorldPanel {
@@ -176,6 +334,11 @@ impl WorldPanel {
 
             tonemap_operator: TonemapOperator::Aces,
             tonemap_exposure: 1.0,
+            gi_enabled: false,
+            reflections_enabled: false,
+            tracing_mode: TracingMode::Hybrid,
+            lighting_quality: LightingQualityPreset::High,
+            debug_view: DebugViewMode::None,
         }
     }
 
@@ -190,6 +353,101 @@ impl WorldPanel {
 
     pub fn snapshot_settings(&self) -> VoxelWorldSettings {
         self.settings.clone()
+    }
+
+    pub fn sync_rendering_from_resources(
+        &mut self,
+        shadow: &RendererShadowConfig,
+        post_process: &PostProcessConfig,
+        renderer_settings: &RendererSettings,
+    ) {
+        self.shadow_quality = match shadow.quality {
+            RendererShadowQuality::Hard => ShadowQuality::Hard,
+            RendererShadowQuality::PCF => ShadowQuality::Pcf,
+            RendererShadowQuality::PCSS => ShadowQuality::Pcss,
+        };
+        self.pcss_light_size = shadow.light_size;
+
+        self.taa_enabled = post_process.taa.enabled;
+        self.gtao_enabled = post_process.gtao.intensity > 0.0;
+        self.gtao_temporal = post_process.gtao.temporal_enabled;
+        self.gtao_half_res = post_process.gtao.half_res;
+        self.ssr_enabled = post_process.ssr.enabled;
+        self.ssr_max_steps = post_process.ssr.max_steps;
+        self.ssr_roughness_threshold = post_process.ssr.roughness_threshold;
+        self.vol_fog_enabled = post_process.volumetric_fog.enabled;
+        self.vol_fog_density = post_process.volumetric_fog.density;
+        self.vol_fog_scattering = post_process.volumetric_fog.scattering;
+        self.vol_fog_step_count = post_process.volumetric_fog.step_count;
+        self.ibl_enabled = post_process.ibl.enabled;
+        self.bloom_enabled = post_process.bloom.intensity > 0.0;
+        self.tonemap_operator = match post_process.tonemap.operator {
+            RendererToneMapOperator::AcesFilmic => TonemapOperator::Aces,
+            RendererToneMapOperator::Reinhard => TonemapOperator::Reinhard,
+            RendererToneMapOperator::AgX => TonemapOperator::AgX,
+            RendererToneMapOperator::None => TonemapOperator::None,
+        };
+        self.tonemap_exposure = post_process.tonemap.exposure;
+
+        self.gi_enabled = renderer_settings.global_illumination.enabled;
+        self.reflections_enabled = renderer_settings.reflections.enabled;
+        self.tracing_mode = tracing_mode_from_backend(
+            renderer_settings.reflections.tracing_backend,
+            renderer_settings.global_illumination.tracing_backend,
+        );
+        self.lighting_quality = lighting_quality_from_renderer(renderer_settings);
+        self.debug_view = debug_view_from_renderer(renderer_settings.debug_view);
+    }
+
+    pub fn apply_rendering_to_resources(
+        &self,
+        shadow: &mut RendererShadowConfig,
+        post_process: &mut PostProcessConfig,
+        renderer_settings: &mut RendererSettings,
+    ) {
+        shadow.quality = match self.shadow_quality {
+            ShadowQuality::Hard => RendererShadowQuality::Hard,
+            ShadowQuality::Pcf => RendererShadowQuality::PCF,
+            ShadowQuality::Pcss => RendererShadowQuality::PCSS,
+        };
+        shadow.light_size = self.pcss_light_size;
+
+        post_process.taa.enabled = self.taa_enabled;
+        post_process.gtao.intensity = if self.gtao_enabled {
+            post_process.gtao.intensity.max(1.0)
+        } else {
+            0.0
+        };
+        post_process.gtao.temporal_enabled = self.gtao_temporal;
+        post_process.gtao.half_res = self.gtao_half_res;
+        post_process.ssr.enabled = self.ssr_enabled;
+        post_process.ssr.max_steps = self.ssr_max_steps;
+        post_process.ssr.roughness_threshold = self.ssr_roughness_threshold;
+        post_process.volumetric_fog.enabled = self.vol_fog_enabled;
+        post_process.volumetric_fog.density = self.vol_fog_density;
+        post_process.volumetric_fog.scattering = self.vol_fog_scattering;
+        post_process.volumetric_fog.step_count = self.vol_fog_step_count;
+        post_process.ibl.enabled = self.ibl_enabled;
+        post_process.bloom.intensity = if self.bloom_enabled {
+            post_process.bloom.intensity.max(0.04)
+        } else {
+            0.0
+        };
+        post_process.tonemap.operator = match self.tonemap_operator {
+            TonemapOperator::Aces => RendererToneMapOperator::AcesFilmic,
+            TonemapOperator::Reinhard => RendererToneMapOperator::Reinhard,
+            TonemapOperator::AgX => RendererToneMapOperator::AgX,
+            TonemapOperator::None => RendererToneMapOperator::None,
+        };
+        post_process.tonemap.exposure = self.tonemap_exposure;
+
+        renderer_settings.global_illumination.enabled = self.gi_enabled;
+        renderer_settings.reflections.enabled = self.reflections_enabled;
+        let tracing_backend = tracing_backend_from_mode(self.tracing_mode);
+        renderer_settings.global_illumination.tracing_backend = tracing_backend;
+        renderer_settings.reflections.tracing_backend = tracing_backend;
+        renderer_settings.lighting_quality = lighting_quality_to_renderer(self.lighting_quality);
+        renderer_settings.debug_view = debug_view_to_renderer(self.debug_view);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -811,8 +1069,8 @@ impl WorldPanel {
                             );
                             ui.selectable_value(
                                 &mut self.tonemap_operator,
-                                TonemapOperator::Uncharted2,
-                                TonemapOperator::Uncharted2.label(),
+                                TonemapOperator::AgX,
+                                TonemapOperator::AgX.label(),
                             );
                             ui.selectable_value(
                                 &mut self.tonemap_operator,
@@ -826,6 +1084,134 @@ impl WorldPanel {
                     ui.add(
                         egui::Slider::new(&mut self.tonemap_exposure, 0.1..=10.0).logarithmic(true),
                     );
+                });
+            });
+
+        ui.separator();
+
+        egui::CollapsingHeader::new("Renderer")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.checkbox(&mut self.gi_enabled, "Global Illumination");
+                ui.checkbox(&mut self.reflections_enabled, "Glossy Reflections");
+
+                ui.horizontal(|ui| {
+                    ui.label("Tracing");
+                    egui::ComboBox::from_id_salt("tracing_mode")
+                        .selected_text(self.tracing_mode.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.tracing_mode,
+                                TracingMode::ScreenOnly,
+                                TracingMode::ScreenOnly.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tracing_mode,
+                                TracingMode::Software,
+                                TracingMode::Software.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tracing_mode,
+                                TracingMode::Hybrid,
+                                TracingMode::Hybrid.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.tracing_mode,
+                                TracingMode::Hardware,
+                                TracingMode::Hardware.label(),
+                            );
+                        });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Lighting");
+                    egui::ComboBox::from_id_salt("lighting_quality")
+                        .selected_text(self.lighting_quality.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.lighting_quality,
+                                LightingQualityPreset::Low,
+                                LightingQualityPreset::Low.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.lighting_quality,
+                                LightingQualityPreset::Medium,
+                                LightingQualityPreset::Medium.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.lighting_quality,
+                                LightingQualityPreset::High,
+                                LightingQualityPreset::High.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.lighting_quality,
+                                LightingQualityPreset::Cinematic,
+                                LightingQualityPreset::Cinematic.label(),
+                            );
+                        });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Debug View");
+                    egui::ComboBox::from_id_salt("renderer_debug_view")
+                        .selected_text(self.debug_view.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::None,
+                                DebugViewMode::None.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::GBufferAlbedo,
+                                DebugViewMode::GBufferAlbedo.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::GBufferNormal,
+                                DebugViewMode::GBufferNormal.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::GBufferMaterial,
+                                DebugViewMode::GBufferMaterial.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::MotionVectors,
+                                DebugViewMode::MotionVectors.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::SdfCoverage,
+                                DebugViewMode::SdfCoverage.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::TerrainDistance,
+                                DebugViewMode::TerrainDistance.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::SurfaceCache,
+                                DebugViewMode::SurfaceCache.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::RadianceCache,
+                                DebugViewMode::RadianceCache.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::ReflectionConfidence,
+                                DebugViewMode::ReflectionConfidence.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.debug_view,
+                                DebugViewMode::TraceSource,
+                                DebugViewMode::TraceSource.label(),
+                            );
+                        });
                 });
             });
 

@@ -249,7 +249,7 @@ impl RenderBackend for WgpuBackend {
                     targets: &color_targets,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
-                multiview_mask: None,
+                multiview: None,
                 cache: None,
             });
 

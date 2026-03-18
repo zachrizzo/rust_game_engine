@@ -113,6 +113,9 @@ pub struct TerrainDistanceFieldBuilder {
     pub include_empty_chunks: bool,
     /// Monotonic revision stamp for cache invalidation / history bookkeeping.
     pub revision: u64,
+    /// When true, run a fast-sweeping pass to propagate accurate Eikonal
+    /// distances from the surface voxels into the volume interior/exterior.
+    pub use_fast_sweep: bool,
 }
 
 impl Default for TerrainDistanceFieldBuilder {
@@ -124,6 +127,7 @@ impl Default for TerrainDistanceFieldBuilder {
             clipmap_levels: 0,
             include_empty_chunks: false,
             revision: 0,
+            use_fast_sweep: true,
         }
     }
 }
@@ -143,7 +147,10 @@ impl TerrainDistanceFieldBuilder {
         let mut chunks = Vec::with_capacity(chunk_positions.len());
         for chunk_position in chunk_positions {
             if let Some(chunk) = world.chunks.get(&chunk_position) {
-                if let Some(distance_chunk) = self.build_chunk(world, chunk_position, chunk) {
+                if let Some(mut distance_chunk) = self.build_chunk(world, chunk_position, chunk) {
+                    if self.use_fast_sweep {
+                        fast_sweep_chunk(&mut distance_chunk);
+                    }
                     chunks.push(distance_chunk);
                 }
             }
@@ -278,11 +285,173 @@ impl TerrainDistanceFieldBuilder {
     }
 }
 
+/// 3D fast sweeping to propagate accurate Eikonal distances from surface voxels.
+///
+/// Surface voxels (those with `surface_weight > 0`) keep their initial distance
+/// as a seed. All other voxels get their distance refined by solving the Eikonal
+/// equation `|grad(d)| = 1` along 8 diagonal sweep directions.
+fn fast_sweep_chunk(chunk: &mut TerrainDistanceFieldChunk) {
+    let res = chunk.resolution as usize;
+    if res == 0 || chunk.samples.is_empty() {
+        return;
+    }
+    let h = chunk.voxel_scale;
+    if h <= 0.0 {
+        return;
+    }
+
+    // Extract absolute distances and mark frozen (surface) cells.
+    let total = res * res * res;
+    let mut dist: Vec<f32> = Vec::with_capacity(total);
+    let mut frozen: Vec<bool> = Vec::with_capacity(total);
+    let mut signs: Vec<f32> = Vec::with_capacity(total);
+
+    for sample in chunk.samples.iter() {
+        let is_surface = sample.surface_weight > 0.0;
+        frozen.push(is_surface);
+        if is_surface {
+            dist.push(sample.signed_distance.abs());
+        } else {
+            dist.push(f32::MAX * 0.5);
+        }
+        signs.push(if sample.signed_distance >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        });
+    }
+
+    #[inline]
+    fn idx(x: usize, y: usize, z: usize, res: usize) -> usize {
+        x * res * res + y * res + z
+    }
+
+    // Solve the Eikonal equation: given sorted neighbor distances a <= b <= c,
+    // find the smallest d >= c such that (d-a)^2 + (d-b)^2 + (d-c)^2 = h^2.
+    let solve_eikonal = |a: f32, b: f32, c: f32, h: f32| -> f32 {
+        let mut vals = [a, b, c];
+        // Simple sort of 3 values.
+        if vals[0] > vals[1] {
+            vals.swap(0, 1);
+        }
+        if vals[1] > vals[2] {
+            vals.swap(1, 2);
+        }
+        if vals[0] > vals[1] {
+            vals.swap(0, 1);
+        }
+        let (a, b, c) = (vals[0], vals[1], vals[2]);
+
+        // Try 1D update: d = a + h
+        let d = a + h;
+        if d <= b {
+            return d;
+        }
+
+        // Try 2D update: 2*d^2 - 2*(a+b)*d + a^2 + b^2 - h^2 = 0
+        let disc = 2.0 * h * h - (a - b) * (a - b);
+        if disc >= 0.0 {
+            let d = (a + b + disc.sqrt()) * 0.5;
+            if d <= c {
+                return d;
+            }
+        }
+
+        // 3D update: 3*d^2 - 2*(a+b+c)*d + a^2+b^2+c^2 - h^2 = 0
+        let sum = a + b + c;
+        let sum_sq = a * a + b * b + c * c;
+        let disc = sum * sum - 3.0 * (sum_sq - h * h);
+        if disc >= 0.0 {
+            (sum + disc.sqrt()) / 3.0
+        } else {
+            a + h
+        }
+    };
+
+    // 8 sweep directions covering all octants.
+    let sweeps: [(isize, isize, isize); 8] = [
+        (1, 1, 1),
+        (-1, 1, 1),
+        (1, -1, 1),
+        (1, 1, -1),
+        (-1, -1, 1),
+        (-1, 1, -1),
+        (1, -1, -1),
+        (-1, -1, -1),
+    ];
+
+    let range = |dir: isize, n: usize| -> (usize, usize, isize) {
+        if dir > 0 {
+            (0, n, 1)
+        } else {
+            (0, n, -1) // we iterate in reverse below
+        }
+    };
+
+    // Two full iterations is usually enough for convergence on small grids.
+    for _iter in 0..2 {
+        for &(dx, dy, dz) in &sweeps {
+            let (x_start, x_end, x_step) = range(dx, res);
+            let (y_start, y_end, y_step) = range(dy, res);
+            let (z_start, z_end, z_step) = range(dz, res);
+
+            let x_iter: Vec<usize> = if x_step > 0 {
+                (x_start..x_end).collect()
+            } else {
+                (x_start..x_end).rev().collect()
+            };
+            let y_iter: Vec<usize> = if y_step > 0 {
+                (y_start..y_end).collect()
+            } else {
+                (y_start..y_end).rev().collect()
+            };
+            let z_iter: Vec<usize> = if z_step > 0 {
+                (z_start..z_end).collect()
+            } else {
+                (z_start..z_end).rev().collect()
+            };
+
+            for &x in &x_iter {
+                for &y in &y_iter {
+                    for &z in &z_iter {
+                        let i = idx(x, y, z, res);
+                        if frozen[i] {
+                            continue;
+                        }
+                        let dx_val = if x > 0 { dist[idx(x - 1, y, z, res)] } else { f32::MAX * 0.5 };
+                        let dx_val2 = if x + 1 < res { dist[idx(x + 1, y, z, res)] } else { f32::MAX * 0.5 };
+                        let ax = dx_val.min(dx_val2);
+
+                        let dy_val = if y > 0 { dist[idx(x, y - 1, z, res)] } else { f32::MAX * 0.5 };
+                        let dy_val2 = if y + 1 < res { dist[idx(x, y + 1, z, res)] } else { f32::MAX * 0.5 };
+                        let ay = dy_val.min(dy_val2);
+
+                        let dz_val = if z > 0 { dist[idx(x, y, z - 1, res)] } else { f32::MAX * 0.5 };
+                        let dz_val2 = if z + 1 < res { dist[idx(x, y, z + 1, res)] } else { f32::MAX * 0.5 };
+                        let az = dz_val.min(dz_val2);
+
+                        let candidate = solve_eikonal(ax, ay, az, h);
+                        if candidate < dist[i] {
+                            dist[i] = candidate;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Write refined distances back into samples, preserving sign.
+    for (i, sample) in chunk.samples.iter_mut().enumerate() {
+        sample.signed_distance = dist[i] * signs[i];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::{
-        world::VoxelWorld, Voxel, VoxelMaterialId, VoxelWorldConfig, VoxelWorldSettings,
+    use crate::{
+        VoxelWorldConfig, VoxelWorldSettings,
+        voxel::{Voxel, VoxelMaterialId, world::VoxelWorld},
     };
 
     fn build_test_world() -> VoxelWorld {
@@ -342,5 +511,77 @@ mod tests {
         assert_eq!(record.chunk_resolution, volume.chunk_resolution);
         assert_eq!(record.clipmap_levels, volume.clipmap_levels);
         assert_eq!(record.chunk_positions, vec![[0, 0, 0]]);
+    }
+
+    #[test]
+    fn fast_sweep_produces_finite_distances() {
+        let world = build_test_world();
+        let builder = TerrainDistanceFieldBuilder {
+            use_fast_sweep: true,
+            ..Default::default()
+        };
+        let volume = builder.build_world(&world);
+        let chunk = &volume.chunks[0];
+        for sample in &chunk.samples {
+            assert!(
+                sample.signed_distance.is_finite(),
+                "expected finite distance, got {}",
+                sample.signed_distance
+            );
+        }
+    }
+
+    #[test]
+    fn fast_sweep_distances_increase_away_from_surface() {
+        let world = build_test_world();
+        let builder = TerrainDistanceFieldBuilder {
+            use_fast_sweep: true,
+            ..Default::default()
+        };
+        let volume = builder.build_world(&world);
+        let chunk = &volume.chunks[0];
+
+        // Find a surface sample and a non-surface sample far from it.
+        let surface_samples: Vec<_> = chunk
+            .samples
+            .iter()
+            .filter(|s| s.surface_weight > 0.0)
+            .collect();
+        let non_surface: Vec<_> = chunk
+            .samples
+            .iter()
+            .filter(|s| s.surface_weight == 0.0 && s.density < 0.01)
+            .collect();
+
+        if !surface_samples.is_empty() && !non_surface.is_empty() {
+            let avg_surface_abs: f32 = surface_samples
+                .iter()
+                .map(|s| s.signed_distance.abs())
+                .sum::<f32>()
+                / surface_samples.len() as f32;
+            let avg_far_abs: f32 = non_surface
+                .iter()
+                .map(|s| s.signed_distance.abs())
+                .sum::<f32>()
+                / non_surface.len() as f32;
+            assert!(
+                avg_far_abs >= avg_surface_abs,
+                "non-surface distances ({avg_far_abs}) should be >= surface distances ({avg_surface_abs})"
+            );
+        }
+    }
+
+    #[test]
+    fn no_fast_sweep_still_works() {
+        let world = build_test_world();
+        let builder = TerrainDistanceFieldBuilder {
+            use_fast_sweep: false,
+            ..Default::default()
+        };
+        let volume = builder.build_world(&world);
+        assert_eq!(volume.chunk_count(), 1);
+        for sample in &volume.chunks[0].samples {
+            assert!(sample.signed_distance.is_finite());
+        }
     }
 }

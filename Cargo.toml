@@ -67,7 +67,7 @@ forge-mcp = { path = "crates/forge-mcp" }
 forge-cli = { path = "crates/forge-cli" }
 
 # Rendering
-wgpu = "28"
+wgpu = "27"
 winit = "0.30"
 ash = "0.38"
 naga_oil = "0.21"

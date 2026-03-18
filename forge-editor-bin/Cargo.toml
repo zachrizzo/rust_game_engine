@@ -13,6 +13,8 @@ forge-renderer = { workspace = true }
 forge-scene = { workspace = true }
 forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
+forge-input = { workspace = true }
+forge-core = { workspace = true }
 winit = { workspace = true }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }

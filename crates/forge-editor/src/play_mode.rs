@@ -13,6 +13,8 @@ pub enum PlayMode {
 pub struct PlayModeState {
     pub mode: PlayMode,
     saved_scene_ron: Option<String>,
+    /// Entity spawned as the player character during play mode.
+    pub player_entity: Option<forge_ecs::Entity>,
 }
 
 impl PlayModeState {
@@ -20,6 +22,7 @@ impl PlayModeState {
         Self {
             mode: PlayMode::Editing,
             saved_scene_ron: None,
+            player_entity: None,
         }
     }
 
@@ -70,6 +73,7 @@ impl PlayModeState {
             }
         }
         self.saved_scene_ron = None;
+        self.player_entity = None;
         self.mode = PlayMode::Editing;
     }
 

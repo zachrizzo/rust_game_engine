@@ -7,9 +7,12 @@ use crate::gpu_mesh::GpuMeshStorage;
 use crate::light::DirectionalLight;
 use crate::mesh::MeshRenderer;
 use crate::mesh::Vertex;
-use crate::renderer::RenderConfig;
+use crate::renderer::{RenderConfig, Renderer, RendererSettings};
+use crate::scene_history::RendererSceneHistory;
 use crate::shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowPassUniforms};
-use forge_ecs::{QueryState, World};
+use crate::trace_scene::{MeshSdfHandle, MeshSdfInstance, TraceScene};
+use crate::viewport_renderer::{RendererViewportMode, RendererViewportOutput, ViewportRenderer};
+use forge_ecs::{Entity, QueryState, World};
 use forge_math::Transform;
 use forge_render_backend::GpuContext;
 use glam::{Mat4, Vec3, Vec4};
@@ -50,6 +53,102 @@ pub struct RenderPipelineState {
 /// Shader source embedded at compile time.
 const SHADER_SRC: &str = include_str!("../../../assets/shaders/forward_pbr.wgsl");
 
+fn render_config_for_surface(render_config: &RenderConfig, width: u32, height: u32) -> RenderConfig {
+    let mut config = render_config.clone();
+    config.width = width.max(1);
+    config.height = height.max(1);
+    config
+}
+
+fn rebuild_trace_scene(world: &World, previous: Option<&TraceScene>) -> TraceScene {
+    let mut query = QueryState::<(Entity, &MeshRenderer, &Transform)>::new(world);
+    let mut entries: Vec<(Entity, &MeshRenderer, &Transform)> = query.collect(world);
+    entries.sort_by_key(|(entity, _, _)| *entity);
+
+    let mesh_instances: Vec<MeshSdfInstance> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, (entity, _mesh_renderer, transform))| {
+            let half_extent = transform.scale * 0.5;
+            MeshSdfInstance {
+                entity_id: entity.to_bits(),
+                handle: MeshSdfHandle(index as u32),
+                transform: transform.to_matrix().to_cols_array_2d(),
+                bounds_min: [
+                    transform.translation.x - half_extent.x,
+                    transform.translation.y - half_extent.y,
+                    transform.translation.z - half_extent.z,
+                ],
+                bounds_max: [
+                    transform.translation.x + half_extent.x,
+                    transform.translation.y + half_extent.y,
+                    transform.translation.z + half_extent.z,
+                ],
+            }
+        })
+        .collect();
+
+    let mut scene = previous.cloned().unwrap_or_default();
+    scene.mesh_sdf_atlas.capacity = scene.mesh_sdf_atlas.capacity.max(mesh_instances.len() as u32);
+    scene.mesh_instances = mesh_instances;
+    scene
+}
+
+fn sync_viewport_renderer(
+    world: &mut World,
+    render_config: &RenderConfig,
+    renderer_settings: &RendererSettings,
+) -> RenderConfig {
+    let Some((device, width, height)) = world.resource::<GpuContext>().map(|gpu| {
+        (
+            gpu.device.clone(),
+            gpu.surface_config.width.max(1),
+            gpu.surface_config.height.max(1),
+        )
+    }) else {
+        return render_config.clone();
+    };
+
+    let surface_config = render_config_for_surface(render_config, width, height);
+
+    if !world.has_resource::<ViewportRenderer>() {
+        world.insert_resource(ViewportRenderer::new(
+            &device,
+            RendererViewportMode::SurfaceBacked,
+            width,
+            height,
+        ));
+    }
+
+    let (output, pass_labels) = {
+        let viewport = world
+            .resource_mut::<ViewportRenderer>()
+            .expect("viewport renderer resource");
+        viewport.resize(&device, width, height);
+        let pass_labels = viewport
+            .compile_frame_graph(&surface_config, renderer_settings)
+            .ok()
+            .map(|graph| {
+                graph.pass_labels()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            });
+        (viewport.output(), pass_labels)
+    };
+
+    world.insert_resource(output);
+    if let Some(pass_labels) = pass_labels {
+        if let Some(renderer) = world.resource_mut::<Renderer>() {
+            renderer.record_frame_graph(pass_labels);
+        }
+    } else {
+        world.insert_resource(RendererViewportOutput::SurfaceBacked { width, height });
+    }
+
+    surface_config
+}
+
 fn create_render_pipeline(
     device: &wgpu::Device,
     surface_format: wgpu::TextureFormat,
@@ -72,7 +171,7 @@ fn create_render_pipeline(
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("forward_pbr_pipeline_layout"),
         bind_group_layouts: &bind_group_layouts,
-        immediate_size: 0,
+        push_constant_ranges: &[],
     });
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -116,7 +215,7 @@ fn create_render_pipeline(
             alpha_to_coverage_enabled: false,
         },
         cache: None,
-        multiview_mask: None,
+        multiview: None,
     })
 }
 
@@ -133,7 +232,7 @@ fn create_shadow_depth_pipeline(
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shadow_depth_pipeline_layout"),
         bind_group_layouts: &[shadow_pass_bind_group_layout, object_bind_group_layout],
-        immediate_size: 0,
+        push_constant_ranges: &[],
     });
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -168,7 +267,7 @@ fn create_shadow_depth_pipeline(
             alpha_to_coverage_enabled: false,
         },
         cache: None,
-        multiview_mask: None,
+        multiview: None,
     })
 }
 
@@ -281,7 +380,37 @@ pub fn render_system(world: &mut World) {
         .resource::<RenderConfig>()
         .cloned()
         .unwrap_or_default();
+    let renderer_settings = world
+        .resource::<RendererSettings>()
+        .cloned()
+        .unwrap_or_default();
+    let render_config = sync_viewport_renderer(world, &render_config, &renderer_settings);
     let shadows_requested = render_config.shadows_enabled;
+
+    if let Some(renderer) = world.resource_mut::<Renderer>() {
+        renderer.begin_frame();
+    }
+
+    let transform_snapshot = {
+        let mut query = QueryState::<(Entity, &Transform)>::new(world);
+        query
+            .collect(world)
+            .into_iter()
+            .map(|(entity, transform)| (entity, transform.to_matrix()))
+            .collect::<Vec<_>>()
+    };
+    let frame_index = world
+        .resource::<Renderer>()
+        .map(|renderer| renderer.frame_count())
+        .unwrap_or(0);
+    if let Some(history) = world.resource_mut::<RendererSceneHistory>() {
+        history.capture_snapshot(transform_snapshot, frame_index);
+    }
+    let trace_scene = {
+        let previous = world.resource::<TraceScene>();
+        rebuild_trace_scene(world, previous)
+    };
+    world.insert_resource(trace_scene);
 
     // Lazily init pipeline if not yet created.
     if !world.has_resource::<RenderPipelineState>() {
@@ -561,7 +690,6 @@ pub fn render_system(world: &mut World) {
                     }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
-                    multiview_mask: None,
                 });
 
                 shadow_pass.set_pipeline(shadow_pipeline);
@@ -616,7 +744,6 @@ pub fn render_system(world: &mut World) {
             }),
             timestamp_writes: None,
             occlusion_query_set: None,
-            multiview_mask: None,
         });
 
         let pipeline = if use_shadows {

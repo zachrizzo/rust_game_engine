@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use rhai::Engine;
 
 /// A deferred command produced by a script, to be applied to the World after script evaluation.
@@ -45,6 +47,26 @@ pub enum ScriptCommand {
     },
 }
 
+/// Pre-extracted snapshot of world state that Rhai scripts can read from.
+/// Populated before script evaluation each frame so closures don't need world access.
+#[derive(Default)]
+pub struct ScriptWorldSnapshot {
+    /// Entity translations: entity_id (as i64) -> (x, y, z).
+    pub translations: FxHashMap<i64, (f64, f64, f64)>,
+    /// Entity rotations: entity_id (as i64) -> (x, y, z, w) quaternion.
+    pub rotations: FxHashMap<i64, (f64, f64, f64, f64)>,
+    /// Set of key names (lowercase) that are currently pressed.
+    pub pressed_keys: FxHashSet<String>,
+}
+
+/// Shared snapshot that is updated each frame before scripts run.
+pub type SharedSnapshot = Arc<Mutex<ScriptWorldSnapshot>>;
+
+/// Creates a new empty snapshot.
+pub fn new_snapshot() -> SharedSnapshot {
+    Arc::new(Mutex::new(ScriptWorldSnapshot::default()))
+}
+
 /// Shared command queue that scripts write to during evaluation.
 /// The scripting system drains this after each script runs.
 pub type CommandQueue = Arc<Mutex<Vec<ScriptCommand>>>;
@@ -59,46 +81,59 @@ pub fn new_command_queue() -> CommandQueue {
 /// - `log(message)` writes to tracing immediately.
 /// - `set_translation`, `set_rotation`, `apply_impulse`, `apply_force`,
 ///   `spawn_entity`, `despawn_entity` push deferred commands into the queue.
-/// - `get_translation`, `get_rotation`, `is_key_pressed` return placeholder values
-///   (real reads require world access which is not available inside Rhai closures).
+/// - `get_translation`, `get_rotation` read from the pre-extracted world snapshot.
+/// - `is_key_pressed` reads from the pre-extracted input snapshot.
 pub fn register_api(engine: &mut Engine) {
-    register_api_with_queue(engine, new_command_queue());
+    register_api_with_queue(engine, new_command_queue(), new_snapshot());
 }
 
-/// Registers the API with a specific command queue (used by the scripting system).
-pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue) {
+/// Registers the API with a specific command queue and snapshot (used by the scripting system).
+pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue, snapshot: SharedSnapshot) {
     // log(message) — works immediately
     engine.register_fn("log", |message: &str| {
         tracing::info!(script_log = message, "Script log");
     });
 
     // get_translation(entity_id) -> [x, y, z]
-    // Placeholder — real implementation needs world access per-call.
-    engine.register_fn("get_translation", |entity_id: i64| -> rhai::Array {
-        let _ = entity_id;
-        vec![
-            rhai::Dynamic::from_float(0.0),
-            rhai::Dynamic::from_float(0.0),
-            rhai::Dynamic::from_float(0.0),
-        ]
-    });
+    // Reads from pre-extracted world snapshot.
+    {
+        let snap = snapshot.clone();
+        engine.register_fn("get_translation", move |entity_id: i64| -> rhai::Array {
+            let guard = snap.lock().unwrap_or_else(|e| e.into_inner());
+            let (x, y, z) = guard.translations.get(&entity_id).copied().unwrap_or((0.0, 0.0, 0.0));
+            vec![
+                rhai::Dynamic::from_float(x),
+                rhai::Dynamic::from_float(y),
+                rhai::Dynamic::from_float(z),
+            ]
+        });
+    }
 
     // get_rotation(entity_id) -> [x, y, z, w]
-    engine.register_fn("get_rotation", |entity_id: i64| -> rhai::Array {
-        let _ = entity_id;
-        vec![
-            rhai::Dynamic::from_float(0.0),
-            rhai::Dynamic::from_float(0.0),
-            rhai::Dynamic::from_float(0.0),
-            rhai::Dynamic::from_float(1.0),
-        ]
-    });
+    // Reads from pre-extracted world snapshot.
+    {
+        let snap = snapshot.clone();
+        engine.register_fn("get_rotation", move |entity_id: i64| -> rhai::Array {
+            let guard = snap.lock().unwrap_or_else(|e| e.into_inner());
+            let (x, y, z, w) = guard.rotations.get(&entity_id).copied().unwrap_or((0.0, 0.0, 0.0, 1.0));
+            vec![
+                rhai::Dynamic::from_float(x),
+                rhai::Dynamic::from_float(y),
+                rhai::Dynamic::from_float(z),
+                rhai::Dynamic::from_float(w),
+            ]
+        });
+    }
 
     // is_key_pressed(key_name) -> bool
-    engine.register_fn("is_key_pressed", |key_name: &str| -> bool {
-        let _ = key_name;
-        false
-    });
+    // Reads from pre-extracted input snapshot.
+    {
+        let snap = snapshot.clone();
+        engine.register_fn("is_key_pressed", move |key_name: &str| -> bool {
+            let guard = snap.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pressed_keys.contains(&key_name.to_lowercase())
+        });
+    }
 
     // set_translation(entity_id, x, y, z) — deferred
     {

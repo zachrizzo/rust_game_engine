@@ -1,61 +1,141 @@
 //! GPU texture array types for PBR voxel materials.
 //!
-//! Provides [`GpuMaterialData`] (the per-material struct sent to the GPU)
-//! and [`MaterialDesc`] (a CPU-side description used to build GPU resources).
-//!
-//! The actual GPU texture array creation lives in the editor binary
-//! (`forge-editor-bin`) because it must use the same wgpu version as
-//! `egui_wgpu`.  This module provides the shared data types.
+//! The actual GPU texture array creation lives in the editor binary because it
+//! must share the exact `wgpu` version used by `egui_wgpu`. This module owns
+//! the shared CPU-side descriptions and the packed GPU material layout.
 
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+
+const TEXTURE_MASK_BITS: u32 = 0xFF;
+const SURFACE_FLAG_SHIFT: u32 = 8;
+
+/// CPU-side material flags used by the shared renderer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct MaterialSurfaceFlags(u32);
+
+impl MaterialSurfaceFlags {
+    pub const CONTRIBUTES_GI: Self = Self(1 << 0);
+    pub const RECEIVES_GI: Self = Self(1 << 1);
+    pub const RECEIVES_REFLECTIONS: Self = Self(1 << 2);
+    pub const EMISSIVE: Self = Self(1 << 3);
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub const fn from_packed_word(word: u32) -> Self {
+        Self(word >> SURFACE_FLAG_SHIFT)
+    }
+
+    pub const fn pack_into_word(self, texture_mask: u32) -> u32 {
+        (texture_mask & TEXTURE_MASK_BITS) | (self.bits() << SURFACE_FLAG_SHIFT)
+    }
+}
+
+impl Default for MaterialSurfaceFlags {
+    fn default() -> Self {
+        Self::CONTRIBUTES_GI | Self::RECEIVES_GI | Self::RECEIVES_REFLECTIONS
+    }
+}
+
+impl std::ops::BitOr for MaterialSurfaceFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for MaterialSurfaceFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
 
 /// Per-material data sent to the GPU as a storage buffer.
 ///
-/// The shader indexes into `materials[material_id]` to get fallback
-/// color, roughness, metallic, texture scale, and a bitmask indicating
-/// which texture arrays contain real data for this material.
-///
 /// Size: 48 bytes (multiple of 16 for GPU alignment).
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(
+    Copy, Clone, Debug, Serialize, Deserialize, PartialEq, bytemuck::Pod, bytemuck::Zeroable,
+)]
 pub struct GpuMaterialData {
-    /// Fallback albedo RGBA (used when `has_textures` bit 0 is unset).
+    /// Fallback albedo RGB. `color.a` stores emissive R.
     pub color: [f32; 4],
-    /// PBR metallic factor.
     pub metallic: f32,
-    /// PBR roughness factor.
     pub roughness: f32,
-    /// UV scale for triplanar / tiling.
     pub texture_scale: f32,
-    /// Bitmask: bit0 = albedo, bit1 = normal, bit2 = arm.
+    /// Low 8 bits = texture mask, upper bits = [`MaterialSurfaceFlags`].
     pub has_textures: u32,
-    /// Distance from camera where detail textures start fading.
     pub detail_fade_start: f32,
-    /// Distance from camera where detail textures are fully faded out.
     pub detail_fade_end: f32,
-    /// Padding to reach 48 bytes (multiple of 16).
+    /// Emissive G/B channels.
     pub _pad: [f32; 2],
 }
 
-/// Minimal subset of `VoxelMaterial` fields needed to build GPU resources.
-///
-/// This avoids a hard dependency on `forge-terrain` from code that creates
-/// the GPU texture arrays.
+impl GpuMaterialData {
+    pub fn texture_mask(&self) -> u32 {
+        self.has_textures & TEXTURE_MASK_BITS
+    }
+
+    pub fn surface_flags(&self) -> MaterialSurfaceFlags {
+        MaterialSurfaceFlags::from_packed_word(self.has_textures)
+    }
+
+    pub fn emissive(&self) -> [f32; 3] {
+        [self.color[3], self._pad[0], self._pad[1]]
+    }
+
+    fn from_material_desc(mat: &MaterialDesc, texture_mask: u32) -> Self {
+        let emissive = [
+            mat.emissive_color[0] * mat.emissive_intensity,
+            mat.emissive_color[1] * mat.emissive_intensity,
+            mat.emissive_color[2] * mat.emissive_intensity,
+        ];
+
+        let mut flags = mat.material_flags;
+        if emissive.iter().any(|channel| channel.abs() > f32::EPSILON) {
+            flags |= MaterialSurfaceFlags::EMISSIVE;
+        }
+
+        Self {
+            color: [mat.color[0], mat.color[1], mat.color[2], emissive[0]],
+            metallic: mat.metallic,
+            roughness: mat.roughness,
+            texture_scale: mat.texture_scale,
+            has_textures: flags.pack_into_word(texture_mask),
+            detail_fade_start: mat.detail_fade_start,
+            detail_fade_end: mat.detail_fade_end,
+            _pad: [emissive[1], emissive[2]],
+        }
+    }
+}
+
+/// Minimal subset of material fields needed to build GPU resources.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MaterialDesc {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,
+    pub emissive_color: [f32; 3],
+    pub emissive_intensity: f32,
     pub texture_scale: f32,
-    /// Path to an albedo texture file.
     pub albedo_texture: Option<String>,
-    /// Path to a normal texture file.
     pub normal_texture: Option<String>,
-    /// Path to an ARM texture file.
     pub roughness_metallic_texture: Option<String>,
-    /// Distance from camera where detail textures start fading.
     pub detail_fade_start: f32,
-    /// Distance from camera where detail textures are fully faded out.
     pub detail_fade_end: f32,
+    pub material_flags: MaterialSurfaceFlags,
 }
 
 /// Generate a solid-color RGBA pixel buffer at the given resolution.
@@ -68,17 +148,15 @@ fn fill_solid(r: u8, g: u8, b: u8, a: u8, resolution: u32) -> Vec<u8> {
     data
 }
 
-/// Try to load an image from `path`, resize it to `resolution x resolution`,
-/// and return the raw RGBA bytes.  Returns `None` if the file does not exist
-/// or cannot be decoded.
+/// Try to load and resize an image into raw RGBA bytes.
 fn load_and_resize(path: &str, resolution: u32) -> Option<Vec<u8>> {
     let img = match image::open(path) {
         Ok(img) => {
             info!("Loaded texture: {path}");
             img.to_rgba8()
         }
-        Err(e) => {
-            warn!("Failed to load texture '{path}': {e}");
+        Err(error) => {
+            warn!("Failed to load texture '{path}': {error}");
             return None;
         }
     };
@@ -93,11 +171,7 @@ fn load_and_resize(path: &str, resolution: u32) -> Option<Vec<u8>> {
     Some(resized.into_raw())
 }
 
-/// Build the [`GpuMaterialData`] array from material descriptions.
-///
-/// Returns `(gpu_materials, albedo_layers, normal_layers, arm_layers)` where
-/// each layer vec has one `Vec<u8>` entry per material containing
-/// `texture_resolution * texture_resolution * 4` bytes of RGBA pixel data.
+/// Build the packed GPU material data and texture layers.
 pub fn build_material_data(
     materials: &[MaterialDesc],
     texture_resolution: u32,
@@ -108,23 +182,20 @@ pub fn build_material_data(
     Vec<Vec<u8>>,
 ) {
     let mut gpu_materials = Vec::with_capacity(materials.len());
-    let mut albedo_layers: Vec<Vec<u8>> = Vec::with_capacity(materials.len());
-    let mut normal_layers: Vec<Vec<u8>> = Vec::with_capacity(materials.len());
-    let mut arm_layers: Vec<Vec<u8>> = Vec::with_capacity(materials.len());
+    let mut albedo_layers = Vec::with_capacity(materials.len());
+    let mut normal_layers = Vec::with_capacity(materials.len());
+    let mut arm_layers = Vec::with_capacity(materials.len());
 
     for mat in materials {
-        let mut has_textures: u32 = 0;
+        let mut texture_mask = 0u32;
 
-        // --- Albedo ---
         let albedo = mat
             .albedo_texture
             .as_deref()
-            .and_then(|p| load_and_resize(p, texture_resolution));
-
+            .and_then(|path| load_and_resize(path, texture_resolution));
         if albedo.is_some() {
-            has_textures |= 1;
+            texture_mask |= 1;
         }
-
         albedo_layers.push(albedo.unwrap_or_else(|| {
             fill_solid(
                 (mat.color[0].clamp(0.0, 1.0) * 255.0) as u8,
@@ -135,30 +206,24 @@ pub fn build_material_data(
             )
         }));
 
-        // --- Normal ---
         let normal = mat
             .normal_texture
             .as_deref()
-            .and_then(|p| load_and_resize(p, texture_resolution));
-
+            .and_then(|path| load_and_resize(path, texture_resolution));
         if normal.is_some() {
-            has_textures |= 2;
+            texture_mask |= 2;
         }
-
         normal_layers.push(
             normal.unwrap_or_else(|| fill_solid(128, 128, 255, 255, texture_resolution)),
         );
 
-        // --- ARM (AO / Roughness / Metallic) ---
         let arm = mat
             .roughness_metallic_texture
             .as_deref()
-            .and_then(|p| load_and_resize(p, texture_resolution));
-
+            .and_then(|path| load_and_resize(path, texture_resolution));
         if arm.is_some() {
-            has_textures |= 4;
+            texture_mask |= 4;
         }
-
         arm_layers.push(arm.unwrap_or_else(|| {
             fill_solid(
                 255,
@@ -169,18 +234,68 @@ pub fn build_material_data(
             )
         }));
 
-        // --- GPU material struct ---
-        gpu_materials.push(GpuMaterialData {
-            color: [mat.color[0], mat.color[1], mat.color[2], 1.0],
-            metallic: mat.metallic,
-            roughness: mat.roughness,
-            texture_scale: mat.texture_scale,
-            has_textures,
-            detail_fade_start: mat.detail_fade_start,
-            detail_fade_end: mat.detail_fade_end,
-            _pad: [0.0; 2],
-        });
+        gpu_materials.push(GpuMaterialData::from_material_desc(mat, texture_mask));
     }
 
     (gpu_materials, albedo_layers, normal_layers, arm_layers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_material_packs_emissive_and_flags() {
+        let material = MaterialDesc {
+            color: [0.25, 0.5, 0.75],
+            roughness: 0.6,
+            metallic: 0.1,
+            emissive_color: [1.0, 0.5, 0.25],
+            emissive_intensity: 2.0,
+            texture_scale: 1.0,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
+            material_flags: MaterialSurfaceFlags::CONTRIBUTES_GI
+                | MaterialSurfaceFlags::RECEIVES_REFLECTIONS,
+        };
+
+        let (gpu, _, _, _) = build_material_data(&[material], 4);
+        assert_eq!(gpu.len(), 1);
+        assert_eq!(gpu[0].texture_mask(), 0);
+        assert!(gpu[0]
+            .surface_flags()
+            .contains(MaterialSurfaceFlags::CONTRIBUTES_GI));
+        assert!(gpu[0]
+            .surface_flags()
+            .contains(MaterialSurfaceFlags::RECEIVES_REFLECTIONS));
+        assert!(gpu[0]
+            .surface_flags()
+            .contains(MaterialSurfaceFlags::EMISSIVE));
+        assert_eq!(gpu[0].emissive(), [2.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn material_desc_serde_roundtrip() {
+        let material = MaterialDesc {
+            color: [0.2, 0.4, 0.6],
+            roughness: 0.8,
+            metallic: 0.2,
+            emissive_color: [0.0, 1.0, 0.0],
+            emissive_intensity: 3.0,
+            texture_scale: 2.0,
+            albedo_texture: Some("foo.png".into()),
+            normal_texture: None,
+            roughness_metallic_texture: Some("arm.png".into()),
+            detail_fade_start: 10.0,
+            detail_fade_end: 20.0,
+            material_flags: MaterialSurfaceFlags::default(),
+        };
+
+        let json = serde_json::to_string(&material).expect("serialize");
+        let restored: MaterialDesc = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(material, restored);
+    }
 }

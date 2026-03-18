@@ -200,7 +200,7 @@ impl GpuState {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline_layout"),
             bind_group_layouts: &[&bind_group_layout],
-            immediate_size: 0,
+            push_constant_ranges: &[],
         });
 
         let depth_texture = Self::create_depth_texture(&device, &config);
@@ -246,7 +246,7 @@ impl GpuState {
                 alpha_to_coverage_enabled: false,
             },
             cache: None,
-            multiview_mask: None,
+            multiview: None,
         });
 
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -371,7 +371,7 @@ impl GpuState {
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
-                multiview_mask: None,
+                multiview: None,
             });
 
             render_pass.set_pipeline(&self.pipeline);
