@@ -7,6 +7,7 @@ struct FrameUniforms {
     light_color: vec4<f32>,
     ambient: vec4<f32>,
     light_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniforms {
@@ -107,6 +108,14 @@ struct VertexOutput {
     @location(2) uv: vec2<f32>,
     @location(3) vert_color: vec3<f32>,
     @location(4) @interpolate(flat) material_id: u32,
+    @location(5) curr_ndc: vec4<f32>,
+    @location(6) prev_ndc: vec4<f32>,
+};
+
+struct FragmentOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) normal_roughness: vec4<f32>,
+    @location(2) motion: vec2<f32>,
 };
 
 // GGX/Trowbridge-Reitz Normal Distribution Function
@@ -184,18 +193,23 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
     let world_normal = normalize((object.normal_matrix * vec4<f32>(in.normal, 0.0)).xyz);
 
+    let curr_clip = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    let prev_clip = frame.prev_view_proj * vec4<f32>(world_pos, 1.0);
+
     var out: VertexOutput;
-    out.clip_position = frame.view_proj * vec4<f32>(world_pos, 1.0);
+    out.clip_position = curr_clip;
     out.world_pos = world_pos;
     out.world_normal = world_normal;
     out.uv = in.uv;
     out.vert_color = in.color;
     out.material_id = in.material_id;
+    out.curr_ndc = curr_clip;
+    out.prev_ndc = prev_clip;
     return out;
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput) -> FragmentOutput {
     let N = normalize(in.world_normal);
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
 
@@ -309,5 +323,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let fog_color = vec3<f32>(0.5, 0.6, 0.8);
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
-    return vec4<f32>(color, object.base_color.a);
+    // Motion vectors: difference in screen UV between current and previous frame
+    let curr_uv = in.curr_ndc.xy / in.curr_ndc.w * 0.5 + 0.5;
+    let prev_uv = in.prev_ndc.xy / in.prev_ndc.w * 0.5 + 0.5;
+    let motion = curr_uv - prev_uv;
+
+    var out: FragmentOutput;
+    out.color = vec4<f32>(color, object.base_color.a);
+    out.normal_roughness = vec4<f32>(N * 0.5 + 0.5, roughness);
+    out.motion = motion;
+    return out;
 }

@@ -6,6 +6,7 @@
 pub mod camera;
 pub mod editor_camera;
 pub mod frame_graph;
+pub mod frame_renderer;
 pub mod game_camera;
 pub mod gizmo;
 pub mod gpu_mesh;
@@ -29,6 +30,7 @@ pub mod viewport_renderer;
 pub use camera::{Camera, Projection, projection_matrix, view_matrix};
 pub use editor_camera::{EditorCamera, Ray};
 pub use frame_graph::{RendererFrameGraph, RendererFrameGraphHandles, build_renderer_frame_graph};
+pub use frame_renderer::{FrameRenderer, HdrRenderTarget, HiZPass};
 pub use game_camera::{GameCameraMode, GameCameraState, game_camera_system};
 pub use gizmo::{GizmoAxis, GizmoLine, GizmoMode, GizmoState};
 pub use gpu_mesh::{GpuMesh, GpuMeshStorage};
