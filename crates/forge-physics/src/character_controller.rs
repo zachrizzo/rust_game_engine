@@ -1,0 +1,210 @@
+//! Character controller component for player movement and camera control.
+
+use forge_ecs::Component;
+use serde::{Deserialize, Serialize};
+
+/// Camera perspective mode for the player character.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum CameraMode {
+    #[default]
+    FirstPerson,
+    ThirdPerson,
+}
+
+/// Player character controller with movement, ground detection, and camera settings.
+/// Attach to an entity alongside RigidBody, Collider, and Camera for a playable character.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CharacterController {
+    // Movement
+    pub move_speed: f32,
+    pub sprint_multiplier: f32,
+    pub crouch_multiplier: f32,
+    pub jump_force: f32,
+    pub air_control: f32,
+
+    // Ground detection
+    pub ground_ray_length: f32,
+    pub max_slope_angle: f32,
+
+    // Camera
+    pub camera_mode: CameraMode,
+    pub mouse_sensitivity: f32,
+    pub pitch_min: f32,
+    pub pitch_max: f32,
+
+    // Third-person
+    pub camera_distance: f32,
+    pub camera_height_offset: f32,
+
+    // Runtime state (not serialized)
+    #[serde(skip)]
+    pub is_grounded: bool,
+    #[serde(skip)]
+    pub is_sprinting: bool,
+    #[serde(skip)]
+    pub is_crouching: bool,
+    #[serde(skip)]
+    pub yaw: f32,
+    #[serde(skip)]
+    pub pitch: f32,
+    #[serde(skip)]
+    pub vertical_velocity: f32,
+}
+
+impl Component for CharacterController {}
+
+impl Default for CharacterController {
+    fn default() -> Self {
+        Self {
+            move_speed: 6.0,
+            sprint_multiplier: 1.8,
+            crouch_multiplier: 0.4,
+            jump_force: 8.0,
+            air_control: 0.3,
+            ground_ray_length: 0.15,
+            max_slope_angle: 45.0,
+            camera_mode: CameraMode::FirstPerson,
+            mouse_sensitivity: 0.003,
+            pitch_min: -89.0_f32.to_radians(),
+            pitch_max: 89.0_f32.to_radians(),
+            camera_distance: 5.0,
+            camera_height_offset: 1.5,
+            is_grounded: false,
+            is_sprinting: false,
+            is_crouching: false,
+            yaw: 0.0,
+            pitch: 0.0,
+            vertical_velocity: 0.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_values_are_sensible() {
+        let cc = CharacterController::default();
+        assert!(cc.move_speed > 0.0, "move_speed should be positive");
+        assert!(
+            cc.sprint_multiplier > 1.0,
+            "sprint_multiplier should be > 1"
+        );
+        assert!(
+            cc.crouch_multiplier > 0.0 && cc.crouch_multiplier < 1.0,
+            "crouch_multiplier should be between 0 and 1"
+        );
+        assert!(cc.jump_force > 0.0, "jump_force should be positive");
+        assert!(
+            cc.air_control >= 0.0 && cc.air_control <= 1.0,
+            "air_control should be in [0, 1]"
+        );
+        assert!(
+            cc.ground_ray_length > 0.0,
+            "ground_ray_length should be positive"
+        );
+        assert!(
+            cc.max_slope_angle > 0.0 && cc.max_slope_angle <= 90.0,
+            "max_slope_angle should be in (0, 90]"
+        );
+        assert!(
+            cc.mouse_sensitivity > 0.0,
+            "mouse_sensitivity should be positive"
+        );
+        assert!(cc.pitch_min < 0.0, "pitch_min should be negative");
+        assert!(cc.pitch_max > 0.0, "pitch_max should be positive");
+        assert!(cc.pitch_min < cc.pitch_max, "pitch_min < pitch_max");
+        assert!(
+            cc.camera_distance > 0.0,
+            "camera_distance should be positive"
+        );
+        assert_eq!(cc.camera_mode, CameraMode::FirstPerson);
+        // Runtime state should start at defaults
+        assert!(!cc.is_grounded);
+        assert!(!cc.is_sprinting);
+        assert!(!cc.is_crouching);
+        assert_eq!(cc.yaw, 0.0);
+        assert_eq!(cc.pitch, 0.0);
+        assert_eq!(cc.vertical_velocity, 0.0);
+    }
+
+    #[test]
+    fn ron_serialization_roundtrip() {
+        let cc = CharacterController {
+            move_speed: 10.0,
+            sprint_multiplier: 2.0,
+            camera_mode: CameraMode::ThirdPerson,
+            camera_distance: 8.0,
+            ..Default::default()
+        };
+
+        let ron_str =
+            ron::ser::to_string_pretty(&cc, ron::ser::PrettyConfig::default()).unwrap();
+        let cc2: CharacterController = ron::from_str(&ron_str).unwrap();
+
+        assert_eq!(cc2.move_speed, 10.0);
+        assert_eq!(cc2.sprint_multiplier, 2.0);
+        assert_eq!(cc2.camera_mode, CameraMode::ThirdPerson);
+        assert_eq!(cc2.camera_distance, 8.0);
+        // Non-modified fields should survive the roundtrip
+        assert_eq!(cc2.jump_force, cc.jump_force);
+        assert_eq!(cc2.mouse_sensitivity, cc.mouse_sensitivity);
+    }
+
+    #[test]
+    fn serde_skip_fields_not_in_serialized_output() {
+        let mut cc = CharacterController::default();
+        cc.is_grounded = true;
+        cc.is_sprinting = true;
+        cc.is_crouching = true;
+        cc.yaw = 1.5;
+        cc.pitch = -0.3;
+        cc.vertical_velocity = -9.8;
+
+        let ron_str = ron::ser::to_string(&cc).unwrap();
+        assert!(
+            !ron_str.contains("is_grounded"),
+            "is_grounded should be skipped"
+        );
+        assert!(
+            !ron_str.contains("is_sprinting"),
+            "is_sprinting should be skipped"
+        );
+        assert!(
+            !ron_str.contains("is_crouching"),
+            "is_crouching should be skipped"
+        );
+        assert!(!ron_str.contains("yaw"), "yaw should be skipped");
+        assert!(!ron_str.contains("\"pitch\""), "pitch field should be skipped");
+        assert!(
+            !ron_str.contains("vertical_velocity"),
+            "vertical_velocity should be skipped"
+        );
+
+        // Deserialize and verify skipped fields are at defaults
+        let cc2: CharacterController = ron::from_str(&ron_str).unwrap();
+        assert!(!cc2.is_grounded);
+        assert!(!cc2.is_sprinting);
+        assert!(!cc2.is_crouching);
+        assert_eq!(cc2.yaw, 0.0);
+        assert_eq!(cc2.pitch, 0.0);
+        assert_eq!(cc2.vertical_velocity, 0.0);
+    }
+
+    #[test]
+    fn camera_mode_variants_serialize_correctly() {
+        let first_person = CameraMode::FirstPerson;
+        let ron_fp = ron::ser::to_string(&first_person).unwrap();
+        assert!(ron_fp.contains("FirstPerson"));
+        let deserialized_fp: CameraMode = ron::from_str(&ron_fp).unwrap();
+        assert_eq!(deserialized_fp, CameraMode::FirstPerson);
+
+        let third_person = CameraMode::ThirdPerson;
+        let ron_tp = ron::ser::to_string(&third_person).unwrap();
+        assert!(ron_tp.contains("ThirdPerson"));
+        let deserialized_tp: CameraMode = ron::from_str(&ron_tp).unwrap();
+        assert_eq!(deserialized_tp, CameraMode::ThirdPerson);
+    }
+}
