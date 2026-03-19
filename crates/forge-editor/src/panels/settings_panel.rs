@@ -1,6 +1,12 @@
 //! Settings panel — rendering, environment, and game mode settings.
 
 use crate::theme;
+use forge_physics::{GameModeConfig, SpawnBehavior, character_controller::CameraMode};
+use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
+use forge_renderer::{
+    RendererDebugView, RendererSettings, ShadowConfig as RendererShadowConfig,
+    ShadowQuality as RendererShadowQuality, TracingBackend,
+};
 
 /// Shadow filtering quality preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +234,156 @@ impl Default for SettingsPanel {
 impl SettingsPanel {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // ── Sync methods ──────────────────────────────────────────────
+
+    /// Sync panel state FROM world resources (called each frame before rendering UI).
+    pub fn sync_from_resources(
+        &mut self,
+        shadow: &RendererShadowConfig,
+        post_process: &PostProcessConfig,
+        renderer_settings: &RendererSettings,
+    ) {
+        // Shadow quality
+        self.shadow_quality = match shadow.quality {
+            RendererShadowQuality::Hard => 0,
+            RendererShadowQuality::PCF => 1,
+            RendererShadowQuality::PCSS => 2,
+        };
+        self.pcss_light_size = shadow.light_size;
+
+        // Post-process toggles
+        self.taa_enabled = post_process.taa.enabled;
+        self.gtao_enabled = post_process.gtao.intensity > 0.0;
+        if self.gtao_enabled {
+            self.gtao_intensity = post_process.gtao.intensity;
+        }
+        self.ssr_enabled = post_process.ssr.enabled;
+        self.ssr_max_steps = post_process.ssr.max_steps;
+        self.bloom_enabled = post_process.bloom.intensity > 0.0;
+        if self.bloom_enabled {
+            self.bloom_intensity = post_process.bloom.intensity;
+        }
+        self.volumetric_fog_enabled = post_process.volumetric_fog.enabled;
+        self.volumetric_fog_density = post_process.volumetric_fog.density;
+        self.ibl_enabled = post_process.ibl.enabled;
+        self.tonemap_operator = match post_process.tonemap.operator {
+            RendererToneMapOperator::AcesFilmic => 0,
+            RendererToneMapOperator::Reinhard => 1,
+            RendererToneMapOperator::AgX => 2,
+            RendererToneMapOperator::None => 3,
+        };
+
+        // GI mode — derived from tracing backends
+        self.gi_mode = match (
+            renderer_settings.global_illumination.tracing_backend,
+            renderer_settings.reflections.tracing_backend,
+        ) {
+            (TracingBackend::ScreenOnly, TracingBackend::ScreenOnly) => 0,
+            (TracingBackend::Software, TracingBackend::Software) => 1,
+            (TracingBackend::Hardware, TracingBackend::Hardware) => 3,
+            _ => 2, // Hybrid
+        };
+
+        // Debug view
+        self.debug_view = renderer_debug_view_to_index(renderer_settings.debug_view);
+    }
+
+    /// Write panel state TO world resources (called each frame after UI changes).
+    pub fn apply_to_resources(
+        &self,
+        shadow: &mut RendererShadowConfig,
+        post_process: &mut PostProcessConfig,
+        renderer_settings: &mut RendererSettings,
+    ) {
+        // Shadow quality
+        shadow.quality = match self.shadow_quality {
+            0 => RendererShadowQuality::Hard,
+            2 => RendererShadowQuality::PCSS,
+            _ => RendererShadowQuality::PCF,
+        };
+        shadow.light_size = self.pcss_light_size;
+
+        // Post-process
+        post_process.taa.enabled = self.taa_enabled;
+        post_process.gtao.intensity = if self.gtao_enabled {
+            self.gtao_intensity.max(0.01)
+        } else {
+            0.0
+        };
+        post_process.ssr.enabled = self.ssr_enabled;
+        post_process.ssr.max_steps = self.ssr_max_steps;
+        post_process.bloom.intensity = if self.bloom_enabled {
+            self.bloom_intensity.max(0.001)
+        } else {
+            0.0
+        };
+        post_process.bloom.threshold = self.bloom_threshold;
+        post_process.volumetric_fog.enabled = self.volumetric_fog_enabled;
+        post_process.volumetric_fog.density = self.volumetric_fog_density;
+        post_process.ibl.enabled = self.ibl_enabled;
+        post_process.tonemap.operator = match self.tonemap_operator {
+            0 => RendererToneMapOperator::AcesFilmic,
+            1 => RendererToneMapOperator::Reinhard,
+            2 => RendererToneMapOperator::AgX,
+            _ => RendererToneMapOperator::None,
+        };
+
+        // GI mode → tracing backends
+        let backend = match self.gi_mode {
+            0 => TracingBackend::ScreenOnly,
+            1 => TracingBackend::Software,
+            3 => TracingBackend::Hardware,
+            _ => TracingBackend::Hybrid,
+        };
+        renderer_settings.global_illumination.tracing_backend = backend;
+        renderer_settings.reflections.tracing_backend = backend;
+
+        // Debug view
+        renderer_settings.debug_view = renderer_debug_view_from_index(self.debug_view);
+    }
+
+    /// Build a `GameModeConfig` from the current panel state.
+    pub fn game_mode_config(&self) -> GameModeConfig {
+        GameModeConfig {
+            gravity: glam::Vec3::new(self.gravity[0], self.gravity[1], self.gravity[2]),
+            default_camera_mode: if self.default_camera_mode == 0 {
+                CameraMode::FirstPerson
+            } else {
+                CameraMode::ThirdPerson
+            },
+            spawn_behavior: match self.spawn_behavior {
+                1 => SpawnBehavior::AtSpawnPoint,
+                2 => SpawnBehavior::AtOrigin,
+                _ => SpawnBehavior::AtEditorCamera,
+            },
+            cursor_lock_on_play: self.cursor_lock_on_play,
+            show_crosshair: self.show_crosshair,
+            player_move_speed: self.player_move_speed,
+            player_jump_force: self.player_jump_force,
+            player_sprint_multiplier: self.player_sprint_multiplier,
+        }
+    }
+
+    /// Update panel state from an existing `GameModeConfig`.
+    pub fn sync_from_game_mode_config(&mut self, config: &GameModeConfig) {
+        self.gravity = [config.gravity.x, config.gravity.y, config.gravity.z];
+        self.default_camera_mode = if config.default_camera_mode == CameraMode::FirstPerson {
+            0
+        } else {
+            1
+        };
+        self.spawn_behavior = match config.spawn_behavior {
+            SpawnBehavior::AtEditorCamera => 0,
+            SpawnBehavior::AtSpawnPoint => 1,
+            SpawnBehavior::AtOrigin => 2,
+        };
+        self.cursor_lock_on_play = config.cursor_lock_on_play;
+        self.show_crosshair = config.show_crosshair;
+        self.player_move_speed = config.player_move_speed;
+        self.player_jump_force = config.player_jump_force;
+        self.player_sprint_multiplier = config.player_sprint_multiplier;
     }
 
     /// Render the settings panel UI.
@@ -626,5 +782,39 @@ fn debug_view_from_index(i: u32) -> DebugViewMode {
         all[i as usize]
     } else {
         DebugViewMode::None
+    }
+}
+
+/// Convert a `RendererDebugView` to a u32 index matching `DebugViewMode::all()` order.
+fn renderer_debug_view_to_index(view: RendererDebugView) -> u32 {
+    match view {
+        RendererDebugView::None => 0,
+        RendererDebugView::GBufferAlbedo => 1,
+        RendererDebugView::GBufferNormal => 2,
+        RendererDebugView::GBufferMaterial => 3,
+        RendererDebugView::MotionVectors => 4,
+        RendererDebugView::SdfCoverage => 5,
+        RendererDebugView::TerrainDistance => 6,
+        RendererDebugView::SurfaceCache => 7,
+        RendererDebugView::RadianceCache => 8,
+        RendererDebugView::ReflectionConfidence => 9,
+        RendererDebugView::TraceSource => 10,
+    }
+}
+
+/// Convert a u32 index back to a `RendererDebugView`.
+fn renderer_debug_view_from_index(i: u32) -> RendererDebugView {
+    match i {
+        1 => RendererDebugView::GBufferAlbedo,
+        2 => RendererDebugView::GBufferNormal,
+        3 => RendererDebugView::GBufferMaterial,
+        4 => RendererDebugView::MotionVectors,
+        5 => RendererDebugView::SdfCoverage,
+        6 => RendererDebugView::TerrainDistance,
+        7 => RendererDebugView::SurfaceCache,
+        8 => RendererDebugView::RadianceCache,
+        9 => RendererDebugView::ReflectionConfidence,
+        10 => RendererDebugView::TraceSource,
+        _ => RendererDebugView::None,
     }
 }

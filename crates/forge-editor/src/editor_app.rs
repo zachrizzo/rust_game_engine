@@ -214,9 +214,13 @@ impl EditorApp {
         ) {
             self.world_panel
                 .sync_rendering_from_resources(shadow, post_process, renderer_settings);
+            // Also sync the new settings panel from the same resources.
+            self.settings_panel
+                .sync_from_resources(shadow, post_process, renderer_settings);
         }
         let config = Self::ensure_game_mode_config(world);
         self.world_panel.sync_from_game_mode_config(&config);
+        self.settings_panel.sync_from_game_mode_config(&config);
         self.viewport.show_crosshair = config.show_crosshair;
         Self::apply_game_mode_config(world, &config);
     }
@@ -248,6 +252,33 @@ impl EditorApp {
         self.viewport.show_crosshair = game_mode.show_crosshair;
         Self::apply_game_mode_config(world, &game_mode);
         settings
+    }
+
+    /// Write settings panel changes back to the ECS world (rendering + game mode).
+    fn persist_settings_panel_to_world(&mut self, world: &mut World) {
+        let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
+        let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
+        let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
+        if let (Some(mut shadow), Some(mut post_process), Some(mut renderer_settings)) = (
+            shadow_snapshot,
+            post_process_snapshot,
+            renderer_settings_snapshot,
+        ) {
+            self.settings_panel.apply_to_resources(
+                &mut shadow,
+                &mut post_process,
+                &mut renderer_settings,
+            );
+            world.insert_resource(shadow);
+            world.insert_resource(post_process);
+            world.insert_resource(renderer_settings);
+        }
+        let entity = Self::ensure_voxel_world_entity(world);
+        let game_mode = self.settings_panel.game_mode_config();
+        world.insert(entity, game_mode.clone());
+        world.insert_resource(game_mode.clone());
+        self.viewport.show_crosshair = game_mode.show_crosshair;
+        Self::apply_game_mode_config(world, &game_mode);
     }
 
     // ── Scene management ─────────────────────────────────────────────
@@ -1025,6 +1056,7 @@ impl EditorApp {
         }
 
         let settings = self.persist_world_panel_to_world(world);
+        self.persist_settings_panel_to_world(world);
 
         // Handle terrain generation from landscape panel.
         let should_rebuild = self.landscape_panel.generate_requested
