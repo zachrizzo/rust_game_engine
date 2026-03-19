@@ -27,3 +27,6 @@ rfd = { workspace = true }
 tracing = { workspace = true }
 glam = { workspace = true }
 rayon = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
