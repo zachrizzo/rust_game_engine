@@ -14,7 +14,7 @@ EntityDescriptor(
         ComponentDescriptor(
             type_name: "RigidBody",
             data: {
-                "body_type": "Dynamic",
+                "body_type": "KinematicVelocityBased",
                 "mass": 70.0,
                 "linear_damping": 0.5,
                 "angular_damping": 0.5,

@@ -5,7 +5,9 @@ use forge_math::Transform;
 use glam::Vec3;
 use tracing;
 
-use crate::components::{Collider, ExternalForce, ExternalImpulse, RigidBody, Velocity};
+use crate::components::{
+    Collider, ExternalForce, ExternalImpulse, RigidBody, RigidBodyType as ForgeBodyType, Velocity,
+};
 use crate::physics_world::PhysicsWorld;
 
 /// Marker resource that gates physics execution.
@@ -93,21 +95,48 @@ pub fn insert_physics_bodies(world: &mut World) {
     }
 }
 
-/// Pushes ECS Transform changes to the Rapier physics world.
+/// Pushes ECS Transform / Velocity changes to the Rapier physics world.
+///
+/// The sync strategy depends on the body type:
+/// - **Fixed / KinematicPositionBased**: sync position + rotation (ECS owns position).
+/// - **KinematicVelocityBased**: sync velocity + rotation only (Rapier moves the body).
+/// - **Dynamic**: skip position sync (Rapier owns position via forces/gravity).
 pub fn sync_transforms_to_physics(world: &mut World) {
-    let mut updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
+    // Collect per-body-type data in one pass.
+    let mut position_updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
+    let mut velocity_updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
 
     {
-        let mut query =
-            forge_ecs::QueryState::<(forge_ecs::Entity, &Transform, &RigidBody)>::new(world);
-        query.for_each(world, |(entity, transform, _rb)| {
-            updates.push((entity, transform.translation, transform.rotation));
+        let mut query = forge_ecs::QueryState::<(
+            forge_ecs::Entity,
+            &Transform,
+            &RigidBody,
+            Option<&Velocity>,
+        )>::new(world);
+
+        query.for_each(world, |(entity, transform, rb, vel)| {
+            match rb.body_type {
+                ForgeBodyType::Fixed | ForgeBodyType::KinematicPositionBased => {
+                    position_updates.push((entity, transform.translation, transform.rotation));
+                }
+                ForgeBodyType::KinematicVelocityBased => {
+                    let linvel = vel.map(|v| v.linear).unwrap_or(Vec3::ZERO);
+                    velocity_updates.push((entity, linvel, transform.rotation));
+                }
+                ForgeBodyType::Dynamic => {
+                    // Rapier owns position for dynamic bodies — do not overwrite.
+                }
+            }
         });
     }
 
     if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
-        for (entity, translation, rotation) in updates {
+        for (entity, translation, rotation) in position_updates {
             pw.set_body_translation(entity, translation);
+            pw.set_body_rotation(entity, rotation);
+        }
+        for (entity, linvel, rotation) in velocity_updates {
+            pw.set_body_linvel(entity, linvel);
             pw.set_body_rotation(entity, rotation);
         }
     }

@@ -1188,6 +1188,111 @@ impl McpTool for ExitPlayModeTool {
     }
 }
 
+// ── Game Mode tools ──
+
+pub struct SetGameModeTool;
+impl McpTool for SetGameModeTool {
+    fn name(&self) -> &str {
+        "forge_set_game_mode"
+    }
+    fn description(&self) -> &str {
+        "Set a GameModeConfig property. Properties: gravity ([x,y,z]), default_camera_mode (first_person|third_person), spawn_behavior (at_editor_camera|at_spawn_point|at_origin), cursor_lock_on_play (bool), show_crosshair (bool), player_move_speed (number), player_jump_force (number), player_sprint_multiplier (number)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "property": { "type": "string", "description": "GameModeConfig field name" },
+                "value": { "description": "New value for the property (number, string, bool, or array)" }
+            },
+            "required": ["property", "value"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let property = input
+            .get("property")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: property")?
+            .to_string();
+        let value = input
+            .get("value")
+            .cloned()
+            .ok_or("Missing required parameter: value")?;
+        Ok(EngineCommand::SetGameMode { property, value })
+    }
+}
+
+pub struct GetGameModeTool;
+impl McpTool for GetGameModeTool {
+    fn name(&self) -> &str {
+        "forge_get_game_mode"
+    }
+    fn description(&self) -> &str {
+        "Return the current GameModeConfig as JSON, including gravity, camera mode, spawn behavior, and player movement settings."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {} })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::GetGameMode)
+    }
+}
+
+pub struct AddSpawnPointTool;
+impl McpTool for AddSpawnPointTool {
+    fn name(&self) -> &str {
+        "forge_add_spawn_point"
+    }
+    fn description(&self) -> &str {
+        "Create a SpawnPoint entity at a position with a label. Used by SpawnBehavior::AtSpawnPoint to determine where players spawn."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "position": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "description": "Spawn point position [x, y, z]"
+                },
+                "label": { "type": "string", "description": "Human-readable label for the spawn point" },
+                "is_default": { "type": "boolean", "description": "Whether this is the default spawn point (default: true)" }
+            },
+            "required": ["position", "label"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let pos_arr = input
+            .get("position")
+            .and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: position")?;
+        if pos_arr.len() != 3 {
+            return Err("position must be an array of 3 numbers".to_string());
+        }
+        let position = [
+            pos_arr[0].as_f64().ok_or("position[0] must be number")? as f32,
+            pos_arr[1].as_f64().ok_or("position[1] must be number")? as f32,
+            pos_arr[2].as_f64().ok_or("position[2] must be number")? as f32,
+        ];
+        let label = input
+            .get("label")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: label")?
+            .to_string();
+        let is_default = input
+            .get("is_default")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        Ok(EngineCommand::AddSpawnPoint {
+            position,
+            label,
+            is_default,
+        })
+    }
+}
+
 /// Returns all built-in MCP tools.
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     vec![
@@ -1224,6 +1329,9 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(SetCharacterPropertyTool),
         Box::new(EnterPlayModeTool),
         Box::new(ExitPlayModeTool),
+        Box::new(SetGameModeTool),
+        Box::new(GetGameModeTool),
+        Box::new(AddSpawnPointTool),
     ]
 }
 

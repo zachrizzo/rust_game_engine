@@ -213,15 +213,21 @@ mod tests {
     fn offscreen_specs_include_deferred_and_history_targets() {
         let specs = build_offscreen_texture_specs(RendererHdrFormat::Rgba16Float);
         assert_eq!(specs[0].kind, OffscreenTextureKind::Color);
-        assert!(specs
-            .iter()
-            .any(|spec| spec.kind == OffscreenTextureKind::MotionVectors));
-        assert!(specs
-            .iter()
-            .any(|spec| spec.kind == OffscreenTextureKind::Reflections));
-        assert!(specs
-            .iter()
-            .any(|spec| spec.kind == OffscreenTextureKind::History));
+        assert!(
+            specs
+                .iter()
+                .any(|spec| spec.kind == OffscreenTextureKind::MotionVectors)
+        );
+        assert!(
+            specs
+                .iter()
+                .any(|spec| spec.kind == OffscreenTextureKind::Reflections)
+        );
+        assert!(
+            specs
+                .iter()
+                .any(|spec| spec.kind == OffscreenTextureKind::History)
+        );
     }
 
     #[test]

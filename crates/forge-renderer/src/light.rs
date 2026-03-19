@@ -79,8 +79,8 @@ pub struct AmbientLight {
 impl Default for AmbientLight {
     fn default() -> Self {
         Self {
-            color: [1.0, 1.0, 1.0],
-            intensity: 0.1,
+            color: [0.6, 0.7, 0.9], // slight sky-blue tint
+            intensity: 0.35,
         }
     }
 }

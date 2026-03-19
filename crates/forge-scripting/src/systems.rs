@@ -113,9 +113,13 @@ fn populate_snapshot(world: &World, snapshot: &mut ScriptWorldSnapshot) {
     query.for_each(world, |(entity, transform)| {
         let id = entity_to_script_id(entity);
         let t = transform.translation;
-        snapshot.translations.insert(id, (t.x as f64, t.y as f64, t.z as f64));
+        snapshot
+            .translations
+            .insert(id, (t.x as f64, t.y as f64, t.z as f64));
         let r = transform.rotation;
-        snapshot.rotations.insert(id, (r.x as f64, r.y as f64, r.z as f64, r.w as f64));
+        snapshot
+            .rotations
+            .insert(id, (r.x as f64, r.y as f64, r.z as f64, r.w as f64));
     });
 
     // Extract pressed keys from InputState if available.

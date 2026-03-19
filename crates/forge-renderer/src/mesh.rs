@@ -174,6 +174,109 @@ impl Default for MeshRenderer {
 
 impl Component for MeshRenderer {}
 
+impl Mesh {
+    /// Generate a capsule mesh (two hemispheres + cylinder).
+    /// `radius` is the capsule radius, `half_height` is the distance from center to the top of the cylinder (not including caps).
+    /// Total height = 2 * (half_height + radius).
+    pub fn capsule(radius: f32, half_height: f32, segments: u32, rings: u32) -> Self {
+        let segments = segments.max(4);
+        let rings = rings.max(2);
+
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        // Top hemisphere (offset up by half_height)
+        let half_rings = rings / 2;
+        for ring in 0..=half_rings {
+            let phi = std::f32::consts::FRAC_PI_2 * ring as f32 / half_rings as f32; // 0 to PI/2
+            let sin_phi = phi.sin();
+            let cos_phi = phi.cos();
+
+            for seg in 0..=segments {
+                let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+                let x = theta.cos() * sin_phi;
+                let y = cos_phi;
+                let z = theta.sin() * sin_phi;
+
+                let u = seg as f32 / segments as f32;
+                let v = ring as f32 / (rings + 1) as f32;
+
+                vertices.push(Vertex {
+                    position: [x * radius, y * radius + half_height, z * radius],
+                    normal: [x, y, z],
+                    uv: [u, v],
+                });
+            }
+        }
+
+        // Cylinder body (2 rings at top and bottom of cylinder)
+        for i in 0..=1u32 {
+            let y_offset = if i == 0 { half_height } else { -half_height };
+            let v_coord = if i == 0 {
+                half_rings as f32 / (rings + 1) as f32
+            } else {
+                (half_rings + 1) as f32 / (rings + 1) as f32
+            };
+
+            for seg in 0..=segments {
+                let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+                let x = theta.cos();
+                let z = theta.sin();
+
+                vertices.push(Vertex {
+                    position: [x * radius, y_offset, z * radius],
+                    normal: [x, 0.0, z],
+                    uv: [seg as f32 / segments as f32, v_coord],
+                });
+            }
+        }
+
+        // Bottom hemisphere (offset down by half_height)
+        for ring in 0..=half_rings {
+            let phi = std::f32::consts::FRAC_PI_2
+                + std::f32::consts::FRAC_PI_2 * ring as f32 / half_rings as f32; // PI/2 to PI
+            let sin_phi = phi.sin();
+            let cos_phi = phi.cos();
+
+            for seg in 0..=segments {
+                let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+                let x = theta.cos() * sin_phi;
+                let y = cos_phi;
+                let z = theta.sin() * sin_phi;
+
+                let u = seg as f32 / segments as f32;
+                let v = (half_rings + 1 + ring) as f32 / (rings + 1) as f32;
+
+                vertices.push(Vertex {
+                    position: [x * radius, y * radius - half_height, z * radius],
+                    normal: [x, y, z],
+                    uv: [u, v],
+                });
+            }
+        }
+
+        // Generate indices for all sections
+        let total_rows = (half_rings + 1) + 1 + (half_rings + 1); // top hemisphere rows + cylinder + bottom hemisphere rows
+        let stride = segments + 1;
+        for row in 0..(total_rows - 1) {
+            for seg in 0..segments {
+                let current = row * stride + seg;
+                let next = current + stride;
+
+                indices.push(current);
+                indices.push(next);
+                indices.push(current + 1);
+
+                indices.push(current + 1);
+                indices.push(next);
+                indices.push(next + 1);
+            }
+        }
+
+        Self { vertices, indices }
+    }
+}
+
 impl MeshRenderer {
     pub fn new(mesh: impl Into<String>) -> Self {
         Self {

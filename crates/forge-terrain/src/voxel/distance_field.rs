@@ -1,9 +1,9 @@
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
+use super::VoxelMaterialId;
 use super::chunk::VoxelChunk;
 use super::world::VoxelWorld;
-use super::VoxelMaterialId;
 
 fn ivec3_to_array(value: IVec3) -> [i32; 3] {
     [value.x, value.y, value.z]
@@ -418,16 +418,40 @@ fn fast_sweep_chunk(chunk: &mut TerrainDistanceFieldChunk) {
                         if frozen[i] {
                             continue;
                         }
-                        let dx_val = if x > 0 { dist[idx(x - 1, y, z, res)] } else { f32::MAX * 0.5 };
-                        let dx_val2 = if x + 1 < res { dist[idx(x + 1, y, z, res)] } else { f32::MAX * 0.5 };
+                        let dx_val = if x > 0 {
+                            dist[idx(x - 1, y, z, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
+                        let dx_val2 = if x + 1 < res {
+                            dist[idx(x + 1, y, z, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
                         let ax = dx_val.min(dx_val2);
 
-                        let dy_val = if y > 0 { dist[idx(x, y - 1, z, res)] } else { f32::MAX * 0.5 };
-                        let dy_val2 = if y + 1 < res { dist[idx(x, y + 1, z, res)] } else { f32::MAX * 0.5 };
+                        let dy_val = if y > 0 {
+                            dist[idx(x, y - 1, z, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
+                        let dy_val2 = if y + 1 < res {
+                            dist[idx(x, y + 1, z, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
                         let ay = dy_val.min(dy_val2);
 
-                        let dz_val = if z > 0 { dist[idx(x, y, z - 1, res)] } else { f32::MAX * 0.5 };
-                        let dz_val2 = if z + 1 < res { dist[idx(x, y, z + 1, res)] } else { f32::MAX * 0.5 };
+                        let dz_val = if z > 0 {
+                            dist[idx(x, y, z - 1, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
+                        let dz_val2 = if z + 1 < res {
+                            dist[idx(x, y, z + 1, res)]
+                        } else {
+                            f32::MAX * 0.5
+                        };
                         let az = dz_val.min(dz_val2);
 
                         let candidate = solve_eikonal(ax, ay, az, h);

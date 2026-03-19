@@ -4,8 +4,8 @@ use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_physics::{
-    character_controller::CameraMode, Collider, ColliderShape, CharacterController, RigidBody,
-    RigidBodyType,
+    CharacterController, Collider, ColliderShape, RigidBody, RigidBodyType,
+    character_controller::CameraMode,
 };
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, Projection, SpotLight};
 use forge_scene::EntityName;
@@ -1082,17 +1082,13 @@ impl InspectorPanel {
                             ui.horizontal(|ui| {
                                 ui.label("Jump Force");
                                 cc_changed |= ui
-                                    .add(
-                                        egui::Slider::new(&mut jump_force, 0.0..=30.0),
-                                    )
+                                    .add(egui::Slider::new(&mut jump_force, 0.0..=30.0))
                                     .changed();
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Air Control");
                                 cc_changed |= ui
-                                    .add(
-                                        egui::Slider::new(&mut air_control, 0.0..=1.0),
-                                    )
+                                    .add(egui::Slider::new(&mut air_control, 0.0..=1.0))
                                     .changed();
                             });
 
@@ -1187,9 +1183,7 @@ impl InspectorPanel {
                                 ui.horizontal(|ui| {
                                     ui.label("Camera Distance");
                                     cc_changed |= ui
-                                        .add(
-                                            egui::Slider::new(&mut camera_distance, 1.0..=20.0),
-                                        )
+                                        .add(egui::Slider::new(&mut camera_distance, 1.0..=20.0))
                                         .changed();
                                 });
                                 ui.horizontal(|ui| {

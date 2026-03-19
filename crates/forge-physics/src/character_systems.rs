@@ -10,7 +10,7 @@ use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 
 use crate::character_controller::{CameraMode, CharacterController};
-use crate::components::Velocity;
+use crate::components::{RigidBody, RigidBodyType, Velocity};
 
 /// Snapshot of the input values needed by the character controller.
 ///
@@ -62,12 +62,21 @@ pub fn character_controller_system(world: &mut World) {
         .resource::<forge_core::Time>()
         .map(|t| t.delta_seconds())
         .unwrap_or(1.0 / 60.0);
+    let gravity = world
+        .resource::<crate::game_mode::GameModeConfig>()
+        .map(|config| config.gravity)
+        .unwrap_or(glam::Vec3::new(0.0, -9.81, 0.0));
 
     // ── 2. Collect entity data we need to mutate ─────────────────────────
     // We collect entity IDs first, then apply changes per-entity, following
     // the same borrow-safe pattern used by `physics_update_system`.
     let entities: Vec<forge_ecs::Entity> = {
-        let mut q = QueryState::<(forge_ecs::Entity, &CharacterController, &Transform, &Velocity)>::new(world);
+        let mut q = QueryState::<(
+            forge_ecs::Entity,
+            &CharacterController,
+            &Transform,
+            &Velocity,
+        )>::new(world);
         let mut ids = Vec::new();
         q.for_each(world, |(e, _cc, _t, _v)| {
             ids.push(e);
@@ -99,7 +108,19 @@ pub fn character_controller_system(world: &mut World) {
         }
 
         // Read back controller values we need for velocity / transform math.
-        let (yaw, move_speed, sprint_mult, crouch_mult, air_control, is_grounded, is_sprinting, is_crouching, jump_force) = {
+        let (
+            yaw,
+            move_speed,
+            sprint_mult,
+            crouch_mult,
+            air_control,
+            is_grounded,
+            is_sprinting,
+            is_crouching,
+            jump_force,
+            body_type,
+        ) = {
+            let body_type = world.get::<RigidBody>(entity).map(|rb| rb.body_type);
             match world.get::<CharacterController>(entity) {
                 Some(c) => (
                     c.yaw,
@@ -111,16 +132,15 @@ pub fn character_controller_system(world: &mut World) {
                     c.is_sprinting,
                     c.is_crouching,
                     c.jump_force,
+                    body_type,
                 ),
                 None => continue,
             }
         };
 
         // Compute movement direction relative to yaw
-        let yaw_sin = yaw.sin();
-        let yaw_cos = yaw.cos();
-        let forward = glam::Vec3::new(-yaw_sin, 0.0, -yaw_cos);
-        let right = glam::Vec3::new(yaw_cos, 0.0, -yaw_sin);
+        let forward = glam::Vec3::new(yaw.cos(), 0.0, yaw.sin()).normalize_or_zero();
+        let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
 
         let mut move_dir = forward * snapshot.move_forward + right * snapshot.move_right;
         if move_dir.length_squared() > 0.001 {
@@ -143,21 +163,38 @@ pub fn character_controller_system(world: &mut World) {
             velocity.linear.x = target_horizontal.x;
             velocity.linear.z = target_horizontal.z;
 
+            // Kinematic velocity bodies need gravity applied manually.
+            if matches!(
+                body_type,
+                Some(RigidBodyType::KinematicVelocityBased) | None
+            ) {
+                if !is_grounded {
+                    velocity.linear += gravity * dt;
+                } else {
+                    let gravity_dir = gravity.normalize_or_zero();
+                    let downward_speed = velocity.linear.dot(gravity_dir);
+                    if downward_speed > 0.0 {
+                        velocity.linear -= gravity_dir * downward_speed;
+                    }
+                }
+            }
+
             // Jump
             if is_grounded && snapshot.jump_just_pressed {
-                velocity.linear.y = jump_force;
+                let jump_dir = (-gravity).normalize_or_zero();
+                if jump_dir.length_squared() > 0.0 {
+                    velocity.linear += jump_dir * jump_force;
+                } else {
+                    velocity.linear.y = jump_force;
+                }
             }
         }
 
         // Update transform rotation (yaw only; pitch is camera-only)
         if let Some(transform) = world.get_mut::<Transform>(entity) {
-            transform.rotation = glam::Quat::from_rotation_y(yaw);
+            transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, forward);
         }
     }
-
-    // Suppress unused variable warning — dt is available for future
-    // acceleration / deceleration smoothing.
-    let _ = dt;
 }
 
 /// Simple ground detection based on vertical velocity.
@@ -279,11 +316,9 @@ mod tests {
         character_controller_system(&mut world);
 
         let vel = world.get::<Velocity>(entity).unwrap();
-        // Moving forward (W pressed) with default yaw=0 should produce
-        // non-zero velocity in the Z direction (negative Z is forward).
         assert!(
-            vel.linear.length_squared() > 0.001,
-            "velocity should be non-zero after pressing W: {:?}",
+            vel.linear.x > 0.0 && vel.linear.z.abs() < 1e-5,
+            "velocity should follow the camera-facing +X axis at yaw=0: {:?}",
             vel.linear
         );
     }
@@ -352,9 +387,43 @@ mod tests {
         character_controller_system(&mut world);
 
         let vel = world.get::<Velocity>(entity).unwrap();
-        assert_eq!(
-            vel.linear.y, 0.0,
+        // Gravity pulls y negative; jump should NOT fire when airborne.
+        assert!(
+            vel.linear.y <= 0.0,
             "should not jump when airborne, got y={}",
+            vel.linear.y
+        );
+    }
+
+    #[test]
+    fn character_controller_system_uses_game_mode_gravity_for_kinematic_players() {
+        let mut world = World::new();
+        world.insert_resource(forge_input::InputState::new());
+        world.insert_resource(forge_input::default_player_bindings());
+        world.insert_resource(crate::game_mode::GameModeConfig {
+            gravity: glam::Vec3::new(0.0, -20.0, 0.0),
+            ..Default::default()
+        });
+
+        let entity = world.spawn((
+            CharacterController {
+                is_grounded: false,
+                ..Default::default()
+            },
+            crate::components::RigidBody {
+                body_type: crate::components::RigidBodyType::KinematicVelocityBased,
+                ..Default::default()
+            },
+            Transform::default(),
+            Velocity::default(),
+        ));
+
+        character_controller_system(&mut world);
+
+        let vel = world.get::<Velocity>(entity).unwrap();
+        assert!(
+            vel.linear.y < -0.3,
+            "custom gravity should affect the kinematic player, got y={}",
             vel.linear.y
         );
     }

@@ -144,6 +144,16 @@ impl PhysicsWorld {
         );
     }
 
+    /// Updates the world gravity used for subsequent simulation steps.
+    pub fn set_gravity(&mut self, gravity: Vec3) {
+        self.gravity = to_rapier_vec(gravity);
+    }
+
+    /// Returns the current world gravity.
+    pub fn gravity(&self) -> Vec3 {
+        from_rapier_vec(self.gravity)
+    }
+
     /// Casts a ray and returns the first hit.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RaycastHit> {
         let ray = rapier3d::geometry::Ray::new(to_rapier_vec(origin), to_rapier_vec(direction));
@@ -203,6 +213,24 @@ impl PhysicsWorld {
                     rotation.x, rotation.y, rotation.z, rotation.w,
                 );
                 body.set_rotation(rotation, true);
+            }
+        }
+    }
+
+    /// Sets the linear velocity of a rigid body by entity.
+    pub fn set_body_linvel(&mut self, entity: Entity, linvel: Vec3) {
+        if let Some(handle) = self.entity_to_body.get(&entity) {
+            if let Some(body) = self.rigid_body_set.get_mut(*handle) {
+                body.set_linvel(to_rapier_vec(linvel), true);
+            }
+        }
+    }
+
+    /// Sets the angular velocity of a rigid body by entity.
+    pub fn set_body_angvel(&mut self, entity: Entity, angvel: Vec3) {
+        if let Some(handle) = self.entity_to_body.get(&entity) {
+            if let Some(body) = self.rigid_body_set.get_mut(*handle) {
+                body.set_angvel(to_rapier_vec(angvel), true);
             }
         }
     }
@@ -331,6 +359,27 @@ mod tests {
 
         world.remove_entity(entity);
         assert!(!world.contains(entity));
+    }
+
+    #[test]
+    fn set_body_linvel_moves_kinematic_body() {
+        let mut world = PhysicsWorld::with_default_gravity();
+        let entity = Entity::from_raw_parts(10, 0);
+        let rb = RigidBody {
+            body_type: ForgeBodyType::KinematicVelocityBased,
+            ..Default::default()
+        };
+        let collider = Collider {
+            shape: ColliderShape::Ball { radius: 0.5 },
+            ..Default::default()
+        };
+        world.insert_entity(entity, &rb, &collider, Vec3::ZERO);
+        world.set_body_linvel(entity, Vec3::new(10.0, 0.0, 0.0));
+        for _ in 0..60 {
+            world.step();
+        }
+        let pos = world.get_body_translation(entity).unwrap();
+        assert!(pos.x > 0.0, "Kinematic body should have moved: x={}", pos.x);
     }
 
     #[test]

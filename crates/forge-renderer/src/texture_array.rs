@@ -213,9 +213,8 @@ pub fn build_material_data(
         if normal.is_some() {
             texture_mask |= 2;
         }
-        normal_layers.push(
-            normal.unwrap_or_else(|| fill_solid(128, 128, 255, 255, texture_resolution)),
-        );
+        normal_layers
+            .push(normal.unwrap_or_else(|| fill_solid(128, 128, 255, 255, texture_resolution)));
 
         let arm = mat
             .roughness_metallic_texture
@@ -265,15 +264,21 @@ mod tests {
         let (gpu, _, _, _) = build_material_data(&[material], 4);
         assert_eq!(gpu.len(), 1);
         assert_eq!(gpu[0].texture_mask(), 0);
-        assert!(gpu[0]
-            .surface_flags()
-            .contains(MaterialSurfaceFlags::CONTRIBUTES_GI));
-        assert!(gpu[0]
-            .surface_flags()
-            .contains(MaterialSurfaceFlags::RECEIVES_REFLECTIONS));
-        assert!(gpu[0]
-            .surface_flags()
-            .contains(MaterialSurfaceFlags::EMISSIVE));
+        assert!(
+            gpu[0]
+                .surface_flags()
+                .contains(MaterialSurfaceFlags::CONTRIBUTES_GI)
+        );
+        assert!(
+            gpu[0]
+                .surface_flags()
+                .contains(MaterialSurfaceFlags::RECEIVES_REFLECTIONS)
+        );
+        assert!(
+            gpu[0]
+                .surface_flags()
+                .contains(MaterialSurfaceFlags::EMISSIVE)
+        );
         assert_eq!(gpu[0].emissive(), [2.0, 1.0, 0.5]);
     }
 

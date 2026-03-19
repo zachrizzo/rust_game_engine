@@ -292,13 +292,7 @@ impl VoxelPhysicsState {
                 let material = fv.material;
                 let density = fv.density;
 
-                set_voxel(
-                    land_pos,
-                    Voxel {
-                        material,
-                        density,
-                    },
-                );
+                set_voxel(land_pos, Voxel { material, density });
                 self.dirty_chunks.insert(world_pos_to_chunk(land_pos));
                 // We need to collect neighbor enqueues, but can't borrow self mutably
                 // while iterating, so collect the position first.
@@ -406,9 +400,8 @@ mod tests {
         config: &VoxelPhysicsConfig,
         world: &RefCell<HashMap<IVec3, Voxel>>,
     ) {
-        let getter = |pos: IVec3| -> Voxel {
-            world.borrow().get(&pos).copied().unwrap_or_else(Voxel::air)
-        };
+        let getter =
+            |pos: IVec3| -> Voxel { world.borrow().get(&pos).copied().unwrap_or_else(Voxel::air) };
         let mut setter = |pos: IVec3, v: Voxel| {
             world.borrow_mut().insert(pos, v);
         };
@@ -540,7 +533,9 @@ mod tests {
         let world = make_world();
         // Place a sand voxel floating at y=10 with no neighbors
         let floating_pos = IVec3::new(0, 10, 0);
-        world.borrow_mut().insert(floating_pos, Voxel::solid(VoxelMaterialId::SAND));
+        world
+            .borrow_mut()
+            .insert(floating_pos, Voxel::solid(VoxelMaterialId::SAND));
 
         let mut state = VoxelPhysicsState::new();
         let config = test_config();
@@ -552,7 +547,8 @@ mod tests {
 
         // The original position should now be air
         assert!(
-            world.borrow()
+            world
+                .borrow()
                 .get(&floating_pos)
                 .map_or(true, |v| v.is_air()),
             "Floating voxel should have been removed"
@@ -569,11 +565,15 @@ mod tests {
         let world = make_world();
         // Place ground at y=0
         let ground_pos = IVec3::new(0, 0, 0);
-        world.borrow_mut().insert(ground_pos, Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(ground_pos, Voxel::solid(VoxelMaterialId::STONE));
 
         // Place a dirt voxel on top at y=1
         let top_pos = IVec3::new(0, 1, 0);
-        world.borrow_mut().insert(top_pos, Voxel::solid(VoxelMaterialId::DIRT));
+        world
+            .borrow_mut()
+            .insert(top_pos, Voxel::solid(VoxelMaterialId::DIRT));
 
         let mut state = VoxelPhysicsState::new();
         let config = test_config();
@@ -599,7 +599,9 @@ mod tests {
         // Create many floating voxels
         for i in 0..100 {
             let pos = IVec3::new(i, 10, 0);
-            world.borrow_mut().insert(pos, Voxel::solid(VoxelMaterialId::SAND));
+            world
+                .borrow_mut()
+                .insert(pos, Voxel::solid(VoxelMaterialId::SAND));
         }
 
         let mut state = VoxelPhysicsState::new();
@@ -633,11 +635,15 @@ mod tests {
     fn test_falling_voxel_lands() {
         let world = make_world();
         // Place ground at y=0
-        world.borrow_mut().insert(IVec3::new(0, 0, 0), Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(IVec3::new(0, 0, 0), Voxel::solid(VoxelMaterialId::STONE));
 
         // Place a sand voxel floating at y=3
         let floating_pos = IVec3::new(0, 3, 0);
-        world.borrow_mut().insert(floating_pos, Voxel::solid(VoxelMaterialId::SAND));
+        world
+            .borrow_mut()
+            .insert(floating_pos, Voxel::solid(VoxelMaterialId::SAND));
 
         let mut state = VoxelPhysicsState::new();
         let config = test_config();
@@ -667,7 +673,9 @@ mod tests {
     fn test_tick_interval_gating() {
         let world = make_world();
         let pos = IVec3::new(0, 10, 0);
-        world.borrow_mut().insert(pos, Voxel::solid(VoxelMaterialId::SAND));
+        world
+            .borrow_mut()
+            .insert(pos, Voxel::solid(VoxelMaterialId::SAND));
 
         let mut state = VoxelPhysicsState::new();
         let config = VoxelPhysicsConfig {
@@ -696,7 +704,10 @@ mod tests {
     fn test_world_pos_to_chunk() {
         assert_eq!(world_pos_to_chunk(IVec3::new(0, 0, 0)), IVec3::ZERO);
         assert_eq!(world_pos_to_chunk(IVec3::new(15, 15, 15)), IVec3::ZERO);
-        assert_eq!(world_pos_to_chunk(IVec3::new(16, 0, 0)), IVec3::new(1, 0, 0));
+        assert_eq!(
+            world_pos_to_chunk(IVec3::new(16, 0, 0)),
+            IVec3::new(1, 0, 0)
+        );
         assert_eq!(
             world_pos_to_chunk(IVec3::new(-1, 0, 0)),
             IVec3::new(-1, 0, 0)
@@ -753,10 +764,18 @@ mod tests {
         // Place stone at y=5 with no block below but 3 solid neighbors
         // Stone has stability=3, so 3 neighbors should be enough
         let pos = IVec3::new(5, 5, 5);
-        world.borrow_mut().insert(pos, Voxel::solid(VoxelMaterialId::STONE));
-        world.borrow_mut().insert(IVec3::new(6, 5, 5), Voxel::solid(VoxelMaterialId::STONE));
-        world.borrow_mut().insert(IVec3::new(4, 5, 5), Voxel::solid(VoxelMaterialId::STONE));
-        world.borrow_mut().insert(IVec3::new(5, 5, 6), Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(pos, Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(IVec3::new(6, 5, 5), Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(IVec3::new(4, 5, 5), Voxel::solid(VoxelMaterialId::STONE));
+        world
+            .borrow_mut()
+            .insert(IVec3::new(5, 5, 6), Voxel::solid(VoxelMaterialId::STONE));
 
         let mut state = VoxelPhysicsState::new();
         let config = test_config();

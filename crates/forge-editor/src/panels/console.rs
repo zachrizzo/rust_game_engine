@@ -123,8 +123,15 @@ impl ConsolePanel {
 
     /// Render the console panel into the given egui area.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        // Top toolbar: level filter, clear, auto-scroll.
         ui.horizontal(|ui| {
+            ui.heading("Output Log");
+            ui.separator();
+            ui.label(format!("{} entries", self.logs.len()));
+        });
+
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
             ui.label("Level:");
             egui::ComboBox::from_id_salt("console_level_filter")
                 .selected_text(self.filter_level.label())

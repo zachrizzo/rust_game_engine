@@ -234,13 +234,38 @@ impl AssetBrowserPanel {
     /// Render the asset browser into the given egui area.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let breadcrumbs = self.breadcrumbs();
+        let selected_label = self.selected_file.as_ref().and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().to_string())
+        });
+
+        ui.horizontal(|ui| {
+            ui.heading("Content Browser");
+            ui.separator();
+            ui.label(
+                self.current_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| self.asset_root_label()),
+            );
+            if let Some(label) = selected_label {
+                ui.separator();
+                ui.label(format!("Selected: {}", label));
+            }
+        });
+
+        ui.add_space(4.0);
 
         // Breadcrumb path bar.
         let mut nav_target: Option<PathBuf> = None;
         let mut delete_target: Option<PathBuf> = None;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.current_path != self.asset_root, egui::Button::new("^"))
+                .add_enabled(
+                    self.current_path != self.asset_root,
+                    egui::Button::new("Up"),
+                )
                 .clicked()
             {
                 self.navigate_up();

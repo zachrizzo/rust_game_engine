@@ -374,8 +374,7 @@ pub fn generate_chunk_with_resolution(
     // Pass 3: ore veins using two-octave noise with vein_size and depth weighting.
     for ore in &config.ores {
         let ore_perm = build_perm_table(config.seed.wrapping_add(100 + ore.material_id as u64));
-        let detail_perm =
-            build_perm_table(config.seed.wrapping_add(200 + ore.material_id as u64));
+        let detail_perm = build_perm_table(config.seed.wrapping_add(200 + ore.material_id as u64));
         let ore_mat = VoxelMaterialId(ore.material_id);
         let depth_range = (ore.max_depth - ore.min_depth).max(1) as f32;
 
@@ -413,8 +412,7 @@ pub fn generate_chunk_with_resolution(
                     let ore_val = primary * 0.7 + detail * 0.3;
 
                     // Depth weighting: ore is more common deeper
-                    let normalized_depth =
-                        (world_y - ore.min_depth as f32) / depth_range;
+                    let normalized_depth = (world_y - ore.min_depth as f32) / depth_range;
                     let depth_bonus = (1.0 - normalized_depth) * 0.05;
 
                     if ore_val + depth_bonus > ore.threshold {
@@ -478,27 +476,16 @@ pub fn generate_chunk_with_resolution(
                             for dy in -radius_voxels..=radius_voxels {
                                 for dz in -radius_voxels..=radius_voxels {
                                     let dist_sq = (dx * dx + dy * dy + dz * dz) as f32;
-                                    if dist_sq
-                                        > (radius_voxels as f32 * radius_voxels as f32)
-                                    {
+                                    if dist_sq > (radius_voxels as f32 * radius_voxels as f32) {
                                         continue;
                                     }
-                                    let wx =
-                                        cluster.center.x + dx as f32 * voxel_scale;
-                                    let wy =
-                                        cluster.center.y + dy as f32 * voxel_scale;
-                                    let wz =
-                                        cluster.center.z + dz as f32 * voxel_scale;
+                                    let wx = cluster.center.x + dx as f32 * voxel_scale;
+                                    let wy = cluster.center.y + dy as f32 * voxel_scale;
+                                    let wz = cluster.center.z + dz as f32 * voxel_scale;
                                     if let (Some(clx), Some(cly), Some(clz)) = (
-                                        world_to_local_index(
-                                            wx, origin.x, voxel_scale, resolution,
-                                        ),
-                                        world_to_local_index(
-                                            wy, origin.y, voxel_scale, resolution,
-                                        ),
-                                        world_to_local_index(
-                                            wz, origin.z, voxel_scale, resolution,
-                                        ),
+                                        world_to_local_index(wx, origin.x, voxel_scale, resolution),
+                                        world_to_local_index(wy, origin.y, voxel_scale, resolution),
+                                        world_to_local_index(wz, origin.z, voxel_scale, resolution),
                                     ) {
                                         if chunk.get_voxel(clx, cly, clz).is_air() {
                                             chunk.set_voxel(

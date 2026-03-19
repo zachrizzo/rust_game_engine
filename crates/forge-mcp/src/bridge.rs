@@ -129,6 +129,16 @@ pub enum EngineCommand {
     },
     EnterPlayMode,
     ExitPlayMode,
+    SetGameMode {
+        property: String,
+        value: serde_json::Value,
+    },
+    GetGameMode,
+    AddSpawnPoint {
+        position: [f32; 3],
+        label: String,
+        is_default: bool,
+    },
 }
 
 /// A response from the engine to the MCP server.

@@ -9,11 +9,11 @@ use egui_wgpu::wgpu;
 use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
 use forge_math::Transform;
-use forge_physics::CharacterController;
+use forge_physics::{CharacterController, GameModeConfig};
 use forge_renderer::{
     DirectionalLight, EditorCamera, GameCameraMode, GameCameraState, GizmoAxis, GizmoMode,
     GizmoState, GpuLight, GridConfig, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer,
-    PointLight, SpotLight, build_material_data, pick_entity,
+    PointLight, SpotLight, build_material_data, extract_ambient_light, pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -180,30 +180,38 @@ const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
 
 // PCSS soft shadow: 16-sample Poisson disk with distance-based filter radius.
 // Shadows are sharp near contact and softer at distance from the occluder.
-fn calc_shadow(world_pos: vec3<f32>) -> f32 {
-    let light_clip = frame.light_view_proj * vec4<f32>(world_pos, 1.0);
-    let light_ndc = light_clip.xyz / light_clip.w;
-    // Convert from NDC [-1,1] to texture UV [0,1]
-    let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
-    let depth = light_ndc.z; // already [0,1] in wgpu
+fn calc_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    let L = normalize(-frame.light_dir.xyz);
+    let cos_theta = max(dot(world_normal, L), 0.0);
+    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
 
-    // Out-of-bounds check — no shadow outside the shadow map
+    // Normal offset bias: push the sample point along the normal to prevent
+    // thin geometry (tree leaves, voxel edges) from self-shadowing.
+    let normal_offset = world_normal * sin_theta * 0.3;
+    let biased_pos = world_pos + normal_offset;
+
+    let light_clip = frame.light_view_proj * vec4<f32>(biased_pos, 1.0);
+    let light_ndc = light_clip.xyz / light_clip.w;
+    let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
+    let depth = light_ndc.z;
+
     if shadow_uv.x < 0.0 || shadow_uv.x > 1.0 || shadow_uv.y < 0.0 || shadow_uv.y > 1.0 {
         return 1.0;
     }
 
-    // Soft shadow radius scales with depth: larger depth = farther from
-    // light = wider penumbra. light_size controls apparent source size.
-    let light_size = 0.02;
-    let filter_radius = light_size * max(depth, 0.001);
-    let bias = 0.002;
+    // PCSS soft shadows: filter radius scales with depth for contact-hardening.
+    // Fixed filter radius in shadow UV space — shadow softness is consistent
+    // regardless of camera zoom. ~3 texels at 8192 resolution.
+    let filter_radius = 0.0004;
+    // Slope-scaled depth bias on top of the normal offset.
+    let depth_bias = max(0.008 * (1.0 - cos_theta), 0.002);
 
     var shadow = 0.0;
     for (var i = 0; i < 16; i++) {
         let offset = POISSON_16[i] * filter_radius;
-        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - bias);
+        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - depth_bias);
     }
-    return shadow / 16.0;
+    return max(shadow / 16.0, 0.05);
 }
 
 @vertex
@@ -257,7 +265,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
         let diffuse_brdf = kD * albedo / PI;
 
-        let shadow = calc_shadow(in.world_pos);
+        let shadow = calc_shadow(in.world_pos, N);
         let radiance = frame.light_color.rgb * frame.light_color.a;
         lo += (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
     }
@@ -325,15 +333,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         lo += (kD_s * albedo / PI + spec_s) * light.color_intensity.rgb * attenuation * NdotL_s;
     }
 
-    // Ambient (not affected by shadow)
-    let ambient_term = frame.ambient.rgb * frame.ambient.a * albedo;
+    // Ambient (not affected by shadow) — Fresnel-weighted for energy conservation
+    let kD_amb = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
+    let ambient_term = kD_amb * frame.ambient.rgb * frame.ambient.a * albedo;
 
     var color = ambient_term + lo;
 
-    // Fog: fade distant objects to sky horizon color
+    // Fog: fade distant objects toward ambient-tinted sky color
     let dist = length(frame.camera_pos.xyz - in.world_pos);
     let fog_factor = 1.0 - exp(-dist * 0.005);
-    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    let fog_color = frame.ambient.xyz * 0.6 + frame.light_color.xyz * frame.light_color.w * 0.12;
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
     return vec4<f32>(color, object.base_color.a);
@@ -558,8 +567,17 @@ const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
 
 // PCSS soft shadow: 16-sample Poisson disk with distance-based filter radius.
 // Shadows are sharp near contact and softer at distance from the occluder.
-fn calc_shadow(world_pos: vec3<f32>) -> f32 {
-    let light_clip = frame.light_view_proj * vec4<f32>(world_pos, 1.0);
+fn calc_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    let L = normalize(-frame.light_dir.xyz);
+    let cos_theta = max(dot(world_normal, L), 0.0);
+    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
+
+    // Normal offset bias: push the sample point along the normal to prevent
+    // thin geometry (tree leaves, voxel edges) from self-shadowing.
+    let normal_offset = world_normal * sin_theta * 0.3;
+    let biased_pos = world_pos + normal_offset;
+
+    let light_clip = frame.light_view_proj * vec4<f32>(biased_pos, 1.0);
     let light_ndc = light_clip.xyz / light_clip.w;
     let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
     let depth = light_ndc.z;
@@ -568,18 +586,19 @@ fn calc_shadow(world_pos: vec3<f32>) -> f32 {
         return 1.0;
     }
 
-    // Soft shadow radius scales with depth: larger depth = farther from
-    // light = wider penumbra. light_size controls apparent source size.
-    let light_size = 0.02;
-    let filter_radius = light_size * max(depth, 0.001);
-    let bias = 0.002;
+    // PCSS soft shadows: filter radius scales with depth for contact-hardening.
+    // Fixed filter radius in shadow UV space — shadow softness is consistent
+    // regardless of camera zoom. ~3 texels at 8192 resolution.
+    let filter_radius = 0.0004;
+    // Slope-scaled depth bias on top of the normal offset.
+    let depth_bias = max(0.008 * (1.0 - cos_theta), 0.002);
 
     var shadow = 0.0;
     for (var i = 0; i < 16; i++) {
         let offset = POISSON_16[i] * filter_radius;
-        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - bias);
+        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - depth_bias);
     }
-    return shadow / 16.0;
+    return max(shadow / 16.0, 0.05);
 }
 
 @vertex
@@ -598,8 +617,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let N_geom = normalize(in.world_normal);
+fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    // Flip normal for back-facing triangles (MC meshes can have inconsistent winding).
+    let N_geom = select(-normalize(in.world_normal), normalize(in.world_normal), front_facing);
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
     let mat = materials[in.material_id];
 
@@ -659,9 +679,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     {
         let L = normalize(-frame.light_dir.xyz);
         let H = normalize(L + V);
-        let NdotL = max(dot(N, L), 0.0);
+        let raw_NdotL = dot(N, L);
+        let NdotL = max(raw_NdotL, 0.0);
         let NdotH = max(dot(N, H), 0.0);
         let HdotV = max(dot(H, V), 0.0);
+
+        // Wrap diffuse: light bleeds to back-facing surfaces — simulates
+        // subsurface scattering through thin foliage. Only applies to rough
+        // (non-metallic) materials; smooth/metal surfaces use standard NdotL.
+        let wrap = 0.5 * smoothstep(0.5, 0.9, roughness) * (1.0 - metallic);
+        let wrapped_NdotL = max((raw_NdotL + wrap) / (1.0 + wrap), 0.0);
 
         let D = D_GGX(NdotH, roughness);
         let F = F_Schlick(HdotV, F0);
@@ -674,9 +701,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
         let diffuse_brdf = kD * albedo / PI;
 
-        let shadow = calc_shadow(in.world_pos);
+        let shadow = calc_shadow(in.world_pos, N_geom);
         let radiance = frame.light_color.rgb * frame.light_color.a;
-        lo += (diffuse_brdf + specular_brdf) * radiance * NdotL * shadow;
+        // Wrapped NdotL for diffuse, standard for specular.
+        lo += (diffuse_brdf * wrapped_NdotL + specular_brdf * NdotL) * radiance * shadow;
     }
 
     // --- Point lights from storage buffer ---
@@ -742,34 +770,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         lo += (kD_s * albedo / PI + spec_s) * light.color_intensity.rgb * attenuation * NdotL_s;
     }
 
-    // --- IBL ambient (image-based lighting) --------------------------------
-    // ambient.w carries the IBL intensity (0 = disabled, use flat ambient).
-    let ibl_intensity = frame.ambient.w;
-
-    // IBL diffuse: irradiance cubemap lookup
-    let irradiance = textureSample(irradiance_map, ibl_sampler, N).rgb;
-    let kD_ibl = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
-    let diffuse_ibl = kD_ibl * albedo * irradiance;
-
-    // IBL specular: prefiltered environment map + BRDF LUT
-    let R = reflect(-V, N);
-    let prefiltered = textureSampleLevel(prefiltered_map, ibl_sampler, R, roughness * 4.0).rgb;
-    let brdf_val = textureSample(brdf_lut, ibl_sampler, vec2<f32>(NdotV, roughness)).rg;
-    let specular_ibl = prefiltered * (F0 * brdf_val.x + brdf_val.y);
-
-    let ambient_ibl = (diffuse_ibl + specular_ibl) * ibl_intensity;
-
-    // Flat ambient fallback (used when ibl_intensity == 0 or as a complement)
-    let flat_ambient = frame.ambient.rgb * (1.0 - ibl_intensity) * albedo;
-
-    let ambient_color = ambient_ibl + flat_ambient;
+    // --- Ambient lighting ---------------------------------------------------
+    // Use ambient.rgb * ambient.w as the intensity-scaled ambient term.
+    // IBL cubemaps are placeholders, so use flat ambient as primary path.
+    let ambient_intensity = frame.ambient.w;
+    let kD_amb = (vec3<f32>(1.0) - F_Schlick(NdotV, F0)) * (1.0 - metallic);
+    // Hemisphere tint: top-facing surfaces get sky color, bottom gets ground bounce.
+    let sky_weight = dot(N, vec3<f32>(0.0, 1.0, 0.0)) * 0.5 + 0.5;
+    let sky_tint = mix(vec3<f32>(0.15, 0.1, 0.05), frame.ambient.rgb, sky_weight);
+    let ambient_color = kD_amb * albedo * sky_tint * ambient_intensity;
 
     var color = lo + ambient_color;
 
     // --- Fog ---------------------------------------------------------------
     let fog_dist = length(frame.camera_pos.xyz - in.world_pos);
     let fog_factor = 1.0 - exp(-fog_dist * 0.005);
-    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    let fog_color = frame.ambient.xyz * 0.6 + frame.light_color.xyz * frame.light_color.w * 0.12;
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
     return vec4<f32>(color, 1.0);
@@ -923,9 +939,6 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     } else if params.tone_op == 1u {
         color = color / (color + vec3(1.0));  // Reinhard
     }
-
-    // Gamma (sRGB approximation)
-    color = pow(color, vec3(1.0 / params.gamma));
 
     return vec4<f32>(color, 1.0);
 }
@@ -1105,7 +1118,7 @@ struct Gpu {
     scfg: wgpu::SurfaceConfiguration,
 }
 
-const SHADOW_MAP_SIZE: u32 = 1024;
+const SHADOW_MAP_SIZE: u32 = 8192;
 const TARGET_FRAME_TIME: Duration = Duration::from_micros(16_667);
 
 struct CachedVoxelChunkGpu {
@@ -1128,6 +1141,9 @@ struct Scene3D {
     plane_vb: wgpu::Buffer,
     plane_ib: wgpu::Buffer,
     plane_cnt: u32,
+    capsule_vb: wgpu::Buffer,
+    capsule_ib: wgpu::Buffer,
+    capsule_cnt: u32,
     color_tex: wgpu::Texture,
     color_view: wgpu::TextureView,
     depth_tex: wgpu::Texture,
@@ -1390,7 +1406,8 @@ impl Scene3D {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
+                // MC meshes can have inconsistent winding — disable backface culling.
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1453,7 +1470,7 @@ impl Scene3D {
             fragment: None, // depth-only pass
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Front), // front-face culling reduces shadow acne
+                cull_mode: None, // disabled: marching-cubes voxels have inconsistent winding
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1947,6 +1964,7 @@ impl Scene3D {
 
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
+        let (capsule_vb, capsule_ib, capsule_cnt) = Self::make_capsule(dev);
         let (ct, cv, dt, dv) = Self::make_rt(dev, 800, 600);
         let (hdr_t, hdr_v) = Self::make_hdr_rt(dev, 800, 600);
         let (taa_hist_t, taa_hist_v, taa_out_t, taa_out_v) = Self::make_taa_rt(dev, 800, 600);
@@ -1979,6 +1997,9 @@ impl Scene3D {
             plane_vb,
             plane_ib,
             plane_cnt,
+            capsule_vb,
+            capsule_ib,
+            capsule_cnt,
             color_tex: ct,
             color_view: cv,
             depth_tex: dt,
@@ -2080,7 +2101,11 @@ impl Scene3D {
                 wgpu::TexelCopyTextureInfo {
                     texture: &albedo_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 pixels,
@@ -2097,7 +2122,11 @@ impl Scene3D {
                 wgpu::TexelCopyTextureInfo {
                     texture: &normal_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 pixels,
@@ -2114,7 +2143,11 @@ impl Scene3D {
                 wgpu::TexelCopyTextureInfo {
                     texture: &arm_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 pixels,
@@ -2897,15 +2930,33 @@ impl Scene3D {
                     [dl.color[0], dl.color[1], dl.color[2], dl.intensity],
                 )
             } else {
-                ([-0.5f32, -1.0, -0.3, 0.0], [1.0f32, 0.98, 0.95, 2.0])
+                // No directional light = no sun (only ambient remains)
+                ([0.0f32, 0.0, 0.0, 0.0], [0.0f32, 0.0, 0.0, 0.0])
             }
         };
 
         // Compute light-space view-projection for shadow map (orthographic around scene)
-        let light_dir = Vec3::new(light_dir_vec[0], light_dir_vec[1], light_dir_vec[2]).normalize();
-        let light_pos = -light_dir * 20.0;
-        let light_view = Mat4::look_at_rh(light_pos, Vec3::ZERO, Vec3::Y);
-        let light_proj = Mat4::orthographic_rh(-15.0, 15.0, -15.0, 15.0, 0.1, 50.0);
+        let has_sun = light_color_vec[3] > 0.0; // intensity > 0 means a sun exists
+        let light_dir_raw = Vec3::new(light_dir_vec[0], light_dir_vec[1], light_dir_vec[2]);
+        let light_dir = if light_dir_raw.length_squared() > 0.001 {
+            light_dir_raw.normalize()
+        } else {
+            Vec3::new(0.0, -1.0, 0.0) // safe fallback to avoid NaN
+        };
+        // Shadow frustum follows the camera to keep shadows where the player is.
+        let shadow_center = cam.position;
+        let shadow_radius = 150.0; // covers 300x300 unit area around camera
+        let light_pos = shadow_center - light_dir * 200.0;
+        let up = if light_dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+        let light_view = Mat4::look_at_rh(light_pos, shadow_center, up);
+        let light_proj = Mat4::orthographic_rh(
+            -shadow_radius,
+            shadow_radius,
+            -shadow_radius,
+            shadow_radius,
+            1.0,
+            400.0,
+        );
         let light_view_proj = light_proj * light_view;
 
         // Write LightUniforms for shadow pass
@@ -2920,20 +2971,32 @@ impl Scene3D {
             camera_pos: [cam.position.x, cam.position.y, cam.position.z, 1.0],
             light_dir: light_dir_vec,
             light_color: light_color_vec,
-            ambient: [0.15, 0.15, 0.2, 1.0],
+            ambient: extract_ambient_light(world),
             light_view_proj: light_view_proj.to_cols_array_2d(),
         };
         q.write_buffer(&self.frame_ub, 0, bytemuck::bytes_of(&frame_uniforms));
         self.sync_voxel_chunk_cache(d, q, world.resource::<forge_editor::VoxelWorldResource>());
 
-        // Write SkyUniforms — derive sun direction from light direction
-        let sun_dir =
-            Vec3::new(-light_dir_vec[0], -light_dir_vec[1], -light_dir_vec[2]).normalize();
-        let inv_view_proj = (proj * view).inverse();
+        // Write SkyUniforms — derive sun direction and color from directional light
+        let sun_dir = -light_dir; // sun direction is opposite of light direction
+        let inv_view_proj = (jittered_proj * view).inverse();
+        let (sky_sun_color, sky_intensity) = if has_sun {
+            (
+                [light_color_vec[0], light_color_vec[1], light_color_vec[2]],
+                light_color_vec[3],
+            )
+        } else {
+            ([0.0, 0.0, 0.0], 0.0) // no sun = dark sky
+        };
         let sky_uniforms = SkyUniforms {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             sun_direction: [sun_dir.x, sun_dir.y, sun_dir.z, 0.0],
-            sun_color: [1.0, 0.98, 0.95, 2.0],
+            sun_color: [
+                sky_sun_color[0],
+                sky_sun_color[1],
+                sky_sun_color[2],
+                sky_intensity,
+            ],
             rayleigh: 1.0,
             mie: 0.005,
             turbidity: 2.0,
@@ -3003,11 +3066,17 @@ impl Scene3D {
             );
         }
 
-        // Query ECS entities with MeshRenderer + Transform
+        // Query ECS entities with MeshRenderer + Transform.
+        // In first-person mode, hide the player capsule mesh (camera is inside it).
+        let hide_capsule = world
+            .resource::<GameCameraState>()
+            .map(|s| s.active && s.mode == GameCameraMode::FirstPerson)
+            .unwrap_or(false);
         let mut mq = QueryState::<(&MeshRenderer, &Transform)>::new(world);
         let items: Vec<_> = mq
             .collect(world)
             .into_iter()
+            .filter(|(m, _)| !(hide_capsule && m.mesh.contains("capsule")))
             .map(|(m, t)| (m.clone(), *t))
             .collect();
 
@@ -3044,10 +3113,11 @@ impl Scene3D {
                     let model = transform.to_matrix();
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
-                    let is_floor = mesh_name.contains("plane");
 
-                    let (color, metallic, roughness) = if is_floor {
+                    let (color, metallic, roughness) = if mesh_name.contains("plane") {
                         ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32)
+                    } else if mesh_name.contains("capsule") {
+                        ([0.3, 0.7, 0.8, 1.0], 0.0f32, 0.5f32) // Teal player capsule
                     } else {
                         match entity_index % 5 {
                             0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),
@@ -3078,8 +3148,10 @@ impl Scene3D {
                         }],
                     });
                     pass.set_bind_group(1, &obj_bg, &[]);
-                    let (vb, ib, cnt) = if is_floor {
+                    let (vb, ib, cnt) = if mesh_name.contains("plane") {
                         (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else if mesh_name.contains("capsule") {
+                        (&self.capsule_vb, &self.capsule_ib, self.capsule_cnt)
                     } else {
                         (&self.cube_vb, &self.cube_ib, self.cube_cnt)
                     };
@@ -3239,10 +3311,11 @@ impl Scene3D {
                     let model = transform.to_matrix();
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
-                    let is_floor = mesh_name.contains("plane");
 
-                    let (color, metallic, roughness) = if is_floor {
+                    let (color, metallic, roughness) = if mesh_name.contains("plane") {
                         ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32) // Floor: matte green
+                    } else if mesh_name.contains("capsule") {
+                        ([0.3, 0.7, 0.8, 1.0], 0.0f32, 0.5f32) // Teal player capsule
                     } else {
                         match entity_index % 5 {
                             0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1), // Shiny red metal
@@ -3273,8 +3346,10 @@ impl Scene3D {
                         }],
                     });
                     pass.set_bind_group(1, &obj_bg, &[]);
-                    let (vb, ib, cnt) = if is_floor {
+                    let (vb, ib, cnt) = if mesh_name.contains("plane") {
                         (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+                    } else if mesh_name.contains("capsule") {
+                        (&self.capsule_vb, &self.capsule_ib, self.capsule_cnt)
                     } else {
                         (&self.cube_vb, &self.cube_ib, self.cube_cnt)
                     };
@@ -3798,7 +3873,36 @@ impl Scene3D {
                 contents: bytemuck::cast_slice(&i),
                 usage: wgpu::BufferUsages::INDEX,
             }),
-            6,
+            i.len() as u32,
+        )
+    }
+    fn make_capsule(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        use forge_renderer::Mesh as RMesh;
+        let mesh = RMesh::capsule(0.3, 0.5, 16, 8);
+        let verts: Vec<Vert> = mesh
+            .vertices
+            .iter()
+            .map(|v| Vert {
+                pos: v.position,
+                norm: v.normal,
+                uv: v.uv,
+                color: [0.0, 0.0, 0.0],
+                material_id: 0,
+            })
+            .collect();
+        let idx_count = mesh.indices.len() as u32;
+        (
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("capsule_vb"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("capsule_ib"),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            idx_count,
         )
     }
 }
@@ -4197,45 +4301,48 @@ fn apply_forge_theme(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = egui::Visuals::dark();
 
-    // Airbnb-inspired dark palette
-    v.window_fill = egui::Color32::from_rgb(21, 22, 26);
-    v.panel_fill = egui::Color32::from_rgb(28, 29, 34);
-    v.faint_bg_color = egui::Color32::from_rgb(36, 37, 43);
-    v.extreme_bg_color = egui::Color32::from_rgb(21, 22, 26);
-    v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(36, 37, 43);
-    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(44, 45, 52);
-    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(55, 58, 68);
-    v.widgets.active.bg_fill = egui::Color32::from_rgb(79, 140, 255);
-    v.selection.bg_fill = egui::Color32::from_rgb(59, 110, 220);
+    // Industrial graphite palette inspired by contemporary game editors.
+    v.window_fill = egui::Color32::from_rgb(17, 19, 23);
+    v.panel_fill = egui::Color32::from_rgb(23, 26, 31);
+    v.faint_bg_color = egui::Color32::from_rgb(31, 35, 42);
+    v.extreme_bg_color = egui::Color32::from_rgb(13, 15, 19);
+    v.code_bg_color = egui::Color32::from_rgb(24, 28, 34);
+    v.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(31, 35, 42);
+    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(39, 44, 52);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(50, 57, 68);
+    v.widgets.active.bg_fill = egui::Color32::from_rgb(68, 111, 193);
+    v.selection.bg_fill = egui::Color32::from_rgb(56, 95, 173);
     v.selection.stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
 
     // Text colors
     v.widgets.noninteractive.fg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(155, 155, 167));
-    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 232, 237));
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(154, 160, 171));
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(228, 231, 236));
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 255, 255));
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
 
-    // Rounded corners (modern feel)
-    v.window_corner_radius = egui::CornerRadius::same(6);
-    v.menu_corner_radius = egui::CornerRadius::same(8);
-    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
-    v.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
-    v.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
-    v.widgets.active.corner_radius = egui::CornerRadius::same(4);
+    // Moderately squared corners feel closer to DCC/editor chrome than rounded consumer UI.
+    v.window_corner_radius = egui::CornerRadius::same(4);
+    v.menu_corner_radius = egui::CornerRadius::same(4);
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(3);
+    v.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(3);
 
     // Subtle borders
     v.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(0.5, egui::Color32::from_rgb(42, 43, 50));
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(0.5, egui::Color32::from_rgb(54, 55, 64));
+        egui::Stroke::new(0.5, egui::Color32::from_rgb(40, 45, 52));
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(0.5, egui::Color32::from_rgb(48, 54, 63));
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(0.5, egui::Color32::from_rgb(67, 75, 88));
+    v.widgets.active.bg_stroke = egui::Stroke::new(0.5, egui::Color32::from_rgb(80, 126, 213));
 
     style.visuals = v;
 
-    // Generous spacing
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.indent = 18.0;
-    style.spacing.window_margin = egui::Margin::same(12);
+    style.spacing.window_margin = egui::Margin::same(10);
+    style.spacing.slider_width = 140.0;
 
     ctx.set_style(style);
 }
@@ -4263,6 +4370,7 @@ struct App {
     last_frame_time: Instant,
     next_redraw_at: Instant,
     hot_reload: HotReloadState,
+    cursor_locked: bool,
 }
 impl App {
     fn new() -> Self {
@@ -4386,6 +4494,7 @@ impl App {
             last_frame_time: Instant::now(),
             next_redraw_at: Instant::now(),
             hot_reload,
+            cursor_locked: false,
         }
     }
 }
@@ -4522,6 +4631,31 @@ impl ApplicationHandler for App {
                 WindowEvent::KeyboardInput { event, .. } => {
                     if is_playing {
                         if let PhysicalKey::Code(code) = event.physical_key {
+                            // Intercept Escape to toggle cursor lock
+                            if code == winit::keyboard::KeyCode::Escape
+                                && event.state == ElementState::Pressed
+                            {
+                                self.cursor_locked = !self.cursor_locked;
+                                if let Some(w) = self.win.as_ref() {
+                                    if self.cursor_locked {
+                                        let _ = w
+                                            .set_cursor_grab(
+                                                winit::window::CursorGrabMode::Confined,
+                                            )
+                                            .or_else(|_| {
+                                                w.set_cursor_grab(
+                                                    winit::window::CursorGrabMode::Locked,
+                                                )
+                                            });
+                                        w.set_cursor_visible(false);
+                                    } else {
+                                        let _ =
+                                            w.set_cursor_grab(winit::window::CursorGrabMode::None);
+                                        w.set_cursor_visible(true);
+                                    }
+                                }
+                                return; // Don't forward Escape to game input
+                            }
                             if let Some(fk) = winit_to_forge_key(code) {
                                 let raw = match event.state {
                                     ElementState::Pressed => {
@@ -4819,10 +4953,13 @@ impl App {
         if is_playing {
             if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
                 input.begin_frame();
-                input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
-                    dx: self.mouse_delta.0 as f64,
-                    dy: self.mouse_delta.1 as f64,
-                });
+                // Only forward mouse delta when cursor is locked for mouse-look
+                if self.cursor_locked {
+                    input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
+                        dx: self.mouse_delta.0 as f64,
+                        dy: self.mouse_delta.1 as f64,
+                    });
+                }
             }
             // Update InputMap from InputState — take the map out, update, put back.
             // This avoids holding two resource borrows simultaneously.
@@ -4843,7 +4980,37 @@ impl App {
         self.scroll_delta = 0.0;
         self.left_mouse_was_down = left_mouse_down;
 
+        let was_playing = self.ed.play_mode.is_playing();
         self.ed.process_deferred(&mut self.world);
+        let now_playing = self.ed.play_mode.is_playing();
+        let lock_cursor_on_play = self
+            .world
+            .resource::<GameModeConfig>()
+            .map(|config| config.cursor_lock_on_play)
+            .unwrap_or(true);
+
+        // Handle cursor grab on play mode transitions
+        if now_playing && !was_playing {
+            if let Some(w) = self.win.as_ref() {
+                if lock_cursor_on_play {
+                    let _ = w
+                        .set_cursor_grab(winit::window::CursorGrabMode::Confined)
+                        .or_else(|_| w.set_cursor_grab(winit::window::CursorGrabMode::Locked));
+                    w.set_cursor_visible(false);
+                } else {
+                    let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
+                    w.set_cursor_visible(true);
+                }
+            }
+            self.cursor_locked = lock_cursor_on_play;
+        } else if !now_playing && was_playing {
+            // Exiting play mode: release cursor
+            if let Some(w) = self.win.as_ref() {
+                let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
+                w.set_cursor_visible(true);
+            }
+            self.cursor_locked = false;
+        }
 
         // Hot-reload: poll for file changes and handle them.
         for event in self.hot_reload.poll() {
@@ -4939,10 +5106,7 @@ impl App {
                         cc.camera_height_offset,
                     )
                 });
-                let pos = self
-                    .world
-                    .get::<Transform>(player)
-                    .map(|t| t.translation);
+                let pos = self.world.get::<Transform>(player).map(|t| t.translation);
                 if let (Some((yaw, pitch, mode, dist, height_off)), Some(pos)) = (cc_data, pos) {
                     let cam_mode = match mode {
                         forge_physics::CameraMode::FirstPerson => GameCameraMode::FirstPerson,
@@ -4959,19 +5123,16 @@ impl App {
                     }
                 }
             }
-            forge_renderer::game_camera_system(&mut self.world);
-
-            // Override the editor camera position/orientation so the 3D renderer
-            // draws from the game camera's perspective.
+            // Compute the editor camera position/orientation from the game camera state
+            // so the 3D renderer draws from the game camera's perspective.
             if let Some(state) = self.world.resource::<GameCameraState>() {
                 let eye = match state.mode {
                     GameCameraMode::FirstPerson => {
-                        state.player_position
-                            + glam::Vec3::new(0.0, state.eye_height, 0.0)
+                        state.player_position + glam::Vec3::new(0.0, state.eye_height, 0.0)
                     }
                     GameCameraMode::ThirdPerson => {
-                        let target = state.player_position
-                            + glam::Vec3::new(0.0, state.height_offset, 0.0);
+                        let target =
+                            state.player_position + glam::Vec3::new(0.0, state.height_offset, 0.0);
                         let rot = glam::Quat::from_rotation_y(state.yaw)
                             * glam::Quat::from_rotation_x(state.pitch);
                         target + rot * glam::Vec3::new(0.0, 0.0, state.distance)

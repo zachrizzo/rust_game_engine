@@ -19,7 +19,7 @@ pub mod volumetric_fog;
 
 pub use bloom::BloomConfig;
 pub use config::PostProcessConfig;
-pub use gtao::{multi_bounce_ao, GtaoConfig};
+pub use gtao::{GtaoConfig, multi_bounce_ao};
 pub use ibl::IblConfig;
 pub use ssr::SsrConfig;
 pub use taa::TaaConfig;

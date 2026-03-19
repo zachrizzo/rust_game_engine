@@ -22,18 +22,19 @@ use crate::tab::EditorTab;
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_physics::{
-    CharacterController, Collider, ColliderShape, RigidBody, RigidBodyType, Velocity,
+    CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody, RigidBodyType,
+    SpawnBehavior, SpawnPoint, Velocity,
 };
 use forge_postprocess::PostProcessConfig;
 use forge_renderer::{
-    Camera, DirectionalLight, GameCameraState, MeshRenderer, PointLight, RendererSettings,
-    ShadowConfig, SpotLight,
+    AmbientLight, Camera, DirectionalLight, GameCameraState, MeshRenderer, PointLight,
+    RendererSettings, ShadowConfig, SpotLight,
 };
 use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
 use forge_terrain::voxel::physics::VoxelPhysicsState;
 use forge_terrain::voxel::world::VoxelWorld;
-use forge_terrain::{VoxelWorldSettings, VOXEL_WORLD_ENTITY_NAME};
+use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
 
 /// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
 pub struct VoxelWorldResource {
@@ -55,6 +56,61 @@ pub struct PendingActions {
     /// If a file dialog returned a path, store it here.
     pub open_scene_path: Option<PathBuf>,
     pub save_scene_path: Option<PathBuf>,
+}
+
+fn dock_style(ctx: &egui::Context) -> egui_dock::Style {
+    let mut style = egui_dock::Style::from_egui(ctx.style().as_ref());
+
+    style.dock_area_padding = Some(egui::Margin::same(6));
+    style.main_surface_border_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 47, 55));
+    style.main_surface_border_rounding = egui::CornerRadius::same(6);
+
+    style.separator.width = 2.0;
+    style.separator.extra_interact_width = 10.0;
+    style.separator.color_idle = egui::Color32::from_rgb(43, 47, 55);
+    style.separator.color_hovered = egui::Color32::from_rgb(82, 114, 180);
+    style.separator.color_dragged = egui::Color32::from_rgb(112, 150, 225);
+
+    style.tab_bar.bg_fill = egui::Color32::from_rgb(23, 25, 30);
+    style.tab_bar.height = 30.0;
+    style.tab_bar.inner_margin = egui::Margin::symmetric(6, 4);
+    style.tab_bar.corner_radius = egui::CornerRadius::same(6);
+    style.tab_bar.hline_color = egui::Color32::from_rgb(45, 49, 58);
+    style.tab_bar.show_scroll_bar_on_overflow = false;
+
+    style.tab.spacing = 4.0;
+    style.tab.minimum_width = Some(108.0);
+    style.tab.active.bg_fill = egui::Color32::from_rgb(38, 44, 54);
+    style.tab.active.text_color = egui::Color32::from_rgb(240, 243, 247);
+    style.tab.inactive.bg_fill = egui::Color32::from_rgb(29, 32, 38);
+    style.tab.inactive.text_color = egui::Color32::from_rgb(145, 151, 164);
+    style.tab.hovered.bg_fill = egui::Color32::from_rgb(45, 50, 60);
+    style.tab.hovered.text_color = egui::Color32::from_rgb(248, 249, 251);
+    style.tab.focused.bg_fill = egui::Color32::from_rgb(33, 38, 47);
+    style.tab.focused.text_color = egui::Color32::from_rgb(225, 229, 236);
+    style.tab.tab_body.bg_fill = egui::Color32::from_rgb(19, 21, 25);
+    style.tab.tab_body.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 47, 55));
+    style.tab.tab_body.corner_radius = egui::CornerRadius::same(6);
+    style.tab.tab_body.inner_margin = egui::Margin::same(8);
+
+    style.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
+    style.overlay.selection_color = egui::Color32::from_rgb(70, 120, 220).linear_multiply(0.35);
+    style.overlay.hovered_leaf_highlight = egui_dock::LeafHighlighting {
+        color: egui::Color32::from_rgb(70, 120, 220).linear_multiply(0.12),
+        corner_radius: egui::CornerRadius::same(6),
+        stroke: egui::Stroke::new(1.0, egui::Color32::from_rgb(82, 114, 180)),
+        expansion: 2.0,
+    };
+
+    style
+}
+
+fn toolbar_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let mut button = egui::Button::new(label);
+    if selected {
+        button = button.fill(egui::Color32::from_rgb(64, 104, 186));
+    }
+    ui.add(button)
 }
 
 /// The main editor application state.
@@ -127,38 +183,38 @@ impl EditorApp {
     /// Creates the default dock layout:
     ///
     /// ```text
-    /// +-------------------+-------------+
-    /// | Scene Hierarchy   |  Viewport   |  Inspector |
-    /// |                   |             |            |
-    /// |                   |             |            |
-    /// +-------------------+-------------+            |
-    /// | Asset Browser | Console | Profiler           |
-    /// +-------------------+--------------------------+
+    /// +------------------+------------------------+-------------------+
+    /// | World Outliner   | Viewport               | Details           |
+    /// |                  |                        | World Settings    |
+    /// |                  |                        | Environment       |
+    /// +------------------+------------------------+-------------------+
+    /// | Content Browser      | Output Log | Profiler                |
+    /// +--------------------------------------------------------------+
     /// ```
     fn default_layout() -> DockState<EditorTab> {
         let mut dock_state = DockState::new(vec![EditorTab::Viewport]);
 
         let surface = dock_state.main_surface_mut();
 
-        let [_left, center] = surface.split_left(
+        let [_left, workspace] = surface.split_left(
             egui_dock::NodeIndex::root(),
-            0.2,
+            0.18,
             vec![EditorTab::SceneHierarchy],
         );
 
-        let [center, _right] = surface.split_right(
-            center,
-            0.7,
+        let [workspace, _right] = surface.split_right(
+            workspace,
+            0.74,
             vec![
                 EditorTab::Inspector,
-                EditorTab::Environment,
                 EditorTab::World,
+                EditorTab::Environment,
             ],
         );
 
-        let [_center_top, _bottom] = surface.split_below(
-            center,
-            0.7,
+        let [_workspace_top, _bottom] = surface.split_below(
+            workspace,
+            0.74,
             vec![
                 EditorTab::AssetBrowser,
                 EditorTab::Console,
@@ -167,6 +223,143 @@ impl EditorApp {
         );
 
         dock_state
+    }
+
+    fn reset_layout(&mut self) {
+        self.dock_state = Self::default_layout();
+    }
+
+    fn focus_or_restore_tab(&mut self, tab: EditorTab) {
+        if let Some((surface, node, tab_index)) = self.dock_state.find_tab(&tab) {
+            self.dock_state.set_active_tab((surface, node, tab_index));
+            self.dock_state
+                .set_focused_node_and_surface((surface, node));
+            return;
+        }
+
+        self.dock_state.main_surface_mut().push_to_first_leaf(tab);
+
+        if let Some((surface, node, tab_index)) = self.dock_state.find_tab(&tab) {
+            self.dock_state.set_active_tab((surface, node, tab_index));
+            self.dock_state
+                .set_focused_node_and_surface((surface, node));
+        }
+    }
+
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, world: &World) {
+        let mode_label = match self.play_mode.mode {
+            PlayMode::Editing => "Editing",
+            PlayMode::Playing => "Playing",
+            PlayMode::Paused => "Paused",
+        };
+
+        let scene_label = self.current_scene_path.as_ref().and_then(|path| {
+            path.file_name()
+                .map(|file_name| file_name.to_string_lossy().to_string())
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New").clicked() {
+                self.pending.new_scene = true;
+            }
+            if ui.button("Open").clicked() {
+                self.pending.open_scene = true;
+            }
+            if ui.button("Save").clicked() {
+                self.pending.save_scene = true;
+            }
+
+            ui.separator();
+
+            ui.menu_button("Create", |ui| {
+                self.scene_hierarchy.add_entity_menu_ui(ui);
+            });
+
+            ui.separator();
+
+            if toolbar_button(
+                ui,
+                "Translate",
+                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Translate,
+            )
+            .clicked()
+            {
+                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Translate;
+            }
+            if toolbar_button(
+                ui,
+                "Rotate",
+                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Rotate,
+            )
+            .clicked()
+            {
+                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Rotate;
+            }
+            if toolbar_button(
+                ui,
+                "Scale",
+                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Scale,
+            )
+            .clicked()
+            {
+                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Scale;
+            }
+
+            ui.separator();
+
+            if self.play_mode.mode == PlayMode::Editing {
+                let play_button =
+                    egui::Button::new("Play").fill(egui::Color32::from_rgb(38, 86, 48));
+                if ui.add(play_button).clicked() {
+                    self.viewport.play_requested = Some(true);
+                }
+            } else {
+                let stop_button =
+                    egui::Button::new("Stop").fill(egui::Color32::from_rgb(98, 54, 54));
+                if ui.add(stop_button).clicked() {
+                    self.viewport.play_requested = Some(false);
+                }
+
+                let pause_label = if self.play_mode.mode == PlayMode::Paused {
+                    "Resume"
+                } else {
+                    "Pause"
+                };
+                if ui.button(pause_label).clicked() {
+                    self.viewport.pause_requested = true;
+                }
+            }
+
+            ui.separator();
+
+            if ui.button("Outliner").clicked() {
+                self.focus_or_restore_tab(EditorTab::SceneHierarchy);
+            }
+            if ui.button("Content").clicked() {
+                self.focus_or_restore_tab(EditorTab::AssetBrowser);
+            }
+            if ui.button("Details").clicked() {
+                self.focus_or_restore_tab(EditorTab::Inspector);
+            }
+            if ui.button("Reset Layout").clicked() {
+                self.reset_layout();
+            }
+        });
+
+        ui.add_space(2.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Mode: {}", mode_label));
+            ui.separator();
+            ui.label(format!("Actors: {}", world.entity_count()));
+            ui.separator();
+            ui.label(format!("Selection: {}", self.selection.count()));
+
+            if let Some(scene_label) = scene_label {
+                ui.separator();
+                ui.label(format!("Scene: {}", scene_label));
+            }
+        });
     }
 
     /// Set up a new default scene in the world (camera + directional light).
@@ -189,8 +382,17 @@ impl EditorApp {
         );
         world.insert(light_entity, DirectionalLight::default());
 
+        // Spawn default ambient light (provides baseline illumination).
+        let ambient_entity = world.spawn(EntityName("Ambient Light".to_string()));
+        world.insert(ambient_entity, AmbientLight::default());
+
         let voxel_world = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
         world.insert(voxel_world, VoxelWorldSettings::default());
+        let game_mode = GameModeConfig::default();
+        world.insert(voxel_world, game_mode.clone());
+
+        // Insert default game mode config resource.
+        world.insert_resource(game_mode);
     }
 
     fn voxel_world_entity(world: &World) -> Option<forge_ecs::Entity> {
@@ -226,6 +428,33 @@ impl EditorApp {
         entity
     }
 
+    fn ensure_game_mode_config(world: &mut World) -> GameModeConfig {
+        let entity = Self::ensure_voxel_world_entity(world);
+
+        if let Some(config) = world.resource::<GameModeConfig>().cloned() {
+            world.insert(entity, config.clone());
+            return config;
+        }
+
+        if let Some(config) = world.get::<GameModeConfig>(entity).cloned() {
+            world.insert_resource(config.clone());
+            return config;
+        }
+
+        let config = GameModeConfig::default();
+        world.insert(entity, config.clone());
+        world.insert_resource(config.clone());
+        config
+    }
+
+    fn apply_game_mode_config(world: &mut World, config: &GameModeConfig) {
+        if let Some(physics_world) = world.resource_mut::<forge_physics::PhysicsWorld>() {
+            physics_world.set_gravity(config.gravity);
+        } else {
+            world.insert_resource(forge_physics::PhysicsWorld::new(config.gravity));
+        }
+    }
+
     fn sync_world_panel_from_world(&mut self, world: &mut World) {
         let entity = Self::ensure_voxel_world_entity(world);
         if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
@@ -239,6 +468,10 @@ impl EditorApp {
             self.world_panel
                 .sync_rendering_from_resources(shadow, post_process, renderer_settings);
         }
+        let config = Self::ensure_game_mode_config(world);
+        self.world_panel.sync_from_game_mode_config(&config);
+        self.viewport.show_crosshair = config.show_crosshair;
+        Self::apply_game_mode_config(world, &config);
     }
 
     fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
@@ -248,11 +481,7 @@ impl EditorApp {
         let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
         let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
         let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
-        if let (
-            Some(mut shadow),
-            Some(mut post_process),
-            Some(mut renderer_settings),
-        ) = (
+        if let (Some(mut shadow), Some(mut post_process), Some(mut renderer_settings)) = (
             shadow_snapshot,
             post_process_snapshot,
             renderer_settings_snapshot,
@@ -266,6 +495,11 @@ impl EditorApp {
             world.insert_resource(post_process);
             world.insert_resource(renderer_settings);
         }
+        let game_mode = self.world_panel.game_mode_config();
+        world.insert(entity, game_mode.clone());
+        world.insert_resource(game_mode.clone());
+        self.viewport.show_crosshair = game_mode.show_crosshair;
+        Self::apply_game_mode_config(world, &game_mode);
         settings
     }
 
@@ -412,6 +646,41 @@ impl EditorApp {
                 world.insert(e, forge_physics::Collider::default());
                 e
             }
+            EntityPreset::Player => {
+                let e = world.spawn(EntityName("Player".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+                );
+                world.insert(e, MeshRenderer::new("capsule"));
+                world.insert(e, CharacterController::default());
+                world.insert(
+                    e,
+                    RigidBody {
+                        body_type: RigidBodyType::KinematicVelocityBased,
+                        mass: 80.0,
+                        ..Default::default()
+                    },
+                );
+                world.insert(
+                    e,
+                    Collider {
+                        shape: ColliderShape::Capsule {
+                            half_height: 0.5,
+                            radius: 0.3,
+                        },
+                        ..Default::default()
+                    },
+                );
+                world.insert(e, Velocity::default());
+                e
+            }
+            EntityPreset::SpawnPoint => {
+                let e = world.spawn(EntityName("Spawn Point".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, SpawnPoint::default());
+                e
+            }
             EntityPreset::Terrain => {
                 let e = world.spawn(EntityName("Terrain".into()));
                 world.insert(
@@ -533,13 +802,23 @@ impl EditorApp {
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    for tab in EditorTab::all() {
+                    for &tab in EditorTab::all() {
                         if ui.button(tab.label()).clicked() {
+                            self.focus_or_restore_tab(tab);
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    if ui.button("Reset Layout").clicked() {
+                        self.reset_layout();
+                        ui.close();
+                    }
                 });
             });
+        });
+
+        egui::TopBottomPanel::top("editor_workspace_bar").show(ctx, |ui| {
+            self.toolbar_ui(ui, world);
         });
 
         // Status bar with colored indicators.
@@ -612,7 +891,10 @@ impl EditorApp {
         };
 
         egui_dock::DockArea::new(&mut self.dock_state)
-            .style(egui_dock::Style::from_egui(ctx.style().as_ref()))
+            .show_close_buttons(false)
+            .show_leaf_close_all_buttons(false)
+            .show_leaf_collapse_buttons(false)
+            .style(dock_style(ctx))
             .show(ctx, &mut tab_viewer);
     }
 
@@ -624,37 +906,68 @@ impl EditorApp {
                 self.play_mode.enter_play(world, &self.spawner);
                 self.viewport.sync_play_state(self.play_mode.mode);
                 if self.play_mode.mode == PlayMode::Playing {
+                    let game_config = Self::ensure_game_mode_config(world);
+                    Self::apply_game_mode_config(world, &game_config);
+                    if !world.has_resource::<forge_scripting::ScriptEngine>() {
+                        world.insert_resource(forge_scripting::ScriptEngine::new());
+                    }
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Spawn player entity at the editor camera position.
+                    // Determine spawn position based on config.
+                    let spawn_pos = match game_config.spawn_behavior {
+                        SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
+                        SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
+                        SpawnBehavior::AtSpawnPoint => {
+                            // Query for default spawn point.
+                            let mut sq =
+                                forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                            let points: Vec<_> = sq.collect(world);
+                            points
+                                .iter()
+                                .find(|(sp, _)| sp.is_default)
+                                .or(points.first())
+                                .map(|(_, t)| t.translation)
+                                .unwrap_or(self.editor_camera_pos)
+                        }
+                    };
+
+                    // Spawn player entity at the determined position.
                     let player = world.spawn(EntityName("Player".into()));
+                    world.insert(player, Transform::from_translation(spawn_pos));
                     world.insert(
                         player,
-                        Transform::from_translation(self.editor_camera_pos),
-                    );
-                    world.insert(player, CharacterController {
-                        yaw: self.editor_camera_yaw,
-                        ..Default::default()
-                    });
-                    world.insert(player, RigidBody {
-                        body_type: RigidBodyType::KinematicVelocityBased,
-                        mass: 80.0,
-                        gravity_scale: 1.0,
-                        ..Default::default()
-                    });
-                    world.insert(player, Collider {
-                        shape: ColliderShape::Capsule {
-                            half_height: 0.5,
-                            radius: 0.3,
+                        CharacterController {
+                            yaw: self.editor_camera_yaw,
+                            camera_mode: game_config.default_camera_mode.clone(),
+                            move_speed: game_config.player_move_speed,
+                            jump_force: game_config.player_jump_force,
+                            sprint_multiplier: game_config.player_sprint_multiplier,
+                            ..Default::default()
                         },
-                        ..Default::default()
-                    });
+                    );
+                    world.insert(
+                        player,
+                        RigidBody {
+                            body_type: RigidBodyType::KinematicVelocityBased,
+                            mass: 80.0,
+                            gravity_scale: 1.0,
+                            ..Default::default()
+                        },
+                    );
+                    world.insert(
+                        player,
+                        Collider {
+                            shape: ColliderShape::Capsule {
+                                half_height: 0.5,
+                                radius: 0.3,
+                            },
+                            ..Default::default()
+                        },
+                    );
                     world.insert(player, Velocity::default());
-                    world.insert(player, Camera {
-                        is_active: true,
-                        ..Camera::default()
-                    });
+                    // Attach capsule mesh for third-person visibility.
+                    world.insert(player, MeshRenderer::new("capsule"));
                     self.play_mode.player_entity = Some(player);
 
                     // Insert input resources for the character controller system.
@@ -663,12 +976,16 @@ impl EditorApp {
                     world.insert_resource(forge_core::Time::new());
                     world.insert_resource(GameCameraState {
                         active: true,
-                        player_position: self.editor_camera_pos,
+                        player_position: spawn_pos,
                         yaw: self.editor_camera_yaw,
                         ..Default::default()
                     });
 
-                    tracing::info!("Entered play mode — player spawned at {:?}", self.editor_camera_pos);
+                    tracing::info!(
+                        "Entered play mode — player spawned at {:?} (behavior: {:?})",
+                        spawn_pos,
+                        game_config.spawn_behavior
+                    );
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
@@ -679,6 +996,8 @@ impl EditorApp {
                 world.remove_resource::<forge_input::InputState>();
                 world.remove_resource::<forge_input::InputMap>();
                 world.remove_resource::<GameCameraState>();
+                world.remove_resource::<GameModeConfig>();
+                self.sync_world_panel_from_world(world);
                 tracing::info!("Exited play mode");
             }
         }
@@ -894,7 +1213,7 @@ impl egui_dock::TabViewer for EditorTabViewer<'_> {
     type Tab = EditorTab;
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        tab.label().into()
+        egui::RichText::new(tab.label()).strong().into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
@@ -909,6 +1228,18 @@ impl egui_dock::TabViewer for EditorTabViewer<'_> {
             EditorTab::Profiler => self.profiler.ui(ui),
             EditorTab::Environment => self.environment.ui(ui),
             EditorTab::World => self.world_panel.ui(ui),
+        }
+    }
+
+    fn is_closeable(&self, _tab: &Self::Tab) -> bool {
+        false
+    }
+
+    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
+        if matches!(tab, EditorTab::Viewport) {
+            [false, false]
+        } else {
+            [false, true]
         }
     }
 }
@@ -948,9 +1279,11 @@ mod tests {
     fn test_new_scene() {
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
-        assert_eq!(world.entity_count(), 3);
+        assert_eq!(world.entity_count(), 4);
         let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
         assert!(world.has::<VoxelWorldSettings>(voxel_world));
+        assert!(world.has::<GameModeConfig>(voxel_world));
+        assert!(world.has_resource::<GameModeConfig>());
 
         let mut query = forge_ecs::QueryState::<(&DirectionalLight, &Transform)>::new(&world);
         let (_, transform) = query
@@ -982,7 +1315,7 @@ mod tests {
             .get::<EntityName>(entity)
             .expect("new entity should have a name");
 
-        assert_eq!(world.entity_count(), 4);
+        assert_eq!(world.entity_count(), 5);
         assert_eq!(name.0, "Entity 1");
         assert!(world.has::<Transform>(entity));
         assert!(!editor.scene_hierarchy.add_entity_requested);
@@ -1033,5 +1366,31 @@ mod tests {
         assert!(world.get::<EntityName>(e2).is_none());
         assert!(world.get::<EntityName>(keep).is_some());
         assert!(editor.selection.is_empty());
+    }
+
+    #[test]
+    fn test_focus_or_restore_tab_reinserts_missing_tab() {
+        let mut editor = EditorApp::new();
+        let tab_location = editor
+            .dock_state
+            .find_tab(&EditorTab::AssetBrowser)
+            .expect("asset browser tab should exist");
+
+        editor.dock_state.remove_tab(tab_location);
+        assert!(
+            editor
+                .dock_state
+                .find_tab(&EditorTab::AssetBrowser)
+                .is_none()
+        );
+
+        editor.focus_or_restore_tab(EditorTab::AssetBrowser);
+
+        assert!(
+            editor
+                .dock_state
+                .find_tab(&EditorTab::AssetBrowser)
+                .is_some()
+        );
     }
 }

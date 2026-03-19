@@ -94,8 +94,7 @@ mod tests {
             half_res: false,
         };
         let serialized = ron::to_string(&cfg).expect("serialize");
-        let deserialized: VolumetricFogConfig =
-            ron::from_str(&serialized).expect("deserialize");
+        let deserialized: VolumetricFogConfig = ron::from_str(&serialized).expect("deserialize");
         assert_eq!(cfg, deserialized);
     }
 

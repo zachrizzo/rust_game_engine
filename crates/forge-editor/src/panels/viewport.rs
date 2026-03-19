@@ -3,6 +3,14 @@
 use crate::play_mode::PlayMode;
 use forge_renderer::GizmoMode;
 
+fn toolbar_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let mut button = egui::Button::new(label).min_size(egui::vec2(74.0, 24.0));
+    if selected {
+        button = button.fill(egui::Color32::from_rgb(64, 104, 186));
+    }
+    ui.add(button)
+}
+
 /// State for the viewport panel.
 pub struct ViewportPanel {
     /// Whether gizmos are enabled.
@@ -25,6 +33,8 @@ pub struct ViewportPanel {
     pub is_playing: bool,
     /// Whether play mode is currently paused.
     pub is_paused: bool,
+    /// Whether the play-mode crosshair should be shown.
+    pub show_crosshair: bool,
     /// Last known FPS for display.
     pub display_fps: f64,
 }
@@ -42,6 +52,7 @@ impl Default for ViewportPanel {
             pause_requested: false,
             is_playing: false,
             is_paused: false,
+            show_crosshair: true,
             display_fps: 0.0,
         }
     }
@@ -59,29 +70,25 @@ impl ViewportPanel {
 
     /// Render the viewport panel into the given egui area.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        // Toolbar
-        ui.horizontal_wrapped(|ui| {
-            // Compact tool buttons with blue highlight
+        ui.horizontal(|ui| {
             let w_selected = self.gizmo_mode == GizmoMode::Translate;
             let e_selected = self.gizmo_mode == GizmoMode::Rotate;
             let r_selected = self.gizmo_mode == GizmoMode::Scale;
 
-            if ui
-                .selectable_label(w_selected, "[W]")
+            ui.label("Tools");
+            if toolbar_button(ui, "Translate", w_selected)
                 .on_hover_text("Translate (W)")
                 .clicked()
             {
                 self.gizmo_mode = GizmoMode::Translate;
             }
-            if ui
-                .selectable_label(e_selected, "[E]")
+            if toolbar_button(ui, "Rotate", e_selected)
                 .on_hover_text("Rotate (E)")
                 .clicked()
             {
                 self.gizmo_mode = GizmoMode::Rotate;
             }
-            if ui
-                .selectable_label(r_selected, "[R]")
+            if toolbar_button(ui, "Scale", r_selected)
                 .on_hover_text("Scale (R)")
                 .clicked()
             {
@@ -89,33 +96,42 @@ impl ViewportPanel {
             }
 
             ui.separator();
-            ui.toggle_value(&mut self.show_gizmos, "Gizmos");
-            ui.toggle_value(&mut self.show_grid, "Grid");
+            if toolbar_button(ui, "Gizmos", self.show_gizmos).clicked() {
+                self.show_gizmos = !self.show_gizmos;
+            }
+            if toolbar_button(ui, "Grid", self.show_grid).clicked() {
+                self.show_grid = !self.show_grid;
+            }
 
             ui.separator();
-
-            // Play/Stop/Pause buttons
-            if self.is_playing {
-                // Stop button
-                if ui.button("[] Stop").clicked() {
-                    self.play_requested = Some(false);
-                }
-                let pause_label = if self.is_paused {
-                    ">> Resume"
+            ui.label(egui::RichText::new("Perspective").weak());
+            ui.separator();
+            ui.label(
+                egui::RichText::new(if self.is_playing {
+                    "Simulation"
                 } else {
-                    "|| Pause"
-                };
-                if ui.button(pause_label).clicked() {
-                    self.pause_requested = true;
+                    "Editor Preview"
+                })
+                .weak(),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.is_playing {
+                    if ui.button("Stop").clicked() {
+                        self.play_requested = Some(false);
+                    }
+                    let pause_label = if self.is_paused { "Resume" } else { "Pause" };
+                    if ui.button(pause_label).clicked() {
+                        self.pause_requested = true;
+                    }
+                } else {
+                    let play_btn =
+                        egui::Button::new("Play").fill(egui::Color32::from_rgb(38, 86, 48));
+                    if ui.add(play_btn).clicked() {
+                        self.play_requested = Some(true);
+                    }
                 }
-            } else {
-                // Play button with green tint
-                let play_btn =
-                    egui::Button::new("> Play").fill(egui::Color32::from_rgb(30, 80, 30));
-                if ui.add(play_btn).clicked() {
-                    self.play_requested = Some(true);
-                }
-            }
+            });
         });
 
         ui.separator();
@@ -158,7 +174,7 @@ impl ViewportPanel {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "3D Viewport",
+                "Viewport preview will appear here",
                 egui::FontId::proportional(18.0),
                 egui::Color32::GRAY,
             );
@@ -174,6 +190,25 @@ impl ViewportPanel {
             );
         }
 
+        if self.is_playing && self.show_crosshair {
+            let center = rect.center();
+            let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
+            ui.painter().line_segment(
+                [
+                    center + egui::vec2(-8.0, 0.0),
+                    center + egui::vec2(8.0, 0.0),
+                ],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [
+                    center + egui::vec2(0.0, -8.0),
+                    center + egui::vec2(0.0, 8.0),
+                ],
+                stroke,
+            );
+        }
+
         // FPS overlay in top-right corner
         if rect.width() > 100.0 {
             let fps_text = format!("{:.0} FPS", self.display_fps);
@@ -184,6 +219,16 @@ impl ViewportPanel {
                 &fps_text,
                 egui::FontId::proportional(12.0),
                 egui::Color32::from_rgb(155, 155, 167),
+            );
+        }
+
+        if rect.width() > 240.0 && rect.height() > 120.0 {
+            ui.painter().text(
+                rect.left_bottom() + egui::vec2(10.0, -10.0),
+                egui::Align2::LEFT_BOTTOM,
+                "RMB Look | WASD Move | F Focus",
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_rgb(145, 145, 160),
             );
         }
     }

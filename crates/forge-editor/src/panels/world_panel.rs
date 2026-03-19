@@ -129,9 +129,7 @@ fn lighting_quality_from_renderer(settings: &RendererSettings) -> LightingQualit
     }
 }
 
-fn lighting_quality_to_renderer(
-    preset: LightingQualityPreset,
-) -> forge_renderer::LightingQuality {
+fn lighting_quality_to_renderer(preset: LightingQualityPreset) -> forge_renderer::LightingQuality {
     match preset {
         LightingQualityPreset::Low => forge_renderer::LightingQuality::Low,
         LightingQualityPreset::Medium => forge_renderer::LightingQuality::Medium,
@@ -295,6 +293,24 @@ pub struct WorldPanel {
     pub tracing_mode: TracingMode,
     pub lighting_quality: LightingQualityPreset,
     pub debug_view: DebugViewMode,
+
+    // ── Game Mode settings ─────────────────────────────────────────
+    /// Gravity vector.
+    pub game_mode_gravity: [f32; 3],
+    /// Default camera mode (0=FirstPerson, 1=ThirdPerson).
+    pub game_mode_camera_mode: u8,
+    /// Spawn behavior (0=AtEditorCamera, 1=AtSpawnPoint, 2=AtOrigin).
+    pub game_mode_spawn_behavior: u8,
+    /// Whether to lock the cursor when entering play mode.
+    pub game_mode_cursor_lock: bool,
+    /// Whether to show a crosshair in play mode.
+    pub game_mode_show_crosshair: bool,
+    /// Player movement speed.
+    pub game_mode_move_speed: f32,
+    /// Player jump force.
+    pub game_mode_jump_force: f32,
+    /// Player sprint speed multiplier.
+    pub game_mode_sprint_multiplier: f32,
 }
 
 impl WorldPanel {
@@ -339,6 +355,15 @@ impl WorldPanel {
             tracing_mode: TracingMode::Hybrid,
             lighting_quality: LightingQualityPreset::High,
             debug_view: DebugViewMode::None,
+
+            game_mode_gravity: [0.0, -9.81, 0.0],
+            game_mode_camera_mode: 0,
+            game_mode_spawn_behavior: 0,
+            game_mode_cursor_lock: true,
+            game_mode_show_crosshair: true,
+            game_mode_move_speed: 6.0,
+            game_mode_jump_force: 8.0,
+            game_mode_sprint_multiplier: 1.8,
         }
     }
 
@@ -450,8 +475,125 @@ impl WorldPanel {
         renderer_settings.debug_view = debug_view_to_renderer(self.debug_view);
     }
 
+    /// Build a `GameModeConfig` from the current panel state.
+    pub fn game_mode_config(&self) -> forge_physics::GameModeConfig {
+        use forge_physics::{CameraMode, GameModeConfig, SpawnBehavior};
+        GameModeConfig {
+            gravity: glam::Vec3::new(
+                self.game_mode_gravity[0],
+                self.game_mode_gravity[1],
+                self.game_mode_gravity[2],
+            ),
+            default_camera_mode: if self.game_mode_camera_mode == 0 {
+                CameraMode::FirstPerson
+            } else {
+                CameraMode::ThirdPerson
+            },
+            spawn_behavior: match self.game_mode_spawn_behavior {
+                1 => SpawnBehavior::AtSpawnPoint,
+                2 => SpawnBehavior::AtOrigin,
+                _ => SpawnBehavior::AtEditorCamera,
+            },
+            cursor_lock_on_play: self.game_mode_cursor_lock,
+            show_crosshair: self.game_mode_show_crosshair,
+            player_move_speed: self.game_mode_move_speed,
+            player_jump_force: self.game_mode_jump_force,
+            player_sprint_multiplier: self.game_mode_sprint_multiplier,
+        }
+    }
+
+    /// Update panel state from an existing `GameModeConfig`.
+    pub fn sync_from_game_mode_config(&mut self, config: &forge_physics::GameModeConfig) {
+        use forge_physics::{CameraMode, SpawnBehavior};
+        self.game_mode_gravity = [config.gravity.x, config.gravity.y, config.gravity.z];
+        self.game_mode_camera_mode = if config.default_camera_mode == CameraMode::FirstPerson {
+            0
+        } else {
+            1
+        };
+        self.game_mode_spawn_behavior = match config.spawn_behavior {
+            SpawnBehavior::AtEditorCamera => 0,
+            SpawnBehavior::AtSpawnPoint => 1,
+            SpawnBehavior::AtOrigin => 2,
+        };
+        self.game_mode_cursor_lock = config.cursor_lock_on_play;
+        self.game_mode_show_crosshair = config.show_crosshair;
+        self.game_mode_move_speed = config.player_move_speed;
+        self.game_mode_jump_force = config.player_jump_force;
+        self.game_mode_sprint_multiplier = config.player_sprint_multiplier;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Voxel World");
+        ui.separator();
+
+        // ── Game Mode ──────────────────────────────────────────────
+        egui::CollapsingHeader::new("Game Mode")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label("Gravity");
+                ui.horizontal(|ui| {
+                    ui.label("X:");
+                    ui.add(egui::DragValue::new(&mut self.game_mode_gravity[0]).speed(0.1));
+                    ui.label("Y:");
+                    ui.add(egui::DragValue::new(&mut self.game_mode_gravity[1]).speed(0.1));
+                    ui.label("Z:");
+                    ui.add(egui::DragValue::new(&mut self.game_mode_gravity[2]).speed(0.1));
+                });
+
+                ui.separator();
+                ui.label("Default Camera Mode");
+                egui::ComboBox::from_id_salt("camera_mode")
+                    .selected_text(match self.game_mode_camera_mode {
+                        0 => "First Person",
+                        _ => "Third Person",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.game_mode_camera_mode, 0, "First Person");
+                        ui.selectable_value(&mut self.game_mode_camera_mode, 1, "Third Person");
+                    });
+
+                ui.label("Spawn Behavior");
+                egui::ComboBox::from_id_salt("spawn_behavior")
+                    .selected_text(match self.game_mode_spawn_behavior {
+                        0 => "At Editor Camera",
+                        1 => "At Spawn Point",
+                        _ => "At Origin",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.game_mode_spawn_behavior,
+                            0,
+                            "At Editor Camera",
+                        );
+                        ui.selectable_value(
+                            &mut self.game_mode_spawn_behavior,
+                            1,
+                            "At Spawn Point",
+                        );
+                        ui.selectable_value(&mut self.game_mode_spawn_behavior, 2, "At Origin");
+                    });
+
+                ui.separator();
+                ui.checkbox(&mut self.game_mode_cursor_lock, "Lock Cursor on Play");
+                ui.checkbox(&mut self.game_mode_show_crosshair, "Show Crosshair");
+
+                ui.separator();
+                ui.label("Player Defaults");
+                ui.add(
+                    egui::Slider::new(&mut self.game_mode_move_speed, 1.0..=20.0)
+                        .text("Move Speed"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.game_mode_jump_force, 1.0..=20.0)
+                        .text("Jump Force"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.game_mode_sprint_multiplier, 1.0..=5.0)
+                        .text("Sprint Multiplier"),
+                );
+            });
+
         ui.separator();
 
         egui::CollapsingHeader::new("Derived")
@@ -1386,15 +1528,27 @@ impl WorldPanel {
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Texture Scale");
-                                    ui.add(egui::DragValue::new(&mut material.texture_scale).speed(0.1).range(0.01..=10.0));
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.texture_scale)
+                                            .speed(0.1)
+                                            .range(0.01..=10.0),
+                                    );
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Detail Fade Start");
-                                    ui.add(egui::DragValue::new(&mut material.detail_fade_start).speed(1.0).range(1.0..=200.0));
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.detail_fade_start)
+                                            .speed(1.0)
+                                            .range(1.0..=200.0),
+                                    );
                                 });
                                 ui.horizontal(|ui| {
                                     ui.label("Detail Fade End");
-                                    ui.add(egui::DragValue::new(&mut material.detail_fade_end).speed(1.0).range(1.0..=500.0));
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.detail_fade_end)
+                                            .speed(1.0)
+                                            .range(1.0..=500.0),
+                                    );
                                 });
 
                                 ui.separator();
@@ -1402,7 +1556,9 @@ impl WorldPanel {
 
                                 // Albedo texture
                                 ui.horizontal(|ui| {
-                                    let display = material.albedo_texture.as_ref()
+                                    let display = material
+                                        .albedo_texture
+                                        .as_ref()
                                         .and_then(|p| std::path::Path::new(p).file_name())
                                         .map(|f| f.to_string_lossy().to_string())
                                         .unwrap_or_else(|| "None".to_string());
@@ -1410,21 +1566,28 @@ impl WorldPanel {
                                     ui.label(&display);
                                     if ui.button("Browse...").clicked() {
                                         if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .add_filter(
+                                                "Images",
+                                                &["png", "jpg", "jpeg", "tga", "bmp"],
+                                            )
                                             .set_title("Select Albedo Texture")
                                             .pick_file()
                                         {
-                                            material.albedo_texture = Some(path.to_string_lossy().to_string());
+                                            material.albedo_texture =
+                                                Some(path.to_string_lossy().to_string());
                                         }
                                     }
-                                    if material.albedo_texture.is_some() && ui.button("X").clicked() {
+                                    if material.albedo_texture.is_some() && ui.button("X").clicked()
+                                    {
                                         material.albedo_texture = None;
                                     }
                                 });
 
                                 // Normal texture
                                 ui.horizontal(|ui| {
-                                    let display = material.normal_texture.as_ref()
+                                    let display = material
+                                        .normal_texture
+                                        .as_ref()
                                         .and_then(|p| std::path::Path::new(p).file_name())
                                         .map(|f| f.to_string_lossy().to_string())
                                         .unwrap_or_else(|| "None".to_string());
@@ -1432,21 +1595,28 @@ impl WorldPanel {
                                     ui.label(&display);
                                     if ui.button("Browse...").clicked() {
                                         if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .add_filter(
+                                                "Images",
+                                                &["png", "jpg", "jpeg", "tga", "bmp"],
+                                            )
                                             .set_title("Select Normal Map")
                                             .pick_file()
                                         {
-                                            material.normal_texture = Some(path.to_string_lossy().to_string());
+                                            material.normal_texture =
+                                                Some(path.to_string_lossy().to_string());
                                         }
                                     }
-                                    if material.normal_texture.is_some() && ui.button("X").clicked() {
+                                    if material.normal_texture.is_some() && ui.button("X").clicked()
+                                    {
                                         material.normal_texture = None;
                                     }
                                 });
 
                                 // ARM texture
                                 ui.horizontal(|ui| {
-                                    let display = material.roughness_metallic_texture.as_ref()
+                                    let display = material
+                                        .roughness_metallic_texture
+                                        .as_ref()
                                         .and_then(|p| std::path::Path::new(p).file_name())
                                         .map(|f| f.to_string_lossy().to_string())
                                         .unwrap_or_else(|| "None".to_string());
@@ -1454,14 +1624,20 @@ impl WorldPanel {
                                     ui.label(&display);
                                     if ui.button("Browse...").clicked() {
                                         if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter("Images", &["png", "jpg", "jpeg", "tga", "bmp"])
+                                            .add_filter(
+                                                "Images",
+                                                &["png", "jpg", "jpeg", "tga", "bmp"],
+                                            )
                                             .set_title("Select Roughness/Metallic Texture")
                                             .pick_file()
                                         {
-                                            material.roughness_metallic_texture = Some(path.to_string_lossy().to_string());
+                                            material.roughness_metallic_texture =
+                                                Some(path.to_string_lossy().to_string());
                                         }
                                     }
-                                    if material.roughness_metallic_texture.is_some() && ui.button("X").clicked() {
+                                    if material.roughness_metallic_texture.is_some()
+                                        && ui.button("X").clicked()
+                                    {
                                         material.roughness_metallic_texture = None;
                                     }
                                 });

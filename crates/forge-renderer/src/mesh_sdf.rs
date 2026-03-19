@@ -133,8 +133,7 @@ pub fn generate_mesh_sdf(mesh: &Mesh, resolution: u32, padding: f32) -> MeshSdf 
         for y in 0..resolution {
             for z in 0..resolution {
                 let center = bounds_min
-                    + cell_size
-                        * Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                    + cell_size * Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
 
                 let (dist, sign) = nearest_triangle_signed_distance(center, &triangles);
                 let idx = x as usize * (resolution as usize).pow(2)
@@ -207,8 +206,7 @@ fn nearest_triangle_signed_distance(point: Vec3, triangles: &[Triangle]) -> (f32
         if dist_sq < best_dist_sq {
             best_dist_sq = dist_sq;
             // Interpolate vertex normal at the closest point for robust sign.
-            let interp_normal =
-                tri.n0 * bary.x + tri.n1 * bary.y + tri.n2 * bary.z;
+            let interp_normal = tri.n0 * bary.x + tri.n1 * bary.y + tri.n2 * bary.z;
             let closest = tri.v0 * bary.x + tri.v1 * bary.y + tri.v2 * bary.z;
             let to_point = point - closest;
             best_normal_dot = to_point.dot(interp_normal);
@@ -275,10 +273,7 @@ fn point_triangle_distance_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3)
     let v = vb * denom;
     let w = vc * denom;
     let closest = a + ab * v + ac * w;
-    (
-        (p - closest).length_squared(),
-        Vec3::new(1.0 - v - w, v, w),
-    )
+    ((p - closest).length_squared(), Vec3::new(1.0 - v - w, v, w))
 }
 
 #[cfg(test)]
@@ -323,11 +318,7 @@ mod tests {
         let mesh = Mesh::sphere(32, 16);
         let sdf = generate_mesh_sdf(&mesh, 32, 0.2);
         // At least some cells near the center should have negative (inside) distance.
-        let negative_count = sdf
-            .distances
-            .iter()
-            .filter(|&&d| d < 0.0)
-            .count();
+        let negative_count = sdf.distances.iter().filter(|&&d| d < 0.0).count();
         assert!(
             negative_count > 0,
             "sphere SDF should have some negative (inside) cells, got 0 out of {}",

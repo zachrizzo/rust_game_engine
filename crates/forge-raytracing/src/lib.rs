@@ -146,11 +146,8 @@ mod tests {
             },
         };
 
-        let plan = orchestrator.plan_frame(
-            &config,
-            &RayTracingCapabilities::unsupported(),
-            &request,
-        );
+        let plan =
+            orchestrator.plan_frame(&config, &RayTracingCapabilities::unsupported(), &request);
         assert_eq!(plan.path, RayTracingPath::Software);
         assert!(plan.use_surface_cache);
     }
@@ -170,11 +167,8 @@ mod tests {
             scene: TraceSceneStats::default(),
         };
 
-        let plan = orchestrator.plan_frame(
-            &config,
-            &RayTracingCapabilities::unsupported(),
-            &request,
-        );
+        let plan =
+            orchestrator.plan_frame(&config, &RayTracingCapabilities::unsupported(), &request);
         assert_eq!(plan.path, RayTracingPath::ScreenSpace);
         assert!(plan.use_screen_traces);
         assert!(!plan.use_surface_cache);

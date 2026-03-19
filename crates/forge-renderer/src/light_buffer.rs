@@ -86,9 +86,6 @@ mod tests {
     #[test]
     fn light_buffer_data_total_size() {
         // 16 bytes header + 64 * 64 bytes lights = 4112 bytes
-        assert_eq!(
-            std::mem::size_of::<LightBufferData>(),
-            16 + 64 * MAX_LIGHTS,
-        );
+        assert_eq!(std::mem::size_of::<LightBufferData>(), 16 + 64 * MAX_LIGHTS,);
     }
 }

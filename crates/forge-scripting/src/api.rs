@@ -100,7 +100,11 @@ pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue, snapsho
         let snap = snapshot.clone();
         engine.register_fn("get_translation", move |entity_id: i64| -> rhai::Array {
             let guard = snap.lock().unwrap_or_else(|e| e.into_inner());
-            let (x, y, z) = guard.translations.get(&entity_id).copied().unwrap_or((0.0, 0.0, 0.0));
+            let (x, y, z) = guard
+                .translations
+                .get(&entity_id)
+                .copied()
+                .unwrap_or((0.0, 0.0, 0.0));
             vec![
                 rhai::Dynamic::from_float(x),
                 rhai::Dynamic::from_float(y),
@@ -115,7 +119,11 @@ pub fn register_api_with_queue(engine: &mut Engine, queue: CommandQueue, snapsho
         let snap = snapshot.clone();
         engine.register_fn("get_rotation", move |entity_id: i64| -> rhai::Array {
             let guard = snap.lock().unwrap_or_else(|e| e.into_inner());
-            let (x, y, z, w) = guard.rotations.get(&entity_id).copied().unwrap_or((0.0, 0.0, 0.0, 1.0));
+            let (x, y, z, w) = guard
+                .rotations
+                .get(&entity_id)
+                .copied()
+                .unwrap_or((0.0, 0.0, 0.0, 1.0));
             vec![
                 rhai::Dynamic::from_float(x),
                 rhai::Dynamic::from_float(y),

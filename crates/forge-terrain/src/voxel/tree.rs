@@ -221,7 +221,8 @@ impl SeededRng {
 
     /// Produce the next raw `u64`.
     pub fn next_u64(&mut self) -> u64 {
-        self.state = self.state
+        self.state = self
+            .state
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         self.state
@@ -313,8 +314,10 @@ pub fn generate_tree(config: &TreeConfig, origin: Vec3, seed: u64) -> TreeBluepr
     });
 
     // Primary branches
-    let branch_count =
-        rng.range_u32(config.primary_branch_count[0], config.primary_branch_count[1]);
+    let branch_count = rng.range_u32(
+        config.primary_branch_count[0],
+        config.primary_branch_count[1],
+    );
 
     let base_azimuth = rng.range_f32(0.0, std::f32::consts::TAU);
 
@@ -357,7 +360,12 @@ pub fn generate_tree(config: &TreeConfig, origin: Vec3, seed: u64) -> TreeBluepr
         expand_bounds(&mut bounds_min, &mut bounds_max, seg.end, max_r);
     }
     for cluster in &leaf_clusters {
-        expand_bounds(&mut bounds_min, &mut bounds_max, cluster.center, cluster.radius);
+        expand_bounds(
+            &mut bounds_min,
+            &mut bounds_max,
+            cluster.center,
+            cluster.radius,
+        );
     }
 
     TreeBlueprint {
@@ -407,8 +415,10 @@ fn generate_branch(
     });
 
     // Leaf clusters at the endpoint
-    let cluster_count =
-        rng.range_u32(config.leaf_clusters_per_endpoint[0], config.leaf_clusters_per_endpoint[1]);
+    let cluster_count = rng.range_u32(
+        config.leaf_clusters_per_endpoint[0],
+        config.leaf_clusters_per_endpoint[1],
+    );
     for _ in 0..cluster_count {
         let offset = Vec3::new(
             rng.range_f32(-0.5, 0.5) * config.leaf_cluster_radius * scale,
@@ -507,8 +517,7 @@ pub fn stamp_wood_segments(
                     let closest = seg.start + seg_dir * t;
                     let dist = (world_pos - closest).length();
 
-                    let radius_at_t =
-                        seg.start_radius + (seg.end_radius - seg.start_radius) * t;
+                    let radius_at_t = seg.start_radius + (seg.end_radius - seg.start_radius) * t;
 
                     if dist <= radius_at_t {
                         // Density: 1.0 at centreline, smooth fall-off at surface.
@@ -601,12 +610,7 @@ pub fn stamp_leaf_clusters(
 
 /// Convert a world-space coordinate to a local voxel index, clamped to
 /// `[0, resolution-1]`.
-fn world_to_local_clamped(
-    world: f32,
-    origin: f32,
-    voxel_scale: f32,
-    resolution: usize,
-) -> usize {
+fn world_to_local_clamped(world: f32, origin: f32, voxel_scale: f32, resolution: usize) -> usize {
     let local = ((world - origin) / voxel_scale).floor() as i64;
     local.clamp(0, resolution as i64 - 1) as usize
 }
@@ -653,10 +657,7 @@ mod tests {
         let mut rng = SeededRng::new(77);
         for _ in 0..200 {
             let v = rng.range_f32(2.0, 5.0);
-            assert!(
-                (2.0..=5.0).contains(&v),
-                "range_f32 out of range: {v}"
-            );
+            assert!((2.0..=5.0).contains(&v), "range_f32 out of range: {v}");
         }
     }
 
@@ -726,16 +727,34 @@ mod tests {
     fn test_generate_tree_bounds_contain_geometry() {
         let bp = generate_tree(&TreeConfig::birch(), Vec3::new(5.0, 0.0, 5.0), 7);
         for seg in &bp.wood_segments {
-            assert!(seg.start.cmpge(bp.bounds_min).all(), "segment start below bounds_min");
-            assert!(seg.start.cmple(bp.bounds_max).all(), "segment start above bounds_max");
-            assert!(seg.end.cmpge(bp.bounds_min).all(), "segment end below bounds_min");
-            assert!(seg.end.cmple(bp.bounds_max).all(), "segment end above bounds_max");
+            assert!(
+                seg.start.cmpge(bp.bounds_min).all(),
+                "segment start below bounds_min"
+            );
+            assert!(
+                seg.start.cmple(bp.bounds_max).all(),
+                "segment start above bounds_max"
+            );
+            assert!(
+                seg.end.cmpge(bp.bounds_min).all(),
+                "segment end below bounds_min"
+            );
+            assert!(
+                seg.end.cmple(bp.bounds_max).all(),
+                "segment end above bounds_max"
+            );
         }
         for cluster in &bp.leaf_clusters {
             let c_min = cluster.center - Vec3::splat(cluster.radius);
             let c_max = cluster.center + Vec3::splat(cluster.radius);
-            assert!(c_min.cmpge(bp.bounds_min).all(), "cluster min below bounds_min");
-            assert!(c_max.cmple(bp.bounds_max).all(), "cluster max above bounds_max");
+            assert!(
+                c_min.cmpge(bp.bounds_min).all(),
+                "cluster min below bounds_min"
+            );
+            assert!(
+                c_max.cmple(bp.bounds_max).all(),
+                "cluster max above bounds_max"
+            );
         }
     }
 

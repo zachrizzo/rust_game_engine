@@ -28,13 +28,13 @@ impl EditorTab {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Viewport => "Viewport",
-            Self::SceneHierarchy => "Scene Hierarchy",
-            Self::Inspector => "Inspector",
-            Self::AssetBrowser => "Asset Browser",
-            Self::Console => "Console",
+            Self::SceneHierarchy => "World Outliner",
+            Self::Inspector => "Details",
+            Self::AssetBrowser => "Content Browser",
+            Self::Console => "Output Log",
             Self::Profiler => "Profiler",
             Self::Environment => "Environment",
-            Self::World => "World",
+            Self::World => "World Settings",
         }
     }
 
@@ -71,12 +71,12 @@ mod tests {
     #[test]
     fn test_labels() {
         assert_eq!(EditorTab::Viewport.label(), "Viewport");
-        assert_eq!(EditorTab::Console.label(), "Console");
+        assert_eq!(EditorTab::Console.label(), "Output Log");
         assert_eq!(EditorTab::Environment.label(), "Environment");
     }
 
     #[test]
     fn test_display() {
-        assert_eq!(format!("{}", EditorTab::Inspector), "Inspector");
+        assert_eq!(format!("{}", EditorTab::Inspector), "Details");
     }
 }

@@ -103,6 +103,14 @@ impl SceneSpawner {
             factories: HashMap::new(),
         };
         s.register::<forge_math::Transform>("Transform");
+        s.register::<forge_physics::RigidBody>("RigidBody");
+        s.register::<forge_physics::Collider>("Collider");
+        s.register::<forge_physics::Velocity>("Velocity");
+        s.register::<forge_physics::ExternalForce>("ExternalForce");
+        s.register::<forge_physics::ExternalImpulse>("ExternalImpulse");
+        s.register::<forge_physics::CharacterController>("CharacterController");
+        s.register::<forge_physics::SpawnPoint>("SpawnPoint");
+        s.register::<forge_physics::GameModeConfig>("GameModeConfig");
         s.register::<forge_renderer::Camera>("Camera");
         s.register::<forge_renderer::MeshRenderer>("MeshRenderer");
         s.register::<forge_renderer::DirectionalLight>("DirectionalLight");
@@ -251,7 +259,12 @@ impl Default for SceneSpawner {
 mod tests {
     use super::*;
     use crate::{ComponentDescriptor, EntityDescriptor, Scene};
-    use forge_math::Transform;
+    use forge_ecs::QueryState;
+    use forge_math::{Transform, Vec3};
+    use forge_physics::{
+        CameraMode as PhysicsCameraMode, CharacterController, Collider, ColliderShape,
+        GameModeConfig, RigidBody, RigidBodyType, SpawnBehavior, SpawnPoint, Velocity,
+    };
     use forge_renderer::{Camera, MeshRenderer};
 
     const TRANSFORM_RON: &str = r#"(
@@ -408,5 +421,125 @@ mod tests {
         assert_eq!(name0.0, "Camera");
         let name1 = world.get::<EntityName>(roots[1]).unwrap();
         assert_eq!(name1.0, "Cube");
+    }
+
+    #[test]
+    fn save_world_roundtrips_gameplay_components() {
+        let spawner = SceneSpawner::new();
+        let mut world = World::new();
+
+        let player = world.spawn(EntityName("Player".to_string()));
+        world.insert(
+            player,
+            Transform::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+        );
+        world.insert(
+            player,
+            CharacterController {
+                camera_mode: PhysicsCameraMode::ThirdPerson,
+                move_speed: 9.0,
+                ..Default::default()
+            },
+        );
+        world.insert(
+            player,
+            RigidBody {
+                body_type: RigidBodyType::KinematicVelocityBased,
+                ..Default::default()
+            },
+        );
+        world.insert(
+            player,
+            Collider {
+                shape: ColliderShape::Capsule {
+                    half_height: 0.5,
+                    radius: 0.3,
+                },
+                ..Default::default()
+            },
+        );
+        world.insert(
+            player,
+            Velocity {
+                linear: Vec3::new(0.0, 1.0, 2.0),
+                angular: Vec3::ZERO,
+            },
+        );
+
+        let spawn = world.spawn(EntityName("Spawn Point".to_string()));
+        world.insert(spawn, Transform::default());
+        world.insert(
+            spawn,
+            SpawnPoint {
+                is_default: true,
+                label: "Main".to_string(),
+            },
+        );
+
+        let world_settings = world.spawn(EntityName("Voxel World".to_string()));
+        world.insert(world_settings, forge_terrain::VoxelWorldSettings::default());
+        world.insert(
+            world_settings,
+            GameModeConfig {
+                gravity: Vec3::new(0.0, -12.0, 0.0),
+                default_camera_mode: PhysicsCameraMode::ThirdPerson,
+                spawn_behavior: SpawnBehavior::AtSpawnPoint,
+                player_move_speed: 8.0,
+                ..Default::default()
+            },
+        );
+
+        let scene = spawner.save_world(&world).unwrap();
+        let ron = crate::scene_to_string(&scene).unwrap();
+        let loaded = crate::load_scene_from_str(&ron).unwrap();
+
+        let mut restored = World::new();
+        spawner.spawn_scene(&mut restored, &loaded).unwrap();
+
+        let mut player_query = QueryState::<(
+            Entity,
+            &EntityName,
+            &CharacterController,
+            &RigidBody,
+            &Collider,
+        )>::new(&restored);
+        let player_entries = player_query.collect(&restored);
+        let (_, _name, cc, rb, collider) = player_entries
+            .into_iter()
+            .find(|(_, name, _, _, _)| name.0 == "Player")
+            .expect("player should round-trip with gameplay components");
+        assert_eq!(cc.camera_mode, PhysicsCameraMode::ThirdPerson);
+        assert_eq!(cc.move_speed, 9.0);
+        assert_eq!(rb.body_type, RigidBodyType::KinematicVelocityBased);
+        match &collider.shape {
+            ColliderShape::Capsule {
+                half_height,
+                radius,
+            } => {
+                assert!((half_height - 0.5).abs() < 1e-6);
+                assert!((radius - 0.3).abs() < 1e-6);
+            }
+            other => panic!("expected capsule collider, got {other:?}"),
+        }
+
+        let mut spawn_query = QueryState::<(&EntityName, &SpawnPoint)>::new(&restored);
+        let spawns = spawn_query.collect(&restored);
+        let (_, spawn_point) = spawns
+            .into_iter()
+            .find(|(name, _)| name.0 == "Spawn Point")
+            .expect("spawn point should round-trip");
+        assert!(spawn_point.is_default);
+        assert_eq!(spawn_point.label, "Main");
+
+        let mut config_query = QueryState::<(&EntityName, &GameModeConfig)>::new(&restored);
+        let configs = config_query.collect(&restored);
+        let (_, config) = configs
+            .into_iter()
+            .find(|(name, _)| name.0 == "Voxel World")
+            .expect("game mode config should round-trip");
+        assert_eq!(config.gravity, Vec3::new(0.0, -12.0, 0.0));
+        assert_eq!(config.spawn_behavior, SpawnBehavior::AtSpawnPoint);
+        assert_eq!(config.default_camera_mode, PhysicsCameraMode::ThirdPerson);
+        assert_eq!(config.player_move_speed, 8.0);
     }
 }

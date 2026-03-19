@@ -74,12 +74,18 @@ pub fn game_camera_system(world: &mut World) {
             GameCameraMode::FirstPerson => {
                 let eye_offset = glam::Vec3::new(0.0, state.eye_height, 0.0);
                 transform.translation = state.player_position + eye_offset;
-                transform.rotation = glam::Quat::from_rotation_y(state.yaw)
-                    * glam::Quat::from_rotation_x(state.pitch);
+                let look_dir = glam::Vec3::new(
+                    state.yaw.cos() * state.pitch.cos(),
+                    state.pitch.sin(),
+                    state.yaw.sin() * state.pitch.cos(),
+                )
+                .normalize_or_zero();
+                if look_dir.length_squared() > 0.0 {
+                    transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, look_dir);
+                }
             }
             GameCameraMode::ThirdPerson => {
-                let target =
-                    state.player_position + glam::Vec3::new(0.0, state.height_offset, 0.0);
+                let target = state.player_position + glam::Vec3::new(0.0, state.height_offset, 0.0);
                 let cam_rotation = glam::Quat::from_rotation_y(state.yaw)
                     * glam::Quat::from_rotation_x(state.pitch);
                 let back = cam_rotation * glam::Vec3::new(0.0, 0.0, state.distance);
@@ -87,8 +93,7 @@ pub fn game_camera_system(world: &mut World) {
                 // Look at the target.
                 let look_dir = (target - transform.translation).normalize();
                 if look_dir.length_squared() > 0.0 {
-                    transform.rotation =
-                        glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, look_dir);
+                    transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, look_dir);
                 }
             }
         }

@@ -16,6 +16,8 @@ pub enum EntityPreset {
     SpotLight,
     Camera,
     PhysicsCube,
+    Player,
+    SpawnPoint,
     Terrain,
     Water,
     Sky,
@@ -52,15 +54,77 @@ impl SceneHierarchyPanel {
         Self::default()
     }
 
-    /// Render the scene hierarchy into the given egui area.
-    pub fn ui(&mut self, ui: &mut egui::Ui, world: &World, selection: &mut SelectionState) {
-        ui.horizontal(|ui| {
-            ui.label("Filter:");
-            ui.text_edit_singleline(&mut self.filter);
-        });
+    pub(crate) fn add_entity_menu_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("PRIMITIVES");
+        if ui.button("Empty").clicked() {
+            self.add_preset = Some(EntityPreset::Empty);
+            ui.close();
+        }
+        if ui.button("Cube").clicked() {
+            self.add_preset = Some(EntityPreset::Cube);
+            ui.close();
+        }
+        if ui.button("Sphere").clicked() {
+            self.add_preset = Some(EntityPreset::Sphere);
+            ui.close();
+        }
+        if ui.button("Plane").clicked() {
+            self.add_preset = Some(EntityPreset::Plane);
+            ui.close();
+        }
 
         ui.separator();
+        ui.label("LIGHTS");
+        if ui.button("Directional Light").clicked() {
+            self.add_preset = Some(EntityPreset::DirectionalLight);
+            ui.close();
+        }
+        if ui.button("Point Light").clicked() {
+            self.add_preset = Some(EntityPreset::PointLight);
+            ui.close();
+        }
+        if ui.button("Spot Light").clicked() {
+            self.add_preset = Some(EntityPreset::SpotLight);
+            ui.close();
+        }
 
+        ui.separator();
+        ui.label("ENVIRONMENT");
+        if ui.button("Terrain").clicked() {
+            self.add_preset = Some(EntityPreset::Terrain);
+            ui.close();
+        }
+        if ui.button("Water").clicked() {
+            self.add_preset = Some(EntityPreset::Water);
+            ui.close();
+        }
+        if ui.button("Sky").clicked() {
+            self.add_preset = Some(EntityPreset::Sky);
+            ui.close();
+        }
+
+        ui.separator();
+        ui.label("GAMEPLAY");
+        if ui.button("Camera").clicked() {
+            self.add_preset = Some(EntityPreset::Camera);
+            ui.close();
+        }
+        if ui.button("Player").clicked() {
+            self.add_preset = Some(EntityPreset::Player);
+            ui.close();
+        }
+        if ui.button("Spawn Point").clicked() {
+            self.add_preset = Some(EntityPreset::SpawnPoint);
+            ui.close();
+        }
+        if ui.button("Physics Cube").clicked() {
+            self.add_preset = Some(EntityPreset::PhysicsCube);
+            ui.close();
+        }
+    }
+
+    /// Render the scene hierarchy into the given egui area.
+    pub fn ui(&mut self, ui: &mut egui::Ui, world: &World, selection: &mut SelectionState) {
         // Query world for all named entities.
         let mut query = QueryState::<(Entity, &EntityName)>::new(world);
         let entities: Vec<(Entity, String)> = query
@@ -69,65 +133,33 @@ impl SceneHierarchyPanel {
             .map(|(e, name)| (e, name.0.clone()))
             .collect();
 
-        // Primary actions.
         ui.horizontal(|ui| {
-            ui.menu_button("+ Add Entity", |ui| {
-                ui.label("-- PRIMITIVES --");
-                if ui.button("  Empty").clicked() {
-                    self.add_preset = Some(EntityPreset::Empty);
-                    ui.close();
-                }
-                if ui.button("  Cube").clicked() {
-                    self.add_preset = Some(EntityPreset::Cube);
-                    ui.close();
-                }
-                if ui.button("  Sphere").clicked() {
-                    self.add_preset = Some(EntityPreset::Sphere);
-                    ui.close();
-                }
-                if ui.button("  Plane").clicked() {
-                    self.add_preset = Some(EntityPreset::Plane);
-                    ui.close();
-                }
+            ui.heading("World Outliner");
+            ui.separator();
+            ui.label(format!("{} actors", entities.len()));
+            if selection.count() > 0 {
                 ui.separator();
-                ui.label("-- LIGHTS --");
-                if ui.button("  Directional Light").clicked() {
-                    self.add_preset = Some(EntityPreset::DirectionalLight);
-                    ui.close();
-                }
-                if ui.button("  Point Light").clicked() {
-                    self.add_preset = Some(EntityPreset::PointLight);
-                    ui.close();
-                }
-                if ui.button("  Spot Light").clicked() {
-                    self.add_preset = Some(EntityPreset::SpotLight);
-                    ui.close();
-                }
-                ui.separator();
-                ui.label("-- ENVIRONMENT --");
-                if ui.button("  Terrain").clicked() {
-                    self.add_preset = Some(EntityPreset::Terrain);
-                    ui.close();
-                }
-                if ui.button("  Water").clicked() {
-                    self.add_preset = Some(EntityPreset::Water);
-                    ui.close();
-                }
-                if ui.button("  Sky").clicked() {
-                    self.add_preset = Some(EntityPreset::Sky);
-                    ui.close();
-                }
-                ui.separator();
-                ui.label("-- GAMEPLAY --");
-                if ui.button("  Camera").clicked() {
-                    self.add_preset = Some(EntityPreset::Camera);
-                    ui.close();
-                }
-                if ui.button("  Physics Cube").clicked() {
-                    self.add_preset = Some(EntityPreset::PhysicsCube);
-                    ui.close();
-                }
+                ui.label(format!("{} selected", selection.count()));
+            }
+        });
+        ui.add_space(4.0);
+
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text("Search actors")
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.separator();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Add Actor", |ui| {
+                self.add_entity_menu_ui(ui);
             });
+
+            if ui.button("Clear Selection").clicked() {
+                selection.clear();
+            }
 
             if ui
                 .add_enabled(
@@ -184,7 +216,7 @@ impl SceneHierarchyPanel {
             }
 
             if entities.is_empty() {
-                ui.colored_label(egui::Color32::GRAY, "(no entities in scene)");
+                ui.colored_label(egui::Color32::GRAY, "(scene is empty)");
             }
         });
     }

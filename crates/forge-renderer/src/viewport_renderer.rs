@@ -4,7 +4,7 @@ use forge_core::ForgeResult;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    OffscreenTarget, RendererFrameGraph, RendererSettings, RenderConfig, build_renderer_frame_graph,
+    OffscreenTarget, RenderConfig, RendererFrameGraph, RendererSettings, build_renderer_frame_graph,
 };
 
 /// Presentation mode for the shared viewport renderer.
@@ -35,12 +35,7 @@ pub struct ViewportRenderer {
 }
 
 impl ViewportRenderer {
-    pub fn new(
-        device: &wgpu::Device,
-        mode: RendererViewportMode,
-        width: u32,
-        height: u32,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, mode: RendererViewportMode, width: u32, height: u32) -> Self {
         Self {
             mode,
             offscreen: OffscreenTarget::new(device, width, height),
@@ -104,8 +99,7 @@ mod tests {
     fn viewport_mode_serde_roundtrip() {
         let mode = RendererViewportMode::SurfaceBacked;
         let json = serde_json::to_string(&mode).expect("serialize mode");
-        let restored: RendererViewportMode =
-            serde_json::from_str(&json).expect("deserialize mode");
+        let restored: RendererViewportMode = serde_json::from_str(&json).expect("deserialize mode");
         assert_eq!(mode, restored);
     }
 

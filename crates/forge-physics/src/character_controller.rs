@@ -140,8 +140,7 @@ mod tests {
             ..Default::default()
         };
 
-        let ron_str =
-            ron::ser::to_string_pretty(&cc, ron::ser::PrettyConfig::default()).unwrap();
+        let ron_str = ron::ser::to_string_pretty(&cc, ron::ser::PrettyConfig::default()).unwrap();
         let cc2: CharacterController = ron::from_str(&ron_str).unwrap();
 
         assert_eq!(cc2.move_speed, 10.0);
@@ -177,7 +176,10 @@ mod tests {
             "is_crouching should be skipped"
         );
         assert!(!ron_str.contains("yaw"), "yaw should be skipped");
-        assert!(!ron_str.contains("\"pitch\""), "pitch field should be skipped");
+        assert!(
+            !ron_str.contains("\"pitch\""),
+            "pitch field should be skipped"
+        );
         assert!(
             !ron_str.contains("vertical_velocity"),
             "vertical_velocity should be skipped"

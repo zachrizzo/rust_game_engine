@@ -478,8 +478,7 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                             off0[1] as f32 + t * (off1[1] as f32 - off0[1] as f32),
                             off0[2] as f32 + t * (off1[2] as f32 - off0[2] as f32),
                         ];
-                        edge_normals[edge] =
-                            gradient_normal(&corner_densities, pos_in_cell);
+                        edge_normals[edge] = gradient_normal(&corner_densities, pos_in_cell);
 
                         // Per-edge color: interpolate between corner materials
                         let is_solid_0 = d0 >= ISO_LEVEL;
@@ -487,13 +486,11 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                         let col0 = corner_colors[c0];
                         let col1 = corner_colors[c1];
                         edge_colors[edge] = match (is_solid_0, is_solid_1) {
-                            (true, true) => {
-                                [
-                                    col0[0] + t * (col1[0] - col0[0]),
-                                    col0[1] + t * (col1[1] - col0[1]),
-                                    col0[2] + t * (col1[2] - col0[2]),
-                                ]
-                            }
+                            (true, true) => [
+                                col0[0] + t * (col1[0] - col0[0]),
+                                col0[1] + t * (col1[1] - col0[1]),
+                                col0[2] + t * (col1[2] - col0[2]),
+                            ],
                             (true, false) => col0,
                             (false, true) => col1,
                             (false, false) => col0,

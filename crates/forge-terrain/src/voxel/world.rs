@@ -438,7 +438,9 @@ mod tests {
                     assert_eq!(a.indices.len(), b.indices.len());
                 }
                 (None, None) => {}
-                _ => panic!("mesh_chunk and mesh_chunk_lod(1) should return the same Option variant"),
+                _ => {
+                    panic!("mesh_chunk and mesh_chunk_lod(1) should return the same Option variant")
+                }
             }
         }
     }

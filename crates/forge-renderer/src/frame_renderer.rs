@@ -9,7 +9,7 @@ use crate::camera::{Camera, projection_matrix, view_matrix};
 use crate::gpu_mesh::GpuMeshStorage;
 use crate::light::DirectionalLight;
 use crate::mesh::{MeshRenderer, Vertex};
-use crate::shadows::{CascadedShadowMap, ShadowConfig, ShadowPassUniforms, SHADOW_SHADER_SRC};
+use crate::shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowPassUniforms};
 use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 use glam::{Mat4, Vec3};
@@ -330,8 +330,7 @@ impl HdrRenderTarget {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&Default::default());
@@ -347,8 +346,7 @@ impl HdrRenderTarget {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let normal_roughness_view = normal_roughness_tex.create_view(&Default::default());
@@ -364,8 +362,7 @@ impl HdrRenderTarget {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rg16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let motion_view = motion_tex.create_view(&Default::default());
@@ -415,45 +412,43 @@ impl TonemapPass {
             source: wgpu::ShaderSource::Wgsl(TONEMAP_SRC.into()),
         });
 
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("tonemap_bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tonemap_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+            ],
+        });
 
-        let pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("tonemap_pl"),
-                bind_group_layouts: &[&bind_group_layout],
-                push_constant_ranges: &[],
-            });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tonemap_pl"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tonemap_pipe"),
@@ -560,55 +555,53 @@ impl TaaPass {
             source: wgpu::ShaderSource::Wgsl(TAA_SRC.into()),
         });
 
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("taa_bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+            ],
+        });
 
-        let pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("taa_pl"),
-                bind_group_layouts: &[&bind_group_layout],
-                push_constant_ranges: &[],
-            });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("taa_pl"),
+            bind_group_layouts: &[&bind_group_layout],
+            push_constant_ranges: &[],
+        });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("taa_pipe"),
@@ -849,37 +842,38 @@ impl BloomPass {
             push_constant_ranges: &[],
         });
 
-        let make_pipe = |label, entry, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, fmt| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: fmt,
-                        blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                cache: None,
-                multiview: None,
-            })
-        };
+        let make_pipe =
+            |label, entry, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, fmt| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: fmt,
+                            blend: Some(wgpu::BlendState::REPLACE),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    cache: None,
+                    multiview: None,
+                })
+            };
 
         let bloom_fmt = wgpu::TextureFormat::Bgra8UnormSrgb; // same as output
         let extract_pipeline = make_pipe(
@@ -889,13 +883,7 @@ impl BloomPass {
             &bloom_shader,
             bloom_fmt,
         );
-        let blur_pipeline = make_pipe(
-            "bloom_blur",
-            "fs_blur",
-            &bloom_pl,
-            &bloom_shader,
-            bloom_fmt,
-        );
+        let blur_pipeline = make_pipe("bloom_blur", "fs_blur", &bloom_pl, &bloom_shader, bloom_fmt);
 
         let composite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bloom_composite_pl"),
@@ -1136,62 +1124,59 @@ impl HiZPass {
             source: wgpu::ShaderSource::Wgsl(DEPTH_COPY_SRC.into()),
         });
 
-        let depth_copy_bgl =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("depth_copy_bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let depth_copy_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("depth_copy_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        let depth_copy_pl =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("depth_copy_pl"),
-                bind_group_layouts: &[&depth_copy_bgl],
-                push_constant_ranges: &[],
-            });
-
-        let depth_copy_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("depth_copy_pipe"),
-                layout: Some(&depth_copy_pl),
-                vertex: wgpu::VertexState {
-                    module: &depth_copy_shader,
-                    entry_point: Some("vs_depth_copy"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
+                    count: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &depth_copy_shader,
-                    entry_point: Some("fs_depth_copy"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R32Float,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::RED,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                cache: None,
-                multiview: None,
-            });
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let depth_copy_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("depth_copy_pl"),
+            bind_group_layouts: &[&depth_copy_bgl],
+            push_constant_ranges: &[],
+        });
+
+        let depth_copy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth_copy_pipe"),
+            layout: Some(&depth_copy_pl),
+            vertex: wgpu::VertexState {
+                module: &depth_copy_shader,
+                entry_point: Some("vs_depth_copy"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &depth_copy_shader,
+                entry_point: Some("fs_depth_copy"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R32Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::RED,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            cache: None,
+            multiview: None,
+        });
 
         let depth_copy_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("depth_copy_sampler"),
@@ -1206,49 +1191,47 @@ impl HiZPass {
             source: wgpu::ShaderSource::Wgsl(DEPTH_DOWNSAMPLE_SRC.into()),
         });
 
-        let downsample_bgl =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("depth_downsample_bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+        let downsample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("depth_downsample_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: wgpu::TextureFormat::R32Float,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        },
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::R32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                ],
-            });
+                    count: None,
+                },
+            ],
+        });
 
-        let downsample_pl =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("depth_downsample_pl"),
-                bind_group_layouts: &[&downsample_bgl],
-                push_constant_ranges: &[],
-            });
+        let downsample_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("depth_downsample_pl"),
+            bind_group_layouts: &[&downsample_bgl],
+            push_constant_ranges: &[],
+        });
 
         let downsample_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1370,9 +1353,7 @@ impl HiZPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self.mip_views[mip as usize],
-                        ),
+                        resource: wgpu::BindingResource::TextureView(&self.mip_views[mip as usize]),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -1405,8 +1386,7 @@ impl HiZPass {
 // ---------------------------------------------------------------------------
 
 /// SSR compute shader source.
-const SSR_COMPUTE_SRC: &str =
-    include_str!("../../../assets/shaders/postprocess/ssr.wgsl");
+const SSR_COMPUTE_SRC: &str = include_str!("../../../assets/shaders/postprocess/ssr.wgsl");
 
 /// Fullscreen SSR composite shader — outputs SSR contribution for additive blending.
 const SSR_COMPOSITE_SRC: &str = r#"
@@ -1467,11 +1447,7 @@ struct SsrPass {
 }
 
 impl SsrPass {
-    fn create_output(
-        device: &wgpu::Device,
-        w: u32,
-        h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
+    fn create_output(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ssr_output"),
             size: wgpu::Extent3d {
@@ -1483,15 +1459,19 @@ impl SsrPass {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
         (tex, view)
     }
 
-    fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let w = width.max(1);
         let h = height.max(1);
 
@@ -1729,8 +1709,7 @@ impl SsrPass {
 // ---------------------------------------------------------------------------
 
 /// SSGI compute shader source.
-const SSGI_COMPUTE_SRC: &str =
-    include_str!("../../../assets/shaders/postprocess/ssgi.wgsl");
+const SSGI_COMPUTE_SRC: &str = include_str!("../../../assets/shaders/postprocess/ssgi.wgsl");
 
 /// Fullscreen SSGI composite shader — outputs diffuse indirect for additive blending.
 const SSGI_COMPOSITE_SRC: &str = r#"
@@ -1781,11 +1760,7 @@ struct SsgiPass {
 }
 
 impl SsgiPass {
-    fn create_output(
-        device: &wgpu::Device,
-        w: u32,
-        h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
+    fn create_output(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ssgi_output"),
             size: wgpu::Extent3d {
@@ -1797,15 +1772,19 @@ impl SsgiPass {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
         (tex, view)
     }
 
-    fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat, width: u32, height: u32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Self {
         let w = width.max(1);
         let h = height.max(1);
 
@@ -2023,8 +2002,7 @@ impl SsgiPass {
 // ---------------------------------------------------------------------------
 
 /// SDF trace compute shader source.
-const SDF_TRACE_SRC: &str =
-    include_str!("../../../assets/shaders/postprocess/sdf_trace.wgsl");
+const SDF_TRACE_SRC: &str = include_str!("../../../assets/shaders/postprocess/sdf_trace.wgsl");
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -2061,11 +2039,7 @@ struct SdfTracePass {
 }
 
 impl SdfTracePass {
-    fn create_output(
-        device: &wgpu::Device,
-        w: u32,
-        h: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
+    fn create_output(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sdf_trace_output"),
             size: wgpu::Extent3d {
@@ -2077,8 +2051,7 @@ impl SdfTracePass {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
@@ -2456,7 +2429,12 @@ impl FrameRenderer {
                     let dir = lt.forward();
                     (
                         [dir.x, dir.y, dir.z, 0.0],
-                        [light.color[0], light.color[1], light.color[2], light.intensity],
+                        [
+                            light.color[0],
+                            light.color[1],
+                            light.color[2],
+                            light.intensity,
+                        ],
                         dir,
                         light.shadows,
                     )
@@ -2725,10 +2703,7 @@ impl FrameRenderer {
                 );
                 pass.set_bind_group(1, &obj_bg, &[]);
                 pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(
-                    gpu_mesh.index_buffer.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
+                pass.set_index_buffer(gpu_mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu_mesh.num_indices, 0, 0..1);
             }
         }
@@ -2956,11 +2931,7 @@ impl FrameRenderer {
                 _pad0: 0,
                 _pad1: 0,
             };
-            queue.write_buffer(
-                &self.taa.params_buffer,
-                0,
-                bytemuck::bytes_of(&taa_params),
-            );
+            queue.write_buffer(&self.taa.params_buffer, 0, bytemuck::bytes_of(&taa_params));
 
             let taa_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("taa_bg"),
@@ -3036,15 +3007,9 @@ impl FrameRenderer {
                 tone_op: 0, // ACES filmic
                 _pad: 0,
             };
-            queue.write_buffer(
-                &self.tonemap.params_buffer,
-                0,
-                bytemuck::bytes_of(&params),
-            );
+            queue.write_buffer(&self.tonemap.params_buffer, 0, bytemuck::bytes_of(&params));
 
-            let tonemap_bg = self
-                .tonemap
-                .make_bind_group(device, &self.taa.output_view);
+            let tonemap_bg = self.tonemap.make_bind_group(device, &self.taa.output_view);
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tonemap_resolve"),

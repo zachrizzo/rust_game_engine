@@ -21,7 +21,11 @@ pub struct RenderPipelineState {
     pub frame_renderer: FrameRenderer,
 }
 
-fn render_config_for_surface(render_config: &RenderConfig, width: u32, height: u32) -> RenderConfig {
+fn render_config_for_surface(
+    render_config: &RenderConfig,
+    width: u32,
+    height: u32,
+) -> RenderConfig {
     let mut config = render_config.clone();
     config.width = width.max(1);
     config.height = height.max(1);
@@ -57,7 +61,10 @@ fn rebuild_trace_scene(world: &World, previous: Option<&TraceScene>) -> TraceSce
         .collect();
 
     let mut scene = previous.cloned().unwrap_or_default();
-    scene.mesh_sdf_atlas.capacity = scene.mesh_sdf_atlas.capacity.max(mesh_instances.len() as u32);
+    scene.mesh_sdf_atlas.capacity = scene
+        .mesh_sdf_atlas
+        .capacity
+        .max(mesh_instances.len() as u32);
     scene.mesh_instances = mesh_instances;
     scene
 }
@@ -97,7 +104,8 @@ fn sync_viewport_renderer(
             .compile_frame_graph(&surface_config, renderer_settings)
             .ok()
             .map(|graph| {
-                graph.pass_labels()
+                graph
+                    .pass_labels()
                     .into_iter()
                     .map(str::to_string)
                     .collect::<Vec<_>>()
@@ -223,9 +231,14 @@ pub fn render_system(world: &mut World) {
         Some(s) => s,
         None => return,
     };
-    pipeline_state
-        .frame_renderer
-        .render_frame(&device, &queue, &mut encoder, &color_view, &output.texture, world);
+    pipeline_state.frame_renderer.render_frame(
+        &device,
+        &queue,
+        &mut encoder,
+        &color_view,
+        &output.texture,
+        world,
+    );
     world.insert_resource(pipeline_state);
 
     queue.submit(std::iter::once(encoder.finish()));

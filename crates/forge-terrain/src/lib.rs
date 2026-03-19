@@ -8,6 +8,7 @@ pub mod splatmap;
 pub mod voxel;
 
 pub use voxel::{
+    Voxel, VoxelMaterial, VoxelMaterialId,
     chunk::{CHUNK_SIZE, ChunkMesh, VoxelChunk, VoxelVertex},
     config::{MeshingMode, VoxelWorldConfig, WorldGenConfig},
     distance_field::{
@@ -16,5 +17,4 @@ pub use voxel::{
     },
     settings::{VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelWorldSettings},
     world::VoxelWorld,
-    Voxel, VoxelMaterial, VoxelMaterialId,
 };

@@ -134,11 +134,7 @@ mod tests {
         let camera_pos = Vec3::new(8.0, 8.0, 8.0);
         let dist = chunk_distance_to_camera(chunk_pos, chunk_world_span, camera_pos);
         // Distance should be 16.0 (one chunk span apart on x axis)
-        assert!(
-            (dist - 16.0).abs() < 1e-4,
-            "Expected ~16.0, got {}",
-            dist
-        );
+        assert!((dist - 16.0).abs() < 1e-4, "Expected ~16.0, got {}", dist);
     }
 
     #[test]
@@ -149,10 +145,6 @@ mod tests {
         let camera_pos = Vec3::new(8.0, 8.0, 8.0);
         let dist = chunk_distance_to_camera(chunk_pos, chunk_world_span, camera_pos);
         // Distance should be 16.0
-        assert!(
-            (dist - 16.0).abs() < 1e-4,
-            "Expected ~16.0, got {}",
-            dist
-        );
+        assert!((dist - 16.0).abs() < 1e-4, "Expected ~16.0, got {}", dist);
     }
 }

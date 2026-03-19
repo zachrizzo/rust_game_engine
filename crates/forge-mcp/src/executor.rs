@@ -3,7 +3,8 @@
 use forge_ecs::{Entity, QueryState, World};
 use forge_math::Transform;
 use forge_physics::{
-    CameraMode, CharacterController, Collider, ColliderShape, RigidBody, RigidBodyType, Velocity,
+    CameraMode, CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody,
+    RigidBodyType, SpawnBehavior, SpawnPoint, Velocity,
 };
 use forge_renderer::Camera;
 use forge_scene::spawner::EntityName;
@@ -234,6 +235,15 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         } => execute_set_character_property(world, &name, &property, value),
         EngineCommand::EnterPlayMode => execute_enter_play_mode(world),
         EngineCommand::ExitPlayMode => execute_exit_play_mode(world),
+        EngineCommand::SetGameMode { property, value } => {
+            execute_set_game_mode(world, &property, value)
+        }
+        EngineCommand::GetGameMode => execute_get_game_mode(world),
+        EngineCommand::AddSpawnPoint {
+            position,
+            label,
+            is_default,
+        } => execute_add_spawn_point(world, position, label, is_default),
     }
 }
 
@@ -262,6 +272,50 @@ fn store_voxel_world_settings(world: &mut World, settings: &VoxelWorldSettings) 
     } else {
         let entity = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
         world.insert(entity, settings.clone());
+    }
+}
+
+fn load_game_mode_config(world: &mut World) -> GameModeConfig {
+    if let Some(config) = world.resource::<GameModeConfig>().cloned() {
+        store_game_mode_config(world, &config);
+        return config;
+    }
+
+    if let Some(entity) = voxel_world_entity(world) {
+        if let Some(config) = world.get::<GameModeConfig>(entity).cloned() {
+            world.insert_resource(config.clone());
+            if let Some(physics_world) = world.resource_mut::<forge_physics::PhysicsWorld>() {
+                physics_world.set_gravity(config.gravity);
+            }
+            return config;
+        }
+    }
+
+    let config = GameModeConfig::default();
+    store_game_mode_config(world, &config);
+    config
+}
+
+fn store_game_mode_config(world: &mut World, config: &GameModeConfig) {
+    if let Some(entity) = voxel_world_entity(world) {
+        if world.get::<EntityName>(entity).map(|name| name.0.as_str())
+            != Some(VOXEL_WORLD_ENTITY_NAME)
+        {
+            world.insert(entity, EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        }
+        if !world.has::<VoxelWorldSettings>(entity) {
+            world.insert(entity, VoxelWorldSettings::default());
+        }
+        world.insert(entity, config.clone());
+    } else {
+        let entity = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
+        world.insert(entity, VoxelWorldSettings::default());
+        world.insert(entity, config.clone());
+    }
+
+    world.insert_resource(config.clone());
+    if let Some(physics_world) = world.resource_mut::<forge_physics::PhysicsWorld>() {
+        physics_world.set_gravity(config.gravity);
     }
 }
 
@@ -578,10 +632,14 @@ fn execute_load_scene(world: &mut World, path: &str) -> EngineResponse {
         Ok(scene) => {
             let spawner = forge_scene::SceneSpawner::new();
             match spawner.spawn_scene(world, &scene) {
-                Ok(entities) => EngineResponse::success(serde_json::json!({
-                    "spawned": entities.len(),
-                    "path": path,
-                })),
+                Ok(entities) => {
+                    let config = load_game_mode_config(world);
+                    EngineResponse::success(serde_json::json!({
+                        "spawned": entities.len(),
+                        "path": path,
+                        "game_mode": serde_json::to_value(&config).unwrap_or_else(|_| serde_json::json!({})),
+                    }))
+                }
                 Err(e) => EngineResponse::error("SPAWN_FAILED", e.to_string()),
             }
         }
@@ -593,7 +651,8 @@ fn execute_load_scene(world: &mut World, path: &str) -> EngineResponse {
     }
 }
 
-fn execute_save_scene(world: &World, path: &str) -> EngineResponse {
+fn execute_save_scene(world: &mut World, path: &str) -> EngineResponse {
+    let _ = load_game_mode_config(world);
     let spawner = forge_scene::SceneSpawner::new();
     match spawner.save_world(world) {
         Ok(scene) => match forge_scene::save_scene(&scene, std::path::Path::new(path)) {
@@ -734,7 +793,7 @@ fn execute_spawn_player(
     world.insert(
         entity,
         RigidBody {
-            body_type: RigidBodyType::Dynamic,
+            body_type: RigidBodyType::KinematicVelocityBased,
             mass: 80.0,
             ..Default::default()
         },
@@ -762,11 +821,7 @@ fn execute_spawn_player(
 
 // ── TeleportPlayer ──
 
-fn execute_teleport_player(
-    world: &mut World,
-    name: &str,
-    position: [f32; 3],
-) -> EngineResponse {
+fn execute_teleport_player(world: &mut World, name: &str, position: [f32; 3]) -> EngineResponse {
     let mut query = QueryState::<(Entity, &EntityName)>::new(world);
     let found: Vec<Entity> = query
         .collect(world)
@@ -950,6 +1005,13 @@ fn execute_set_character_property(
 // ── Enter/Exit Play Mode ──
 
 fn execute_enter_play_mode(world: &mut World) -> EngineResponse {
+    let config = load_game_mode_config(world);
+    if !world.has_resource::<forge_physics::PhysicsWorld>() {
+        world.insert_resource(forge_physics::PhysicsWorld::new(config.gravity));
+    }
+    if !world.has_resource::<forge_scripting::ScriptEngine>() {
+        world.insert_resource(forge_scripting::ScriptEngine::new());
+    }
     world.insert_resource(forge_physics::PhysicsActive);
     world.insert_resource(forge_scripting::ScriptingActive);
     EngineResponse::success(serde_json::json!({
@@ -966,6 +1028,183 @@ fn execute_exit_play_mode(world: &mut World) -> EngineResponse {
         "status": "play_mode_exited",
         "physics": false,
         "scripting": false,
+    }))
+}
+
+// ── GameMode ──
+
+fn execute_set_game_mode(
+    world: &mut World,
+    property: &str,
+    value: serde_json::Value,
+) -> EngineResponse {
+    let mut config = load_game_mode_config(world);
+
+    match property {
+        "gravity" => {
+            if let Some(arr) = value.as_array() {
+                if arr.len() == 3 {
+                    let x = arr[0].as_f64().unwrap_or(0.0) as f32;
+                    let y = arr[1].as_f64().unwrap_or(-9.81) as f32;
+                    let z = arr[2].as_f64().unwrap_or(0.0) as f32;
+                    config.gravity = Vec3::new(x, y, z);
+                } else {
+                    return EngineResponse::error(
+                        "INVALID_VALUE",
+                        "gravity must be an array of 3 numbers [x, y, z]",
+                    );
+                }
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "gravity must be an array of 3 numbers [x, y, z]",
+                );
+            }
+        }
+        "default_camera_mode" => {
+            if let Some(s) = value.as_str() {
+                config.default_camera_mode = match s {
+                    "first_person" | "FirstPerson" => CameraMode::FirstPerson,
+                    "third_person" | "ThirdPerson" => CameraMode::ThirdPerson,
+                    _ => {
+                        return EngineResponse::error_with_suggestion(
+                            "INVALID_VALUE",
+                            format!("Unknown camera mode: '{}'", s),
+                            "Valid modes: 'first_person', 'third_person'",
+                        );
+                    }
+                };
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "default_camera_mode must be a string",
+                );
+            }
+        }
+        "spawn_behavior" => {
+            if let Some(s) = value.as_str() {
+                config.spawn_behavior = match s {
+                    "at_editor_camera" | "AtEditorCamera" => SpawnBehavior::AtEditorCamera,
+                    "at_spawn_point" | "AtSpawnPoint" => SpawnBehavior::AtSpawnPoint,
+                    "at_origin" | "AtOrigin" => SpawnBehavior::AtOrigin,
+                    _ => {
+                        return EngineResponse::error_with_suggestion(
+                            "INVALID_VALUE",
+                            format!("Unknown spawn behavior: '{}'", s),
+                            "Valid values: 'at_editor_camera', 'at_spawn_point', 'at_origin'",
+                        );
+                    }
+                };
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "spawn_behavior must be a string");
+            }
+        }
+        "cursor_lock_on_play" => {
+            if let Some(b) = value.as_bool() {
+                config.cursor_lock_on_play = b;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "cursor_lock_on_play must be a boolean",
+                );
+            }
+        }
+        "show_crosshair" => {
+            if let Some(b) = value.as_bool() {
+                config.show_crosshair = b;
+            } else {
+                return EngineResponse::error("INVALID_VALUE", "show_crosshair must be a boolean");
+            }
+        }
+        "player_move_speed" => {
+            if let Some(v) = value.as_f64() {
+                config.player_move_speed = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "player_move_speed must be a number",
+                );
+            }
+        }
+        "player_jump_force" => {
+            if let Some(v) = value.as_f64() {
+                config.player_jump_force = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "player_jump_force must be a number",
+                );
+            }
+        }
+        "player_sprint_multiplier" => {
+            if let Some(v) = value.as_f64() {
+                config.player_sprint_multiplier = v as f32;
+            } else {
+                return EngineResponse::error(
+                    "INVALID_VALUE",
+                    "player_sprint_multiplier must be a number",
+                );
+            }
+        }
+        _ => {
+            return EngineResponse::error_with_suggestion(
+                "UNKNOWN_PROPERTY",
+                format!("Unknown GameModeConfig property: '{}'", property),
+                "Valid properties: gravity, default_camera_mode, spawn_behavior, cursor_lock_on_play, show_crosshair, player_move_speed, player_jump_force, player_sprint_multiplier",
+            );
+        }
+    }
+
+    store_game_mode_config(world, &config);
+    EngineResponse::success(serde_json::json!({
+        "status": "game_mode_updated",
+        "property": property,
+        "value": value,
+    }))
+}
+
+fn execute_get_game_mode(world: &mut World) -> EngineResponse {
+    let config = load_game_mode_config(world);
+
+    let config_json = serde_json::to_value(&config).unwrap_or_else(|_| serde_json::json!({}));
+    EngineResponse::success(serde_json::json!({
+        "status": "game_mode_config",
+        "config": config_json,
+    }))
+}
+
+// ── AddSpawnPoint ──
+
+fn execute_add_spawn_point(
+    world: &mut World,
+    position: [f32; 3],
+    label: String,
+    is_default: bool,
+) -> EngineResponse {
+    let entity_name = format!("SpawnPoint_{}", label);
+    let entity = world.spawn(EntityName(entity_name.clone()));
+    world.insert(
+        entity,
+        Transform {
+            translation: Vec3::new(position[0], position[1], position[2]),
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        SpawnPoint {
+            is_default,
+            label: label.clone(),
+        },
+    );
+
+    EngineResponse::success(serde_json::json!({
+        "status": "spawn_point_added",
+        "entity_id": entity.index(),
+        "name": entity_name,
+        "label": label,
+        "position": position,
+        "is_default": is_default,
     }))
 }
 
