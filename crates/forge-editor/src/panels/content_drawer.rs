@@ -6,6 +6,8 @@ use crate::theme::{
     BG_CARD, BG_HOVER, BG_PANEL, BORDER, CARD_RADIUS, CONTENT_DRAWER_HEIGHT_FRAC, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
+#[allow(unused_imports)]
+use crate::theme::ACCENT;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,11 +99,67 @@ fn asset_type_from_path(path: &std::path::Path) -> AssetType {
 // ContentDrawer
 // ---------------------------------------------------------------------------
 
-/// A sliding bottom panel that lets the user browse project assets.
+/// Type filter for the content drawer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ContentFilter {
+    All,
+    Materials,
+    Scenes,
+    Textures,
+    Meshes,
+    Scripts,
+}
+
+impl ContentFilter {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Materials => "Materials",
+            Self::Scenes => "Scenes",
+            Self::Textures => "Textures",
+            Self::Meshes => "Meshes",
+            Self::Scripts => "Scripts",
+        }
+    }
+
+    pub fn all() -> &'static [ContentFilter] {
+        &[
+            Self::All,
+            Self::Materials,
+            Self::Scenes,
+            Self::Textures,
+            Self::Meshes,
+            Self::Scripts,
+        ]
+    }
+
+    fn matches_asset_type(&self, t: AssetType) -> bool {
+        match self {
+            Self::All => true,
+            Self::Materials => t == AssetType::Material,
+            Self::Scenes => t == AssetType::Scene,
+            Self::Textures => t == AssetType::Texture,
+            Self::Meshes => t == AssetType::Mesh,
+            Self::Scripts => t == AssetType::Script,
+        }
+    }
+}
+
+/// A cached material entry for the Materials view.
+pub struct MaterialDisplayEntry {
+    pub name: String,
+    pub color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: f32,
+    pub emissive: bool,
+    pub id: u16,
+}
+
+/// A bottom panel that lets the user browse project assets and materials.
 pub struct ContentDrawer {
-    /// Whether the drawer should be open (target state for animation).
+    /// Whether the drawer is expanded.
     pub is_open: bool,
-    /// Current animation progress: `0.0` = fully closed, `1.0` = fully open.
+    /// Current animation progress (kept for compatibility).
     pub anim_progress: f32,
     /// Directory currently being displayed.
     pub current_path: PathBuf,
@@ -113,6 +171,10 @@ pub struct ContentDrawer {
     pub entries: Vec<AssetEntry>,
     /// Set to `true` when the listing needs to be re-read from disk.
     pub needs_refresh: bool,
+    /// Active type filter.
+    pub active_filter: ContentFilter,
+    /// Cached material entries (synced from VoxelWorldSettings).
+    pub material_entries: Vec<MaterialDisplayEntry>,
 }
 
 impl Default for ContentDrawer {
@@ -125,6 +187,8 @@ impl Default for ContentDrawer {
             grid_view: true,
             entries: Vec::new(),
             needs_refresh: true,
+            active_filter: ContentFilter::All,
+            material_entries: Vec::new(),
         }
     }
 }
@@ -137,6 +201,285 @@ impl ContentDrawer {
     /// Toggle the drawer open / closed.
     pub fn toggle(&mut self) {
         self.is_open = !self.is_open;
+    }
+
+    /// Sync cached material list from voxel world materials.
+    pub fn sync_materials(&mut self, materials: &[forge_terrain::VoxelMaterial]) {
+        // Only rebuild if count changed (cheap check to avoid per-frame allocs).
+        if self.material_entries.len() != materials.len() {
+            self.material_entries = materials
+                .iter()
+                .map(|m| MaterialDisplayEntry {
+                    name: m.name.clone(),
+                    color: m.color,
+                    roughness: m.roughness,
+                    metallic: m.metallic,
+                    emissive: m.emissive,
+                    id: m.id.0,
+                })
+                .collect();
+        }
+    }
+
+    /// Render the content drawer as a proper bottom panel (called when expanded).
+    pub fn panel_ui(&mut self, ui: &mut egui::Ui) {
+        if self.needs_refresh {
+            self.refresh_entries();
+        }
+
+        // Header: title, type filter tabs, search, collapse button
+        ui.horizontal(|ui| {
+            ui.strong(egui::RichText::new("Content Browser").color(TEXT_PRIMARY).size(13.0));
+            ui.separator();
+
+            // Type filter tabs
+            for filter in ContentFilter::all() {
+                let is_active = self.active_filter == *filter;
+                let text_color = if is_active { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                let bg = if is_active {
+                    crate::theme::ACCENT
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let btn = egui::Button::new(
+                    egui::RichText::new(filter.label()).size(10.0).color(text_color),
+                )
+                .fill(bg)
+                .corner_radius(crate::theme::CORNER_RADIUS)
+                .min_size(egui::vec2(0.0, 20.0));
+                if ui.add(btn).clicked() {
+                    self.active_filter = *filter;
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Collapse button
+                if ui.small_button("Collapse").clicked() {
+                    self.is_open = false;
+                }
+                // View toggle
+                let view_label = if self.grid_view { "Grid" } else { "List" };
+                if ui.small_button(view_label).clicked() {
+                    self.grid_view = !self.grid_view;
+                }
+                // Search
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_filter)
+                        .hint_text("Search...")
+                        .desired_width(160.0),
+                );
+            });
+        });
+
+        ui.separator();
+
+        // Content area based on active filter
+        if self.active_filter == ContentFilter::Materials {
+            self.materials_view(ui);
+        } else {
+            // Breadcrumb for file browsing
+            self.breadcrumb_ui(ui);
+            ui.add_space(2.0);
+            if self.grid_view {
+                self.filtered_grid_ui(ui);
+            } else {
+                self.filtered_list_ui(ui);
+            }
+        }
+    }
+
+    /// Render the materials grid view.
+    fn materials_view(&self, ui: &mut egui::Ui) {
+        let filter = self.search_filter.to_lowercase();
+
+        egui::ScrollArea::vertical()
+            .id_salt("content_materials_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let available_width = ui.available_width();
+                let card_w: f32 = 100.0;
+                let spacing: f32 = 6.0;
+                let cols = ((available_width / (card_w + spacing)) as usize).max(1);
+                let mut col = 0;
+
+                ui.horizontal_wrapped(|ui| {
+                    for mat in &self.material_entries {
+                        if !filter.is_empty()
+                            && !mat.name.to_lowercase().contains(&filter)
+                        {
+                            continue;
+                        }
+
+                        let color = egui::Color32::from_rgb(
+                            (mat.color[0] * 255.0) as u8,
+                            (mat.color[1] * 255.0) as u8,
+                            (mat.color[2] * 255.0) as u8,
+                        );
+
+                        ui.vertical(|ui| {
+                            // Color swatch (large)
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(card_w, 50.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::same(CARD_RADIUS),
+                                color,
+                            );
+                            ui.painter().rect_stroke(
+                                rect,
+                                egui::CornerRadius::same(CARD_RADIUS),
+                                egui::Stroke::new(1.0, BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            // PBR info overlay on swatch
+                            let info = format!(
+                                "R:{:.1} M:{:.1}",
+                                mat.roughness, mat.metallic
+                            );
+                            ui.painter().text(
+                                rect.right_bottom() + egui::vec2(-4.0, -2.0),
+                                egui::Align2::RIGHT_BOTTOM,
+                                &info,
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_rgba_premultiplied(0, 0, 0, 180),
+                            );
+
+                            if mat.emissive {
+                                ui.painter().text(
+                                    rect.left_top() + egui::vec2(4.0, 2.0),
+                                    egui::Align2::LEFT_TOP,
+                                    "E",
+                                    egui::FontId::proportional(10.0),
+                                    egui::Color32::YELLOW,
+                                );
+                            }
+
+                            // Name below
+                            ui.label(
+                                egui::RichText::new(&mat.name)
+                                    .size(10.0)
+                                    .color(TEXT_PRIMARY),
+                            );
+                        });
+
+                        col += 1;
+                        if col >= cols {
+                            col = 0;
+                        }
+                    }
+                });
+
+                if self.material_entries.is_empty() {
+                    ui.colored_label(
+                        TEXT_SECONDARY,
+                        "No materials. Generate terrain or add materials in Landscape mode.",
+                    );
+                }
+            });
+    }
+
+    /// Grid view filtered by the active content filter.
+    fn filtered_grid_ui(&mut self, ui: &mut egui::Ui) {
+        let filter_lower = self.search_filter.to_lowercase();
+        let type_filter = self.active_filter;
+        let mut navigate_to: Option<PathBuf> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("content_files_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let available_width = ui.available_width();
+                let card_width: f32 = 80.0;
+                let spacing: f32 = 6.0;
+                let cols = ((available_width / (card_width + spacing)) as usize).max(1);
+                let mut col = 0;
+
+                ui.horizontal_wrapped(|ui| {
+                    for entry in &self.entries {
+                        // Search filter
+                        if !filter_lower.is_empty()
+                            && !entry.name.to_lowercase().contains(&filter_lower)
+                        {
+                            continue;
+                        }
+                        // Type filter (directories always shown)
+                        if !entry.is_directory && !type_filter.matches_asset_type(entry.asset_type) {
+                            continue;
+                        }
+
+                        let label = format!("{}\n{}", entry.asset_type.icon(), entry.name);
+                        let bg = if entry.is_directory { BG_CARD } else { BG_CARD };
+                        let btn = egui::Button::new(
+                            egui::RichText::new(&label).size(10.0).color(TEXT_PRIMARY),
+                        )
+                        .fill(bg)
+                        .corner_radius(crate::theme::CORNER_RADIUS)
+                        .min_size(egui::vec2(card_width, 60.0));
+
+                        if ui.add(btn).double_clicked() && entry.is_directory {
+                            navigate_to = Some(entry.path.clone());
+                        }
+
+                        col += 1;
+                        if col >= cols {
+                            col = 0;
+                        }
+                    }
+                });
+
+                if self.entries.is_empty() {
+                    ui.colored_label(TEXT_SECONDARY, "(empty directory)");
+                }
+            });
+
+        if let Some(path) = navigate_to {
+            self.current_path = path;
+            self.needs_refresh = true;
+        }
+    }
+
+    /// List view filtered by the active content filter.
+    fn filtered_list_ui(&mut self, ui: &mut egui::Ui) {
+        let filter_lower = self.search_filter.to_lowercase();
+        let type_filter = self.active_filter;
+        let mut navigate_to: Option<PathBuf> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("content_files_list_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                for entry in &self.entries {
+                    if !filter_lower.is_empty()
+                        && !entry.name.to_lowercase().contains(&filter_lower)
+                    {
+                        continue;
+                    }
+                    if !entry.is_directory && !type_filter.matches_asset_type(entry.asset_type) {
+                        continue;
+                    }
+
+                    let label = format!("{} {}", entry.asset_type.icon(), entry.name);
+                    if ui
+                        .selectable_label(false, &label)
+                        .double_clicked()
+                        && entry.is_directory
+                    {
+                        navigate_to = Some(entry.path.clone());
+                    }
+                }
+
+                if self.entries.is_empty() {
+                    ui.colored_label(TEXT_SECONDARY, "(empty directory)");
+                }
+            });
+
+        if let Some(path) = navigate_to {
+            self.current_path = path;
+            self.needs_refresh = true;
+        }
     }
 
     /// Smoothly animate `anim_progress` toward the target (`is_open`).

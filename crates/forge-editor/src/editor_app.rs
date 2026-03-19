@@ -688,6 +688,73 @@ impl EditorApp {
             }
         });
 
+        // ── Content Drawer (bottom panel, above output log) ──
+        // Sync materials from voxel world so the Materials filter works.
+        let voxel_materials: Vec<forge_terrain::VoxelMaterial> = world
+            .resource::<VoxelWorldResource>()
+            .map(|res| res.settings.materials.clone())
+            .unwrap_or_default();
+        self.content_drawer.sync_materials(&voxel_materials);
+
+        if self.content_drawer.is_open {
+            egui::TopBottomPanel::bottom("content_drawer_panel")
+                .default_height(200.0)
+                .height_range(100.0..=400.0)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(4)),
+                )
+                .show(ctx, |ui| {
+                    self.content_drawer.panel_ui(ui);
+                });
+        } else {
+            // Collapsed: just a thin clickable bar
+            egui::TopBottomPanel::bottom("content_drawer_bar")
+                .exact_height(24.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_PANEL)
+                        .inner_margin(egui::Margin::symmetric(8, 2)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Content Browser")
+                                        .size(11.0)
+                                        .color(crate::theme::TEXT_SECONDARY),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            self.content_drawer.is_open = true;
+                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Expand")
+                                                .size(10.0)
+                                                .color(crate::theme::TEXT_SECONDARY),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.content_drawer.is_open = true;
+                                }
+                            },
+                        );
+                    });
+                });
+        }
+
         // ── Mode bar (left) ──
         egui::SidePanel::left("mode_bar")
             .exact_width(crate::theme::MODE_BAR_WIDTH)
@@ -879,10 +946,7 @@ impl EditorApp {
                     );
                 }
 
-                // Content drawer overlay (slides up from bottom)
-                if self.content_drawer.is_open || self.content_drawer.anim_progress > 0.01 {
-                    self.content_drawer.ui(ui, viewport_rect);
-                }
+                // (Content drawer is now a bottom panel, not a viewport overlay)
 
                 // Handle viewport hotkeys
                 let pointer_is_busy = ui.input(|i| i.pointer.any_down());
