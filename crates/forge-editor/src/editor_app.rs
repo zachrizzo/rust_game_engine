@@ -755,10 +755,96 @@ impl EditorApp {
                 });
         }
 
+        // ── Handle "New Material" request from the content drawer ──
+        if self.content_drawer.new_material_requested {
+            self.content_drawer.new_material_requested = false;
+            if let Some(voxel_res) = world.resource_mut::<VoxelWorldResource>() {
+                let new_id = voxel_res
+                    .settings
+                    .materials
+                    .iter()
+                    .map(|m| m.id.0)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let new_mat = forge_terrain::VoxelMaterial {
+                    id: forge_terrain::voxel::VoxelMaterialId(new_id),
+                    name: "New Material".into(),
+                    color: [0.5, 0.5, 0.5],
+                    hardness: 5.0,
+                    rarity: 0.0,
+                    emissive: false,
+                    transparent: false,
+                    albedo_texture: None,
+                    normal_texture: None,
+                    roughness_metallic_texture: None,
+                    texture_scale: 1.0,
+                    roughness: 0.5,
+                    metallic: 0.0,
+                    detail_fade_start: 32.0,
+                    detail_fade_end: 64.0,
+                };
+                voxel_res.settings.materials.push(new_mat);
+            }
+            // Force re-sync so the content drawer picks up the new material.
+            self.content_drawer.edit_entries.clear();
+            self.content_drawer.material_entries.clear();
+            let new_materials: Vec<forge_terrain::VoxelMaterial> = world
+                .resource::<VoxelWorldResource>()
+                .map(|res| res.settings.materials.clone())
+                .unwrap_or_default();
+            self.content_drawer.sync_materials(&new_materials);
+            // Auto-select the new material
+            if !self.content_drawer.edit_entries.is_empty() {
+                self.content_drawer.selected_material =
+                    Some(self.content_drawer.edit_entries.len() - 1);
+            }
+            // Persist to ECS
+            let entity = Self::ensure_voxel_world_entity(world);
+            if let Some(voxel_res) = world.resource::<VoxelWorldResource>() {
+                world.insert(entity, voxel_res.settings.clone());
+            }
+        }
+
         // ── Write dirty material edits back to the ECS world ──
         let dirty_indices = self.content_drawer.take_dirty_material_indices();
         if !dirty_indices.is_empty() {
             if let Some(voxel_res) = world.resource_mut::<VoxelWorldResource>() {
+                // Grow the materials list if editor has new entries (from duplicate)
+                while voxel_res.settings.materials.len() < self.content_drawer.edit_entries.len() {
+                    let new_id = voxel_res
+                        .settings
+                        .materials
+                        .iter()
+                        .map(|m| m.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    voxel_res.settings.materials.push(forge_terrain::VoxelMaterial {
+                        id: forge_terrain::voxel::VoxelMaterialId(new_id),
+                        name: "New Material".into(),
+                        color: [0.5, 0.5, 0.5],
+                        hardness: 5.0,
+                        rarity: 0.0,
+                        emissive: false,
+                        transparent: false,
+                        albedo_texture: None,
+                        normal_texture: None,
+                        roughness_metallic_texture: None,
+                        texture_scale: 1.0,
+                        roughness: 0.5,
+                        metallic: 0.0,
+                        detail_fade_start: 32.0,
+                        detail_fade_end: 64.0,
+                    });
+                }
+                // Shrink if entries were deleted
+                while voxel_res.settings.materials.len() > self.content_drawer.edit_entries.len()
+                    && voxel_res.settings.materials.len() > 1
+                {
+                    voxel_res.settings.materials.pop();
+                }
+
                 for &idx in &dirty_indices {
                     if let Some(edited) = self.content_drawer.edit_entries.get(idx) {
                         if let Some(mat) = voxel_res.settings.materials.get_mut(idx) {
@@ -789,6 +875,7 @@ impl EditorApp {
                                 };
                             mat.detail_fade_start = edited.detail_fade_start;
                             mat.detail_fade_end = edited.detail_fade_end;
+                            mat.id = forge_terrain::voxel::VoxelMaterialId(edited.id);
                         }
                     }
                 }
