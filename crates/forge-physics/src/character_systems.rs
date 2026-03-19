@@ -204,18 +204,34 @@ pub fn character_controller_system(world: &mut World) {
     }
 }
 
-/// Simple ground detection based on vertical velocity.
+/// Gravity-direction-aware ground detection based on velocity projection.
 ///
-/// A proper implementation would use Rapier raycasts, but this heuristic
-/// works as a starting point: if vertical velocity is near zero, assume
-/// grounded.
+/// Projects the character's velocity onto the gravity direction and treats
+/// the character as grounded when the speed along that axis is near zero.
+/// This correctly handles custom gravity directions (not just -Y) and uses
+/// a slightly wider threshold (0.15) to reduce false negatives at the apex
+/// of small bumps.
+///
+/// A future improvement could use Rapier raycasts once terrain has colliders.
 pub fn ground_detection_system(world: &mut World) {
-    // Collect entities with both components.
+    // Read the gravity direction from GameModeConfig, falling back to -Y.
+    let gravity_dir = world
+        .resource::<crate::game_mode::GameModeConfig>()
+        .map(|config| config.gravity.normalize_or_zero())
+        .unwrap_or(glam::Vec3::NEG_Y);
+
+    // Collect grounded status for each character controller entity.
     let updates: Vec<(forge_ecs::Entity, bool)> = {
-        let mut q = QueryState::<(forge_ecs::Entity, &CharacterController, &Velocity)>::new(world);
+        let mut q =
+            QueryState::<(forge_ecs::Entity, &CharacterController, &Velocity)>::new(world);
         let mut results = Vec::new();
         q.for_each(world, |(entity, _cc, velocity)| {
-            let grounded = velocity.linear.y.abs() < 0.1;
+            // Project velocity onto gravity direction. A positive dot product
+            // means the entity is moving *with* gravity (falling); negative
+            // means against (jumping). Near-zero means effectively on the
+            // ground.
+            let speed_along_gravity = velocity.linear.dot(gravity_dir);
+            let grounded = speed_along_gravity.abs() < 0.15;
             results.push((entity, grounded));
         });
         results
@@ -255,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn ground_detection_sets_grounded_when_vertical_velocity_near_zero() {
+    fn ground_detection_sets_grounded_when_gravity_axis_velocity_near_zero() {
         let mut world = World::new();
 
         let entity = world.spawn((
@@ -269,7 +285,10 @@ mod tests {
         ground_detection_system(&mut world);
 
         let cc = world.get::<CharacterController>(entity).unwrap();
-        assert!(cc.is_grounded, "should be grounded when y-velocity is 0");
+        assert!(
+            cc.is_grounded,
+            "should be grounded when velocity along gravity is ~0"
+        );
     }
 
     #[test]
@@ -289,7 +308,50 @@ mod tests {
         let cc = world.get::<CharacterController>(entity).unwrap();
         assert!(
             !cc.is_grounded,
-            "should not be grounded when falling (y-velocity = -5)"
+            "should not be grounded when falling (velocity along gravity = 5)"
+        );
+    }
+
+    #[test]
+    fn ground_detection_uses_custom_gravity_direction() {
+        let mut world = World::new();
+
+        // Gravity along -X instead of -Y.
+        world.insert_resource(crate::game_mode::GameModeConfig {
+            gravity: glam::Vec3::new(-9.81, 0.0, 0.0),
+            ..Default::default()
+        });
+
+        // Moving along Y and Z (not X), so velocity projected onto gravity (-X) is ~0.
+        let grounded_entity = world.spawn((
+            CharacterController::default(),
+            Velocity {
+                linear: glam::Vec3::new(0.0, 3.0, 2.0),
+                angular: glam::Vec3::ZERO,
+            },
+        ));
+
+        // Moving along -X (with gravity), so velocity along gravity is large.
+        let falling_entity = world.spawn((
+            CharacterController::default(),
+            Velocity {
+                linear: glam::Vec3::new(-5.0, 0.0, 0.0),
+                angular: glam::Vec3::ZERO,
+            },
+        ));
+
+        ground_detection_system(&mut world);
+
+        let grounded_cc = world.get::<CharacterController>(grounded_entity).unwrap();
+        assert!(
+            grounded_cc.is_grounded,
+            "should be grounded when velocity has no component along custom gravity (-X)"
+        );
+
+        let falling_cc = world.get::<CharacterController>(falling_entity).unwrap();
+        assert!(
+            !falling_cc.is_grounded,
+            "should not be grounded when velocity is along custom gravity direction (-X)"
         );
     }
 

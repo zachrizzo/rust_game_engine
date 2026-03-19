@@ -397,10 +397,13 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
     materials: &[VoxelMaterial],
     get_world_voxel: impl Fn(i32, i32, i32) -> Voxel,
     voxel_scale: f32,
+    original_chunk_resolution: usize,
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
     let cs = chunk.resolution();
-    let cs_i32 = cs as i32;
+    // Use the original (pre-downsample) resolution for world-space base so that
+    // LOD-downsampled chunks still map to the correct world coordinates.
+    let cs_i32 = original_chunk_resolution as i32;
     let base_x = chunk.position.x * cs_i32;
     let base_y = chunk.position.y * cs_i32;
     let base_z = chunk.position.z * cs_i32;
@@ -541,8 +544,8 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                         material_id: edge_materials[e2],
                     });
                     mesh.indices.push(base_idx);
-                    mesh.indices.push(base_idx + 1);
-                    mesh.indices.push(base_idx + 2);
+                    mesh.indices.push(base_idx + 2); // swapped: fix winding for backface culling
+                    mesh.indices.push(base_idx + 1); // swapped
 
                     i += 3;
                 }
@@ -580,6 +583,7 @@ pub fn mesh_chunk_marching_cubes(
             }
         },
         voxel_scale,
+        chunk.resolution(),
     )
 }
 
@@ -604,6 +608,7 @@ mod tests {
                 }
             },
             1.0,
+            chunk.resolution(),
         );
 
         assert!(

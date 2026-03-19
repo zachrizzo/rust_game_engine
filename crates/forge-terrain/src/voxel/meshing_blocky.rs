@@ -87,12 +87,16 @@ pub fn mesh_chunk_blocky_with_neighbors(
     materials: &[VoxelMaterial],
     get_world_voxel: impl Fn(i32, i32, i32) -> Voxel,
     voxel_scale: f32,
+    original_chunk_resolution: usize,
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
     let cs = chunk.resolution() as i32;
-    let base_x = chunk.position.x * cs;
-    let base_y = chunk.position.y * cs;
-    let base_z = chunk.position.z * cs;
+    // Use the original (pre-downsample) resolution for world-space base so that
+    // LOD-downsampled chunks still map to the correct world coordinates.
+    let ocs = original_chunk_resolution as i32;
+    let base_x = chunk.position.x * ocs;
+    let base_y = chunk.position.y * ocs;
+    let base_z = chunk.position.z * ocs;
 
     for x in 0..cs as usize {
         for y in 0..cs as usize {
@@ -151,7 +155,13 @@ pub fn mesh_chunk_blocky_with_neighbors(
 
 /// Legacy function without neighbor awareness (for backward compatibility).
 pub fn mesh_chunk_blocky(chunk: &VoxelChunk, materials: &[VoxelMaterial]) -> ChunkMesh {
-    mesh_chunk_blocky_with_neighbors(chunk, materials, |_x, _y, _z| Voxel::air(), 1.0)
+    mesh_chunk_blocky_with_neighbors(
+        chunk,
+        materials,
+        |_x, _y, _z| Voxel::air(),
+        1.0,
+        chunk.resolution(),
+    )
 }
 
 #[cfg(test)]
@@ -167,7 +177,7 @@ mod tests {
 
         let materials = default_materials();
         let mesh =
-            mesh_chunk_blocky_with_neighbors(&chunk, &materials, |_x, _y, _z| Voxel::air(), 1.0);
+            mesh_chunk_blocky_with_neighbors(&chunk, &materials, |_x, _y, _z| Voxel::air(), 1.0, chunk.resolution());
         assert!(!mesh.vertices.is_empty());
 
         let min_x = mesh

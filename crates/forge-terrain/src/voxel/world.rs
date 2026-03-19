@@ -211,12 +211,14 @@ impl VoxelWorld {
     pub fn mesh_chunk(&self, chunk_pos: &glam::IVec3) -> Option<ChunkMesh> {
         let chunk = self.chunks.get(chunk_pos)?;
         let vs = self.config.effective_voxel_scale();
+        let orig_res = self.config.chunk_resolution();
         let mesh = match self.config.meshing_mode {
             MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
                 chunk,
                 &self.materials,
                 |wx, wy, wz| self.get_voxel(wx, wy, wz),
                 vs,
+                orig_res,
             ),
             MeshingMode::MarchingCubes => {
                 super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
@@ -224,6 +226,7 @@ impl VoxelWorld {
                     &self.materials,
                     |wx, wy, wz| self.get_voxel(wx, wy, wz),
                     vs,
+                    orig_res,
                 )
             }
         };
@@ -241,12 +244,16 @@ impl VoxelWorld {
 
         let downsampled = chunk.downsample(lod_divisor as usize);
         let vs = self.config.effective_voxel_scale() * lod_divisor as f32;
+        // Pass the ORIGINAL chunk resolution so world-space base coordinates
+        // are computed correctly despite the downsampled chunk having fewer voxels.
+        let orig_res = self.config.chunk_resolution();
         let mesh = match self.config.meshing_mode {
             MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
                 &downsampled,
                 &self.materials,
                 |wx, wy, wz| self.get_voxel(wx, wy, wz),
                 vs,
+                orig_res,
             ),
             MeshingMode::MarchingCubes => {
                 super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
@@ -254,6 +261,7 @@ impl VoxelWorld {
                     &self.materials,
                     |wx, wy, wz| self.get_voxel(wx, wy, wz),
                     vs,
+                    orig_res,
                 )
             }
         };

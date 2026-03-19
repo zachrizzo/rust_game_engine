@@ -1406,8 +1406,7 @@ impl Scene3D {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                // MC meshes can have inconsistent winding — disable backface culling.
-                cull_mode: None,
+                cull_mode: Some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -1690,7 +1689,7 @@ impl Scene3D {
             ..Default::default()
         });
         let bloom_target = wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba16Float,
             blend: Some(wgpu::BlendState::REPLACE),
             write_mask: wgpu::ColorWrites::ALL,
         };
@@ -2729,7 +2728,7 @@ impl Scene3D {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
@@ -2754,7 +2753,7 @@ impl Scene3D {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
@@ -3489,47 +3488,13 @@ impl Scene3D {
         self.taa_frame_index = (self.taa_frame_index + 1) % 256;
 
         // =====================================================================
-        // Pass 3.5: TONEMAP RESOLVE — TAA output (Rgba16Float) -> LDR (Bgra8UnormSrgb)
-        // =====================================================================
-        {
-            let tonemap_params = TonemapParams {
-                exposure: 1.0,
-                gamma: 2.2,
-                tone_op: 0, // ACES filmic
-                _pad: 0,
-            };
-            q.write_buffer(
-                &self.tonemap_params_ub,
-                0,
-                bytemuck::bytes_of(&tonemap_params),
-            );
-
-            let mut tonemap_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tonemap_resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.color_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-            tonemap_pass.set_pipeline(&self.tonemap_pipe);
-            tonemap_pass.set_bind_group(0, &self.tonemap_bg, &[]);
-            tonemap_pass.draw(0..3, 0..1); // fullscreen triangle
-        }
-
-        // =====================================================================
-        // Pass 4-6: BLOOM POST-PROCESS — extract, blur, composite
+        // Pass 4-6: BLOOM POST-PROCESS (HDR) — extract, blur, composite
+        // Bloom now operates on HDR data BEFORE tonemapping for correct results.
         // =====================================================================
         let bloom_w = (self.vw / 2).max(1);
         let bloom_h = (self.vh / 2).max(1);
 
-        // Step 4: Extract bright pixels from scene color into bloom_tex_a (half-res)
+        // Step 4: Extract bright pixels from TAA output (HDR) into bloom_tex_a (half-res)
         {
             let bp = BloomParams {
                 threshold: 0.8,
@@ -3545,7 +3510,7 @@ impl Scene3D {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&self.color_view),
+                        resource: wgpu::BindingResource::TextureView(&self.taa_output_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -3670,11 +3635,11 @@ impl Scene3D {
             pass.draw(0..3, 0..1);
         }
 
-        // Step 7: Composite — copy scene to scene_copy_tex, then blend scene + bloom into color_view
-        // We must copy first because we cannot read and write color_tex simultaneously.
+        // Step 7: Composite — copy TAA output to scene_copy_tex, then blend scene + bloom into taa_output
+        // We must copy first because we cannot read and write taa_output_tex simultaneously.
         enc.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.color_tex,
+                texture: &self.taa_output_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -3726,7 +3691,7 @@ impl Scene3D {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bloom_composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.color_view,
+                    view: &self.taa_output_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -3740,6 +3705,43 @@ impl Scene3D {
             pass.set_pipeline(&self.bloom_composite_pipe);
             pass.set_bind_group(0, &composite_bg, &[]);
             pass.draw(0..3, 0..1);
+        }
+
+        // =====================================================================
+        // Pass 7: TONEMAP RESOLVE — HDR (Rgba16Float) -> LDR (Bgra8UnormSrgb)
+        // Tonemap is now the FINAL pass, after bloom composite has been applied
+        // to the HDR buffer (taa_output). This ensures bloom operates on HDR data.
+        // =====================================================================
+        {
+            let tonemap_params = TonemapParams {
+                exposure: 1.0,
+                gamma: 2.2,
+                tone_op: 0, // ACES filmic
+                _pad: 0,
+            };
+            q.write_buffer(
+                &self.tonemap_params_ub,
+                0,
+                bytemuck::bytes_of(&tonemap_params),
+            );
+
+            let mut tonemap_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tonemap_resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            tonemap_pass.set_pipeline(&self.tonemap_pipe);
+            tonemap_pass.set_bind_group(0, &self.tonemap_bg, &[]);
+            tonemap_pass.draw(0..3, 0..1); // fullscreen triangle
         }
     }
     fn make_cube(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
