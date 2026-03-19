@@ -3079,6 +3079,12 @@ impl Scene3D {
             .map(|(m, t)| (m.clone(), *t))
             .collect();
 
+        // Collect voxel materials for material lookups on MeshRenderer entities.
+        let voxel_mats: Vec<forge_terrain::VoxelMaterial> = world
+            .resource::<forge_editor::editor_app::VoxelWorldResource>()
+            .map(|res| res.settings.materials.clone())
+            .unwrap_or_default();
+
         // =====================================================================
         // Pass 1: SHADOW DEPTH — render scene from light's perspective
         // =====================================================================
@@ -3113,19 +3119,8 @@ impl Scene3D {
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
 
-                    let (color, metallic, roughness) = if mesh_name.contains("plane") {
-                        ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32)
-                    } else if mesh_name.contains("capsule") {
-                        ([0.3, 0.7, 0.8, 1.0], 0.0f32, 0.5f32) // Teal player capsule
-                    } else {
-                        match entity_index % 5 {
-                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),
-                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),
-                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),
-                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),
-                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),
-                        }
-                    };
+                    let (color, metallic, roughness) =
+                        resolve_material(mr, &voxel_mats, entity_index);
 
                     let obj_uniforms = ObjectUniforms {
                         model: model.to_cols_array_2d(),
@@ -3311,19 +3306,8 @@ impl Scene3D {
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
 
-                    let (color, metallic, roughness) = if mesh_name.contains("plane") {
-                        ([0.2, 0.6, 0.2, 1.0], 0.0f32, 0.8f32) // Floor: matte green
-                    } else if mesh_name.contains("capsule") {
-                        ([0.3, 0.7, 0.8, 1.0], 0.0f32, 0.5f32) // Teal player capsule
-                    } else {
-                        match entity_index % 5 {
-                            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1), // Shiny red metal
-                            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),   // Matte green
-                            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),   // Gold
-                            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),   // Blue plastic
-                            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),   // Gray
-                        }
-                    };
+                    let (color, metallic, roughness) =
+                        resolve_material(mr, &voxel_mats, entity_index);
 
                     let obj_uniforms = ObjectUniforms {
                         model: model.to_cols_array_2d(),
@@ -4046,6 +4030,47 @@ fn intersect_ray_with_plane(
     }
 
     Some(ray.point_at(t))
+}
+
+/// Resolve the material properties (color, metallic, roughness) for a MeshRenderer entity.
+///
+/// Looks up the material name in the voxel material list first, then falls back
+/// to reasonable defaults based on mesh type.
+fn resolve_material(
+    mr: &MeshRenderer,
+    voxel_materials: &[forge_terrain::VoxelMaterial],
+    entity_index: usize,
+) -> ([f32; 4], f32, f32) {
+    // If the MeshRenderer has a material assigned, look it up in voxel materials.
+    if let Some(ref mat_name) = mr.material {
+        if let Some(mat) = voxel_materials
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(mat_name))
+        {
+            return (
+                [mat.color[0], mat.color[1], mat.color[2], 1.0],
+                mat.metallic,
+                mat.roughness,
+            );
+        }
+    }
+
+    // Fallback: defaults based on mesh name.
+    let mesh_name = mr.mesh.as_str();
+    if mesh_name.contains("plane") {
+        ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8)
+    } else if mesh_name.contains("capsule") {
+        ([0.3, 0.7, 0.8, 1.0], 0.0, 0.5)
+    } else {
+        // Cycle through default colors for entities without materials.
+        match entity_index % 5 {
+            0 => ([0.8, 0.15, 0.15, 1.0], 0.9, 0.1),
+            1 => ([0.2, 0.6, 0.2, 1.0], 0.0, 0.8),
+            2 => ([0.9, 0.7, 0.1, 1.0], 0.7, 0.2),
+            3 => ([0.2, 0.3, 0.8, 1.0], 0.0, 0.4),
+            _ => ([0.7, 0.7, 0.7, 1.0], 0.3, 0.5),
+        }
+    }
 }
 
 /// Raycast against all voxel chunk meshes and return the closest hit point.
