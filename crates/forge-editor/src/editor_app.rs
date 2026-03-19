@@ -1031,18 +1031,10 @@ impl EditorApp {
             || self.world_panel.generate_requested
             || world.resource::<VoxelWorldResource>().is_none();
         if should_rebuild {
-            // If landscape panel triggered the generation, update voxel settings from it.
+            // If landscape panel triggered the generation, use its full settings.
             if self.landscape_panel.generate_requested {
                 let entity = Self::ensure_voxel_world_entity(world);
-                let mut voxel_settings = self.world_panel.snapshot_settings();
-                voxel_settings.voxel_size = self.landscape_panel.voxel_size;
-                if self.landscape_panel.meshing_mode == 1 {
-                    voxel_settings.meshing_mode =
-                        forge_terrain::voxel::config::MeshingMode::MarchingCubes;
-                } else {
-                    voxel_settings.meshing_mode =
-                        forge_terrain::voxel::config::MeshingMode::Blocky;
-                }
+                let voxel_settings = self.landscape_panel.snapshot_settings();
                 world.insert(entity, voxel_settings.clone());
                 Self::rebuild_voxel_world_resource(world, &voxel_settings);
             } else {
