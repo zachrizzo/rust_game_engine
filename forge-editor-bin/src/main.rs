@@ -617,9 +617,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    // Flip normal for back-facing triangles (MC meshes can have inconsistent winding).
-    let N_geom = select(-normalize(in.world_normal), normalize(in.world_normal), front_facing);
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let N_geom = normalize(in.world_normal);
     let V = normalize(frame.camera_pos.xyz - in.world_pos);
     let mat = materials[in.material_id];
 
@@ -1406,7 +1405,8 @@ impl Scene3D {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
+                // MC gradient normals don't correlate with face winding — disable culling.
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -4165,11 +4165,11 @@ fn paint_grid_overlay(painter: &egui::Painter, rect: Rect, view_proj: glam::Mat4
     for i in -half_extent..=half_extent {
         let coord = i as f32 * spacing;
         let depth_color = if i == 0 {
-            Color32::from_rgb(90, 145, 255)
+            Color32::from_rgba_premultiplied(70, 115, 210, 140)
         } else if i % major_every == 0 {
-            Color32::from_rgba_premultiplied(150, 160, 175, 110)
+            Color32::from_rgba_premultiplied(120, 128, 140, 45)
         } else {
-            Color32::from_rgba_premultiplied(110, 118, 135, 60)
+            Color32::from_rgba_premultiplied(90, 96, 108, 25)
         };
         let depth_stroke = if i == 0 { 2.0 } else { 1.0 };
         paint_projected_segment(
@@ -4182,11 +4182,11 @@ fn paint_grid_overlay(painter: &egui::Painter, rect: Rect, view_proj: glam::Mat4
         );
 
         let width_color = if i == 0 {
-            Color32::from_rgb(235, 95, 95)
+            Color32::from_rgba_premultiplied(195, 75, 75, 140)
         } else if i % major_every == 0 {
-            Color32::from_rgba_premultiplied(150, 160, 175, 110)
+            Color32::from_rgba_premultiplied(120, 128, 140, 45)
         } else {
-            Color32::from_rgba_premultiplied(110, 118, 135, 60)
+            Color32::from_rgba_premultiplied(90, 96, 108, 25)
         };
         let width_stroke = if i == 0 { 2.0 } else { 1.0 };
         paint_projected_segment(

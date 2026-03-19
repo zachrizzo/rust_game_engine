@@ -94,7 +94,7 @@ pub const CORNER_RADIUS: u8 = 4;
 /// Larger rounding for card-style containers.
 pub const CARD_RADIUS: u8 = 8;
 /// Width of the left-hand mode-selection bar (icon rail).
-pub const MODE_BAR_WIDTH: f32 = 48.0;
+pub const MODE_BAR_WIDTH: f32 = 72.0;
 /// Height of the top toolbar.
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
 /// Height of the bottom status bar.

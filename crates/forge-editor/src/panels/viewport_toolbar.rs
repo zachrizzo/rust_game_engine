@@ -6,7 +6,7 @@
 use crate::play_mode::PlayMode;
 use crate::theme::{
     ACCENT, BG_TOOLBAR, BORDER, CARD_RADIUS, CORNER_RADIUS, STATUS_ERROR, STATUS_SUCCESS,
-    TEXT_PRIMARY, TOOLBAR_HEIGHT,
+    TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_HEIGHT,
 };
 use forge_renderer::GizmoMode;
 
@@ -131,14 +131,42 @@ impl ViewportToolbar {
 
         // -- Spacer to push play controls toward center --------------------
         let remaining = child_ui.available_width();
-        // Reserve roughly half the remaining space so play controls end up
-        // visually centered.
         if remaining > 0.0 {
-            child_ui.add_space(remaining * 0.25);
+            child_ui.add_space(remaining * 0.2);
         }
 
         // -- Center group: play controls -----------------------------------
         self.draw_play_controls(&mut child_ui, play_mode, &mut actions);
+
+        // -- Right group: viewport toggles (push to right) ----------------
+        child_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Grid toggle
+            let grid_label = if self.show_grid { "Grid" } else { "Grid" };
+            let grid_color = if self.show_grid { TEXT_PRIMARY } else { TEXT_SECONDARY };
+            let grid_fill = if self.show_grid { ACCENT } else { egui::Color32::TRANSPARENT };
+            let grid_btn = egui::Button::new(
+                egui::RichText::new(grid_label).color(grid_color).small(),
+            )
+            .fill(grid_fill)
+            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
+            .min_size(egui::vec2(36.0, 24.0));
+            if ui.add(grid_btn).on_hover_text("Toggle grid (G)").clicked() {
+                self.show_grid = !self.show_grid;
+            }
+
+            // Gizmo toggle
+            let giz_color = if self.show_gizmos { TEXT_PRIMARY } else { TEXT_SECONDARY };
+            let giz_fill = if self.show_gizmos { ACCENT } else { egui::Color32::TRANSPARENT };
+            let giz_btn = egui::Button::new(
+                egui::RichText::new("Giz").color(giz_color).small(),
+            )
+            .fill(giz_fill)
+            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
+            .min_size(egui::vec2(32.0, 24.0));
+            if ui.add(giz_btn).on_hover_text("Toggle gizmos").clicked() {
+                self.show_gizmos = !self.show_gizmos;
+            }
+        });
 
         actions
     }
