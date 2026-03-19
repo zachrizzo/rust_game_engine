@@ -4674,6 +4674,29 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                WindowEvent::MouseInput { state, button, .. } => {
+                    let btn = match button {
+                        winit::event::MouseButton::Left => forge_input::MouseButton::Left,
+                        winit::event::MouseButton::Right => forge_input::MouseButton::Right,
+                        winit::event::MouseButton::Middle => forge_input::MouseButton::Middle,
+                        winit::event::MouseButton::Back => forge_input::MouseButton::Back,
+                        winit::event::MouseButton::Forward => forge_input::MouseButton::Forward,
+                        winit::event::MouseButton::Other(id) => forge_input::MouseButton::Other(*id),
+                    };
+                    let raw = match state {
+                        ElementState::Pressed => {
+                            forge_input::state::RawInputEvent::MousePressed(btn)
+                        }
+                        ElementState::Released => {
+                            forge_input::state::RawInputEvent::MouseReleased(btn)
+                        }
+                    };
+                    if let Some(input) =
+                        self.world.resource_mut::<forge_input::InputState>()
+                    {
+                        input.process_event(&raw);
+                    }
+                }
                 WindowEvent::CursorMoved { .. } => {
                     // Mouse delta is accumulated in self.mouse_delta above;
                     // we send it to InputState in the frame() function instead.
@@ -4949,10 +4972,11 @@ impl App {
         self.ed.editor_camera_pos = self.cam.position;
         self.ed.editor_camera_yaw = self.cam.yaw;
 
-        // During play mode: feed mouse delta and begin_frame on InputState, update InputMap.
+        // During play mode: feed mouse delta on InputState, update InputMap.
+        // NOTE: begin_frame() is called AFTER game systems have run (below) so that
+        // JustPressed states set during window_event() persist through the entire frame.
         if is_playing {
             if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
-                input.begin_frame();
                 // Only forward mouse delta when cursor is locked for mouse-look
                 if self.cursor_locked {
                     input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
@@ -5084,8 +5108,11 @@ impl App {
             }
         }
 
-        // Play mode: run character controller systems BEFORE physics.
+        // Play mode: update Time resource and run character controller BEFORE physics.
         if self.ed.play_mode.is_playing() {
+            if let Some(time) = self.world.resource_mut::<forge_core::Time>() {
+                time.update();
+            }
             forge_physics::character_controller_system(&mut self.world);
             forge_physics::ground_detection_system(&mut self.world);
         }
@@ -5158,6 +5185,14 @@ impl App {
         // when the voxel world is rebuilt (rebuild_voxel_world_resource creates a
         // fresh VoxelPhysicsState).  Dirty chunks are remeshed in-place and the
         // generation counter is bumped so sync_voxel_chunk_cache picks up changes.
+
+        // Transition JustPressed -> Pressed AFTER all game systems have consumed
+        // the current frame's input. This ensures action_just_pressed works correctly.
+        if self.ed.play_mode.is_playing() {
+            if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
+                input.begin_frame();
+            }
+        }
 
         let (Some(w), Some(g)) = (self.win.as_ref(), self.gpu.as_ref()) else {
             return;

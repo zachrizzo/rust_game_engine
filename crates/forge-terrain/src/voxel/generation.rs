@@ -416,7 +416,8 @@ pub fn generate_chunk_with_resolution(
                     let depth_bonus = (1.0 - normalized_depth) * 0.05;
 
                     if ore_val + depth_bonus > ore.threshold {
-                        chunk.set_voxel(lx, ly, lz, Voxel::solid(ore_mat));
+                        let existing = chunk.get_voxel(lx, ly, lz);
+                        chunk.set_voxel(lx, ly, lz, Voxel { material: ore_mat, density: existing.density });
                     }
                 }
             }

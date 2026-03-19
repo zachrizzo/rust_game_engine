@@ -170,6 +170,13 @@ pub fn character_controller_system(world: &mut World) {
             ) {
                 if !is_grounded {
                     velocity.linear += gravity * dt;
+                    // Terminal velocity cap: prevent unbounded fall speed.
+                    let gravity_dir = gravity.normalize_or_zero();
+                    let fall_speed = velocity.linear.dot(gravity_dir);
+                    let terminal_velocity = 50.0; // ~180 km/h
+                    if fall_speed > terminal_velocity {
+                        velocity.linear -= gravity_dir * (fall_speed - terminal_velocity);
+                    }
                 } else {
                     let gravity_dir = gravity.normalize_or_zero();
                     let downward_speed = velocity.linear.dot(gravity_dir);

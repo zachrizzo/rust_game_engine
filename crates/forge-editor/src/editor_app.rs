@@ -995,6 +995,7 @@ impl EditorApp {
                 world.remove_resource::<forge_scripting::ScriptingActive>();
                 world.remove_resource::<forge_input::InputState>();
                 world.remove_resource::<forge_input::InputMap>();
+                world.remove_resource::<forge_core::Time>();
                 world.remove_resource::<GameCameraState>();
                 world.remove_resource::<GameModeConfig>();
                 self.sync_world_panel_from_world(world);
@@ -1005,6 +1006,12 @@ impl EditorApp {
             self.viewport.pause_requested = false;
             self.play_mode.toggle_pause();
             self.viewport.sync_play_state(self.play_mode.mode);
+            // Remove or re-add PhysicsActive so physics pauses/resumes with play mode.
+            if self.play_mode.mode == PlayMode::Paused {
+                world.remove_resource::<forge_physics::PhysicsActive>();
+            } else if self.play_mode.mode == PlayMode::Playing {
+                world.insert_resource(forge_physics::PhysicsActive);
+            }
             tracing::info!("Play mode: {:?}", self.play_mode.mode);
         }
 
