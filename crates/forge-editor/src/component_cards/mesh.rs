@@ -2,11 +2,17 @@
 
 use crate::component_cards::{card_body, card_header, CardAction};
 use crate::theme::COMP_MESH;
+use crate::widgets::material_picker::{material_picker, MaterialEntry};
 use forge_ecs::{Entity, World};
 use forge_renderer::MeshRenderer;
 
 /// Render the MeshRenderer component card for the given entity.
-pub fn mesh_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+pub fn mesh_card_ui(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    entity: Entity,
+    materials: &[MaterialEntry],
+) {
     if !world.has::<MeshRenderer>(entity) {
         return;
     }
@@ -30,8 +36,8 @@ pub fn mesh_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
             });
             ui.horizontal(|ui| {
                 ui.label("Material");
-                mesh_changed |= ui.text_edit_singleline(&mut mat_name).changed();
             });
+            mesh_changed |= material_picker(ui, "mesh_card_material", &mut mat_name, materials);
         });
 
         if mesh_changed {

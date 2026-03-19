@@ -7,10 +7,12 @@
 use crate::component_cards::{
     camera, character, light, mesh, physics, script, transform,
 };
+use crate::editor_app::VoxelWorldResource;
 use crate::selection::SelectionState;
 use crate::theme::{
     ACCENT, BG_CARD, BG_INPUT, BORDER, CARD_RADIUS, CORNER_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::widgets::material_picker::MaterialEntry;
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
 use forge_physics::{CharacterController, Collider, RigidBody};
@@ -113,6 +115,22 @@ impl DetailsPanel {
     // -----------------------------------------------------------------------
 
     fn component_cards(&self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+        // Collect available materials from voxel world resource for material pickers.
+        let materials: Vec<MaterialEntry> = world
+            .resource::<VoxelWorldResource>()
+            .map(|res| {
+                res.settings
+                    .materials
+                    .iter()
+                    .map(|m| MaterialEntry {
+                        name: m.name.clone(),
+                        color: m.color,
+                        id: m.id.0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         if world.has::<Transform>(entity) {
             transform::transform_card_ui(ui, world, entity);
             ui.add_space(4.0);
@@ -122,7 +140,7 @@ impl DetailsPanel {
             ui.add_space(4.0);
         }
         if world.has::<MeshRenderer>(entity) {
-            mesh::mesh_card_ui(ui, world, entity);
+            mesh::mesh_card_ui(ui, world, entity, &materials);
             ui.add_space(4.0);
         }
         if world.has::<DirectionalLight>(entity) {

@@ -20,6 +20,7 @@ pub mod play_mode;
 pub mod selection;
 pub mod tab;
 pub mod theme;
+pub mod widgets;
 
 pub use command::{EditorCommand, UndoStack};
 pub use editor_mode::EditorMode;

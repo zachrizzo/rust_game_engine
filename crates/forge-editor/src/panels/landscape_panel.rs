@@ -1,6 +1,7 @@
 //! Landscape panel — terrain sculpting tools and generation settings.
 
 use crate::theme;
+use crate::widgets::material_picker::{material_id_picker, MaterialEntry};
 use forge_terrain::voxel::config::{BiomeConfig, MeshingMode, OreConfig};
 use forge_terrain::voxel::tree::{TreeConfig, TreeSpecies};
 use forge_terrain::{VoxelMaterial, VoxelMaterialId, VoxelWorldSettings};
@@ -114,6 +115,21 @@ impl LandscapePanel {
         });
     }
 
+    // ── Helpers ──────────────────────────────────────────────────────
+
+    /// Build a `Vec<MaterialEntry>` from the current settings for use in material pickers.
+    fn material_entries(&self) -> Vec<MaterialEntry> {
+        self.settings
+            .materials
+            .iter()
+            .map(|m| MaterialEntry {
+                name: m.name.clone(),
+                color: m.color,
+                id: m.id.0,
+            })
+            .collect()
+    }
+
     // ── Tool Selection ──────────────────────────────────────────────
 
     fn tool_selection(&mut self, ui: &mut egui::Ui) {
@@ -152,6 +168,34 @@ impl LandscapePanel {
             ui.label("Strength");
             ui.add(egui::Slider::new(&mut self.brush_strength, 0.01..=1.0));
         });
+
+        // Paint material selector — shown when the Paint tool is active.
+        if self.active_tool == SculptTool::Paint && !self.settings.materials.is_empty() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Paint Material").color(theme::TEXT_PRIMARY));
+
+            let mat_entries = self.material_entries();
+
+            // Convert index-based selection to id-based for the picker.
+            let mut current_id = self
+                .settings
+                .materials
+                .get(self.paint_material_index)
+                .map(|m| m.id.0)
+                .unwrap_or(0);
+
+            if material_id_picker(ui, "landscape_paint_material", &mut current_id, &mat_entries) {
+                // Map the selected id back to an index.
+                if let Some(idx) = self
+                    .settings
+                    .materials
+                    .iter()
+                    .position(|m| m.id.0 == current_id)
+                {
+                    self.paint_material_index = idx;
+                }
+            }
+        }
     }
 
     // ── Terrain Generation ──────────────────────────────────────────
@@ -336,6 +380,10 @@ impl LandscapePanel {
         .id_salt("landscape_biomes")
         .default_open(false)
         .show(ui, |ui| {
+            // Build material entries before mutably iterating biomes to avoid
+            // borrow conflicts (materials and biomes are different fields).
+            let mat_entries = self.material_entries();
+
             let mut delete_index = None;
             for (index, biome) in self.settings.world_gen.biomes.iter_mut().enumerate() {
                 ui.push_id(("landscape_biome", index), |ui| {
@@ -351,24 +399,29 @@ impl LandscapePanel {
                     .id_salt(("landscape_biome_header", index))
                     .default_open(index == 0)
                     .show(ui, |ui| {
+
                         ui.horizontal(|ui| {
                             ui.label("Name");
                             ui.text_edit_singleline(&mut biome.name);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Surface Material ID");
-                            ui.add(
-                                egui::DragValue::new(&mut biome.surface_material)
-                                    .range(0..=u16::MAX),
-                            );
+                            ui.label("Surface Material");
                         });
+                        material_id_picker(
+                            ui,
+                            &format!("landscape_biome_{}_surface", index),
+                            &mut biome.surface_material,
+                            &mat_entries,
+                        );
                         ui.horizontal(|ui| {
-                            ui.label("Sub Surface Material ID");
-                            ui.add(
-                                egui::DragValue::new(&mut biome.sub_surface_material)
-                                    .range(0..=u16::MAX),
-                            );
+                            ui.label("Sub Surface Material");
                         });
+                        material_id_picker(
+                            ui,
+                            &format!("landscape_biome_{}_sub_surface", index),
+                            &mut biome.sub_surface_material,
+                            &mat_entries,
+                        );
                         ui.horizontal(|ui| {
                             ui.label("Tree Density");
                             ui.add(egui::Slider::new(&mut biome.tree_density, 0.0..=1.0));
@@ -579,6 +632,9 @@ impl LandscapePanel {
         .id_salt("landscape_ores")
         .default_open(false)
         .show(ui, |ui| {
+            // Build material entries before mutably iterating ores.
+            let mat_entries = self.material_entries();
+
             let mut delete_index = None;
             for (index, ore) in self.settings.world_gen.ores.iter_mut().enumerate() {
                 ui.push_id(("landscape_ore", index), |ui| {
@@ -587,12 +643,14 @@ impl LandscapePanel {
                         .default_open(false)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Material ID");
-                                ui.add(
-                                    egui::DragValue::new(&mut ore.material_id)
-                                        .range(0..=u16::MAX),
-                                );
+                                ui.label("Material");
                             });
+                            material_id_picker(
+                                ui,
+                                &format!("landscape_ore_{}_material", index),
+                                &mut ore.material_id,
+                                &mat_entries,
+                            );
                             ui.horizontal(|ui| {
                                 ui.label("Min Depth");
                                 ui.add(egui::DragValue::new(&mut ore.min_depth));
