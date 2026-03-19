@@ -5210,6 +5210,49 @@ impl App {
         let fo = self.ectx.run(ri, |ctx| {
             self.ed.ui(ctx, &mut self.world);
 
+            // Update placement drag raycast: project pointer onto scene geometry or ground plane.
+            // We compute the ray and hit result before mutably borrowing placement_drag to
+            // satisfy the borrow checker.
+            if self.ed.placement_drag.is_some() {
+                let drag_over = self
+                    .ed
+                    .placement_drag
+                    .as_ref()
+                    .map_or(false, |d| d.over_viewport);
+                if drag_over {
+                    let hit_pos = self.ed.viewport.viewport_rect.and_then(|rect| {
+                        let (cx, cy) = self.last_cursor_pos?;
+                        let ppp = self.ectx.pixels_per_point();
+                        let cursor = egui::pos2(cx / ppp, cy / ppp);
+                        if !rect.contains(cursor) {
+                            return None;
+                        }
+                        let ray = self.cam.screen_to_ray(
+                            cursor.x - rect.left(),
+                            cursor.y - rect.top(),
+                            rect.width().max(1.0),
+                            rect.height().max(1.0),
+                        );
+                        // Try existing geometry first (meshes/terrain).
+                        if let Some((_entity, _dist, hit_point)) =
+                            pick_entity(&ray, &self.world)
+                        {
+                            Some(hit_point)
+                        } else {
+                            // Fall back to ground plane intersection (Y=0).
+                            intersect_ray_with_plane(
+                                &ray,
+                                glam::Vec3::ZERO,
+                                glam::Vec3::Y,
+                            )
+                        }
+                    });
+                    if let Some(drag) = &mut self.ed.placement_drag {
+                        drag.world_position = hit_pos;
+                    }
+                }
+            }
+
             if let Some(rect) = self.ed.viewport.viewport_rect {
                 if self.ed.viewport.is_hovered || self.viewport_interaction.gizmo.is_dragging {
                     ctx.set_cursor_icon(self.viewport_interaction.cursor_icon);
@@ -5232,6 +5275,49 @@ impl App {
                     .primary()
                     .and_then(|entity| self.world.get::<Transform>(entity).copied());
                 paint_viewport_overlays(ctx, rect, &self.cam, overlay, selected_transform);
+
+                // Draw placement drag indicator when actively dragging an entity preset.
+                if let Some(drag) = &self.ed.placement_drag {
+                    if let Some(world_pos) = drag.world_position {
+                        let aspect = rect.width().max(1.0) / rect.height().max(1.0);
+                        let vp = self.cam.projection_matrix(aspect) * self.cam.view_matrix();
+                        let clip = vp
+                            * glam::Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
+                        if clip.w > 0.0 {
+                            let ndc = clip.truncate() / clip.w;
+                            let screen_x =
+                                (ndc.x * 0.5 + 0.5) * rect.width() + rect.left();
+                            let screen_y =
+                                (0.5 - ndc.y * 0.5) * rect.height() + rect.top();
+                            let screen_pos = egui::pos2(screen_x, screen_y);
+
+                            let painter = ctx
+                                .layer_painter(LayerId::new(
+                                    Order::Foreground,
+                                    Id::new("placement_drag_overlay"),
+                                ))
+                                .with_clip_rect(rect);
+
+                            // Placement circle indicator
+                            let indicator_color = Color32::from_rgb(0, 200, 120);
+                            painter.circle_stroke(
+                                screen_pos,
+                                12.0,
+                                Stroke::new(2.0, indicator_color),
+                            );
+                            painter.circle_filled(screen_pos, 3.0, indicator_color);
+
+                            // Show preset name next to cursor
+                            painter.text(
+                                screen_pos + egui::vec2(16.0, -8.0),
+                                Align2::LEFT_CENTER,
+                                format!("{:?}", drag.preset),
+                                FontId::proportional(12.0),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                }
             }
         });
         st.handle_platform_output(w, fo.platform_output);

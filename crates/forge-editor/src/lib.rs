@@ -23,7 +23,7 @@ pub mod theme;
 
 pub use command::{EditorCommand, UndoStack};
 pub use editor_mode::EditorMode;
-pub use editor_app::{EditorApp, VoxelWorldResource};
+pub use editor_app::{EditorApp, PlacementDrag, VoxelWorldResource};
 pub use hot_reload::{HotReloadEvent, HotReloadState};
 pub use layout::LayoutConfig;
 pub use play_mode::{PlayMode, PlayModeState};

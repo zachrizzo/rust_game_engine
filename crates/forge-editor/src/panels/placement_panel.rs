@@ -50,6 +50,8 @@ pub struct PlacementPanel {
     pub search_filter: String,
     pub selected_category: PlacementCategory,
     pub spawn_preset: Option<EntityPreset>,
+    /// Set when a drag begins on a preset button (for drag-and-drop placement).
+    pub drag_started: Option<EntityPreset>,
 }
 
 impl Default for PlacementPanel {
@@ -58,6 +60,7 @@ impl Default for PlacementPanel {
             search_filter: String::new(),
             selected_category: PlacementCategory::All,
             spawn_preset: None,
+            drag_started: None,
         }
     }
 }
@@ -161,7 +164,7 @@ impl PlacementPanel {
                 ui.painter()
                     .circle_filled(dot_rect.center(), 3.0, cat_color);
 
-                // Clickable button spanning the rest
+                // Clickable + draggable button spanning the rest
                 let btn = egui::Button::new(
                     egui::RichText::new(*name)
                         .size(12.0)
@@ -169,11 +172,18 @@ impl PlacementPanel {
                 )
                 .fill(theme::BG_CARD)
                 .corner_radius(theme::CORNER_RADIUS)
-                .min_size(egui::vec2(ui.available_width(), 26.0));
+                .min_size(egui::vec2(ui.available_width(), 26.0))
+                .sense(egui::Sense::click_and_drag());
 
                 ui.add(btn)
             });
 
+            // Start drag-and-drop on drag detection
+            if response.inner.drag_started() {
+                self.drag_started = Some(*preset);
+            }
+
+            // Click-to-spawn for simple clicks (no drag)
             if response.inner.clicked() {
                 self.spawn_preset = Some(*preset);
             }

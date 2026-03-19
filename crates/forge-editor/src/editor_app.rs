@@ -46,6 +46,15 @@ pub struct VoxelWorldResource {
     pub physics_state: VoxelPhysicsState,
 }
 
+/// Active drag-and-drop placement state.
+pub struct PlacementDrag {
+    pub preset: EntityPreset,
+    /// World-space position where the entity would be placed (updated each frame via raycast).
+    pub world_position: Option<glam::Vec3>,
+    /// Whether the drag is currently over the viewport.
+    pub over_viewport: bool,
+}
+
 /// Deferred actions that need to happen outside the UI frame.
 #[derive(Default)]
 pub struct PendingActions {
@@ -55,6 +64,8 @@ pub struct PendingActions {
     /// If a file dialog returned a path, store it here.
     pub open_scene_path: Option<PathBuf>,
     pub save_scene_path: Option<PathBuf>,
+    /// Spawn a preset entity at a specific world position (from drag-and-drop).
+    pub spawn_at: Option<(EntityPreset, glam::Vec3)>,
 }
 
 /// The main editor application state.
@@ -90,6 +101,9 @@ pub struct EditorApp {
     pub last_frame_time: std::time::Duration,
     pub editor_camera_pos: forge_math::Vec3,
     pub editor_camera_yaw: f32,
+
+    /// Active drag-and-drop placement from the Place Actors panel.
+    pub placement_drag: Option<PlacementDrag>,
 }
 
 impl EditorApp {
@@ -118,6 +132,7 @@ impl EditorApp {
             last_frame_time: std::time::Duration::ZERO,
             editor_camera_pos: forge_math::Vec3::ZERO,
             editor_camera_yaw: 0.0,
+            placement_drag: None,
         }
     }
 
@@ -715,6 +730,15 @@ impl EditorApp {
             EditorMode::Select => {} // No extra panel in select mode
         }
 
+        // Check if the placement panel started a drag-and-drop.
+        if let Some(preset) = self.placement_panel.drag_started.take() {
+            self.placement_drag = Some(PlacementDrag {
+                preset,
+                world_position: None,
+                over_viewport: false,
+            });
+        }
+
         // ── Right panel (outliner + details) ──
         egui::SidePanel::right("right_panel")
             .default_width(300.0)
@@ -789,6 +813,12 @@ impl EditorApp {
 
                 // Floating toolbar overlay
                 self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
+
+                // Track whether the placement drag is over the viewport.
+                if let Some(drag) = &mut self.placement_drag {
+                    drag.over_viewport = self.viewport.is_hovered;
+                }
+
                 let play_mode = self.play_mode.mode;
                 let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
 
@@ -887,6 +917,20 @@ impl EditorApp {
                 self.output_log.is_expanded = !self.output_log.is_expanded;
             }
         });
+
+        // Handle placement drag completion: spawn entity when pointer is released.
+        if self.placement_drag.is_some() {
+            let released = ctx.input(|i| i.pointer.any_released());
+            if released {
+                if let Some(drag) = self.placement_drag.take() {
+                    if drag.over_viewport {
+                        if let Some(pos) = drag.world_position {
+                            self.pending.spawn_at = Some((drag.preset, pos));
+                        }
+                    }
+                }
+            }
+        }
 
         // Update content drawer animation
         let dt = self.last_frame_time.as_secs_f32();
@@ -1034,6 +1078,22 @@ impl EditorApp {
             let entity = Self::spawn_preset_entity(world, preset);
             self.selection.select(entity);
             tracing::info!("Created preset entity {:?} (from placement)", entity);
+        }
+
+        // Handle drag-and-drop entity placement at a specific world position.
+        if let Some((preset, position)) = self.pending.spawn_at.take() {
+            let entity = Self::spawn_preset_entity(world, preset);
+            if let Some(t) = world.get_mut::<Transform>(entity) {
+                t.translation = position;
+            }
+            self.selection.select(entity);
+            tracing::info!(
+                "Placed entity {:?} at ({:.1}, {:.1}, {:.1}) via drag-and-drop",
+                preset,
+                position.x,
+                position.y,
+                position.z
+            );
         }
 
         // Handle entity deletion from outliner.
