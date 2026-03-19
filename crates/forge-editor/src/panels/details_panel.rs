@@ -1,0 +1,372 @@
+//! Details panel — property editor for the selected entity using the component card system.
+//!
+//! Replaces the old inspector panel. Shows an editable entity name at top,
+//! component cards for every component on the selected entity, and an
+//! "+ Add Component" button at the bottom.
+
+use crate::component_cards::{
+    camera, character, light, mesh, physics, script, transform,
+};
+use crate::selection::SelectionState;
+use crate::theme::{
+    ACCENT, BG_CARD, BG_INPUT, BORDER, CARD_RADIUS, CORNER_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use forge_ecs::{Entity, World};
+use forge_math::Transform;
+use forge_physics::{CharacterController, Collider, RigidBody};
+use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
+use forge_scene::EntityName;
+use forge_scripting::Script;
+
+/// The Details panel, shown in the bottom-right of the editor.
+///
+/// Displays component cards for the currently selected entity and provides
+/// an "Add Component" flow for attaching new components.
+pub struct DetailsPanel {
+    /// Search text for the Add Component dropdown.
+    pub add_component_search: String,
+    /// Whether the Add Component popup is currently shown.
+    pub add_component_open: bool,
+}
+
+impl Default for DetailsPanel {
+    fn default() -> Self {
+        Self {
+            add_component_search: String::new(),
+            add_component_open: false,
+        }
+    }
+}
+
+impl DetailsPanel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Render the details panel UI.
+    pub fn ui(&mut self, ui: &mut egui::Ui, selection: &SelectionState, world: &mut World) {
+        let entity = match selection.primary() {
+            Some(e) => e,
+            None => {
+                // No selection — show placeholder
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(
+                        egui::RichText::new("Select an entity to view details")
+                            .color(TEXT_SECONDARY),
+                    );
+                });
+                return;
+            }
+        };
+
+        // --- Entity name field ---
+        self.entity_name_field(ui, world, entity);
+
+        ui.separator();
+
+        // --- Scrollable component cards ---
+        let add_button_height = 36.0;
+        let available = ui.available_height() - add_button_height - 8.0;
+        egui::ScrollArea::vertical()
+            .max_height(available.max(40.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.component_cards(ui, world, entity);
+            });
+
+        ui.add_space(4.0);
+
+        // --- "+ Add Component" button ---
+        self.add_component_button(ui, world, entity);
+    }
+
+    // -----------------------------------------------------------------------
+    // Entity name
+    // -----------------------------------------------------------------------
+
+    fn entity_name_field(&self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+        let mut name = world
+            .get::<EntityName>(entity)
+            .map(|n| n.0.clone())
+            .unwrap_or_else(|| format!("Entity {:?}", entity));
+
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut name)
+                .desired_width(ui.available_width())
+                .font(egui::TextStyle::Heading)
+                .text_color(TEXT_PRIMARY),
+        );
+
+        if response.changed() {
+            if let Some(en) = world.get_mut::<EntityName>(entity) {
+                en.0 = name.clone();
+            } else {
+                world.insert(entity, EntityName(name));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Component cards
+    // -----------------------------------------------------------------------
+
+    fn component_cards(&self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+        if world.has::<Transform>(entity) {
+            transform::transform_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<Camera>(entity) {
+            camera::camera_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<MeshRenderer>(entity) {
+            mesh::mesh_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<DirectionalLight>(entity) {
+            light::directional_light_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<PointLight>(entity) {
+            light::point_light_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<SpotLight>(entity) {
+            light::spot_light_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<RigidBody>(entity) {
+            physics::rigid_body_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<Collider>(entity) {
+            physics::collider_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<CharacterController>(entity) {
+            character::character_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+        if world.has::<Script>(entity) {
+            script::script_card_ui(ui, world, entity);
+            ui.add_space(4.0);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Add Component
+    // -----------------------------------------------------------------------
+
+    fn add_component_button(&mut self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+        let button = egui::Button::new(
+            egui::RichText::new("+ Add Component")
+                .color(TEXT_PRIMARY)
+                .strong(),
+        )
+        .fill(BG_CARD)
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .corner_radius(egui::CornerRadius::same(CORNER_RADIUS))
+        .min_size(egui::vec2(ui.available_width(), 28.0));
+
+        let response = ui.add(button);
+        if response.clicked() {
+            self.add_component_open = !self.add_component_open;
+            self.add_component_search.clear();
+        }
+
+        let popup_id = ui.make_persistent_id("add_component_popup");
+        if self.add_component_open {
+            egui::Area::new(popup_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(response.rect.left_bottom() + egui::vec2(0.0, 2.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(BG_INPUT)
+                        .stroke(egui::Stroke::new(1.0, ACCENT))
+                        .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(response.rect.width().max(200.0));
+                            self.add_component_popup_contents(ui, world, entity);
+                        });
+                });
+
+            // Close if user clicks outside the popup
+            if ui.input(|i| i.pointer.any_click())
+                && !response.hovered()
+                && !ui.ctx().is_pointer_over_area()
+            {
+                // Defer close to avoid flicker — only close if not interacting with popup
+            }
+        }
+    }
+
+    fn add_component_popup_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        world: &mut World,
+        entity: Entity,
+    ) {
+        // Search field
+        let search_response = ui.add(
+            egui::TextEdit::singleline(&mut self.add_component_search)
+                .hint_text("Search components...")
+                .desired_width(ui.available_width()),
+        );
+        search_response.request_focus();
+
+        ui.add_space(4.0);
+
+        let filter = self.add_component_search.to_lowercase();
+        let mut any_shown = false;
+        let mut should_close = false;
+
+        // -- Rendering category --
+        let rendering_items: Vec<(&str, bool)> = vec![
+            ("Camera", !world.has::<Camera>(entity)),
+            ("MeshRenderer", !world.has::<MeshRenderer>(entity)),
+        ];
+        if self.show_category(ui, "Rendering", &rendering_items, &filter, world, entity) {
+            should_close = true;
+        }
+        any_shown |= rendering_items.iter().any(|(name, avail)| {
+            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
+        });
+
+        // -- Lighting category --
+        let lighting_items: Vec<(&str, bool)> = vec![
+            ("DirectionalLight", !world.has::<DirectionalLight>(entity)),
+            ("PointLight", !world.has::<PointLight>(entity)),
+            ("SpotLight", !world.has::<SpotLight>(entity)),
+        ];
+        if self.show_category(ui, "Lighting", &lighting_items, &filter, world, entity) {
+            should_close = true;
+        }
+        any_shown |= lighting_items.iter().any(|(name, avail)| {
+            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
+        });
+
+        // -- Physics category --
+        let physics_items: Vec<(&str, bool)> = vec![
+            ("RigidBody", !world.has::<RigidBody>(entity)),
+            ("Collider", !world.has::<Collider>(entity)),
+        ];
+        if self.show_category(ui, "Physics", &physics_items, &filter, world, entity) {
+            should_close = true;
+        }
+        any_shown |= physics_items.iter().any(|(name, avail)| {
+            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
+        });
+
+        // -- Gameplay category --
+        let gameplay_items: Vec<(&str, bool)> = vec![
+            (
+                "CharacterController",
+                !world.has::<CharacterController>(entity),
+            ),
+            ("Script", !world.has::<Script>(entity)),
+        ];
+        if self.show_category(ui, "Gameplay", &gameplay_items, &filter, world, entity) {
+            should_close = true;
+        }
+        any_shown |= gameplay_items.iter().any(|(name, avail)| {
+            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
+        });
+
+        if !any_shown {
+            ui.label(
+                egui::RichText::new("All components already added")
+                    .color(TEXT_SECONDARY)
+                    .italics(),
+            );
+        }
+
+        if should_close {
+            self.add_component_open = false;
+            self.add_component_search.clear();
+        }
+    }
+
+    /// Show a category header and its component entries. Returns `true` if a component was added.
+    fn show_category(
+        &self,
+        ui: &mut egui::Ui,
+        category: &str,
+        items: &[(&str, bool)],
+        filter: &str,
+        world: &mut World,
+        entity: Entity,
+    ) -> bool {
+        let visible: Vec<&&str> = items
+            .iter()
+            .filter(|(name, available)| {
+                *available && (filter.is_empty() || name.to_lowercase().contains(filter))
+            })
+            .map(|(name, _)| name)
+            .collect();
+
+        if visible.is_empty() {
+            return false;
+        }
+
+        ui.label(
+            egui::RichText::new(category)
+                .color(TEXT_SECONDARY)
+                .small()
+                .strong(),
+        );
+
+        let mut added = false;
+        for name in visible {
+            if ui
+                .selectable_label(false, egui::RichText::new(*name).color(TEXT_PRIMARY))
+                .clicked()
+            {
+                Self::add_default_component(world, entity, name);
+                added = true;
+            }
+        }
+
+        ui.add_space(2.0);
+        added
+    }
+
+    fn add_default_component(world: &mut World, entity: Entity, name: &str) {
+        match name {
+            "Camera" => {
+                world.insert(entity, Camera::default());
+            }
+            "MeshRenderer" => {
+                world.insert(entity, MeshRenderer::new("cube"));
+            }
+            "DirectionalLight" => {
+                world.insert(entity, DirectionalLight::default());
+            }
+            "PointLight" => {
+                world.insert(entity, PointLight::default());
+            }
+            "SpotLight" => {
+                world.insert(entity, SpotLight::default());
+            }
+            "RigidBody" => {
+                world.insert(entity, RigidBody::default());
+            }
+            "Collider" => {
+                world.insert(entity, Collider::default());
+            }
+            "CharacterController" => {
+                world.insert(entity, CharacterController::default());
+            }
+            "Script" => {
+                world.insert(
+                    entity,
+                    Script {
+                        path: String::new(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}

@@ -2,6 +2,7 @@
 
 pub mod asset_browser;
 pub mod console;
+pub mod details_panel;
 pub mod environment;
 pub mod inspector;
 pub mod mode_bar;
@@ -15,6 +16,7 @@ pub mod world_panel;
 
 pub use asset_browser::AssetBrowserPanel;
 pub use console::{ConsolePanel, LogEntry, LogLevel};
+pub use details_panel::DetailsPanel;
 pub use environment::EnvironmentPanel;
 pub use inspector::InspectorPanel;
 pub use mode_bar::ModeBarPanel;
