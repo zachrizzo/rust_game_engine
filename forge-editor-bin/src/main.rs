@@ -4464,6 +4464,7 @@ struct App {
     next_redraw_at: Instant,
     hot_reload: HotReloadState,
     cursor_locked: bool,
+    mcp_bridge: Option<forge_mcp::EngineBridgeHandle>,
 }
 impl App {
     fn new() -> Self {
@@ -4562,6 +4563,18 @@ impl App {
         // Insert ScriptEngine resource so scripts can compile/run.
         w.insert_resource(forge_scripting::ScriptEngine::new());
 
+        // Create MCP bridge — the engine handle stays here, the MCP side is
+        // held on a background thread ready for a server to connect.
+        let (mcp_bridge, engine_handle) = forge_mcp::create_bridge();
+        std::thread::spawn(move || {
+            // Hold the McpBridge on a background thread.
+            // An MCP server (stdio JSON-RPC) can be wired in here later via
+            // ForgeServer::new(Arc::new(mcp_bridge)).
+            let _bridge = mcp_bridge;
+            // Block forever so the sender stays alive.
+            std::thread::park();
+        });
+
         let project_root =
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let hot_reload = HotReloadState::new(&project_root);
@@ -4588,6 +4601,7 @@ impl App {
             next_redraw_at: Instant::now(),
             hot_reload,
             cursor_locked: false,
+            mcp_bridge: Some(engine_handle),
         }
     }
 }
@@ -5100,6 +5114,15 @@ impl App {
 
         let was_playing = self.ed.play_mode.is_playing();
         self.ed.process_deferred(&mut self.world);
+
+        // Process MCP commands from AI agents each frame.
+        if let Some(ref bridge) = self.mcp_bridge {
+            while let Some((command, responder)) = bridge.try_recv() {
+                let response = forge_mcp::execute_command(&mut self.world, command);
+                let _ = responder.send(response);
+            }
+        }
+
         let now_playing = self.ed.play_mode.is_playing();
         let lock_cursor_on_play = self
             .world

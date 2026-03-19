@@ -139,6 +139,74 @@ pub enum EngineCommand {
         label: String,
         is_default: bool,
     },
+
+    // ── Material Management ──
+    GetMaterials,
+    CreateMaterial {
+        name: String,
+        color: Option<[f32; 3]>,
+        roughness: Option<f32>,
+        metallic: Option<f32>,
+        emissive: Option<bool>,
+        transparent: Option<bool>,
+        hardness: Option<f32>,
+        ai_prompt: Option<String>,
+    },
+    EditMaterial {
+        name: String,
+        color: Option<[f32; 3]>,
+        roughness: Option<f32>,
+        metallic: Option<f32>,
+    },
+    DeleteMaterial {
+        name: String,
+    },
+
+    // ── Renderer Settings ──
+    GetRendererSettings,
+    SetRendererSettings {
+        data: serde_json::Value,
+    },
+
+    // ── Entity Placement / Transform ──
+    PlaceEntity {
+        name: String,
+        position: [f32; 3],
+        mesh: Option<String>,
+        material: Option<String>,
+        components: Option<serde_json::Value>,
+    },
+    MoveEntity {
+        name: String,
+        position: [f32; 3],
+    },
+    RotateEntity {
+        name: String,
+        rotation: [f32; 3],
+    },
+    ScaleEntity {
+        name: String,
+        scale: [f32; 3],
+    },
+    DuplicateEntity {
+        name: String,
+        new_name: Option<String>,
+    },
+
+    // ── Selection ──
+    SelectEntity {
+        name: String,
+    },
+    GetSelection,
+    ClearSelection,
+
+    // ── Scene Info ──
+    GetEntityInfo {
+        name: String,
+    },
+    FindEntitiesByType {
+        component: String,
+    },
 }
 
 /// A response from the engine to the MCP server.

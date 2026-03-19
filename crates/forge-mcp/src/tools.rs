@@ -1293,26 +1293,549 @@ impl McpTool for AddSpawnPointTool {
     }
 }
 
+// ── Material Management Tools ──
+
+pub struct GetMaterialsTool;
+impl McpTool for GetMaterialsTool {
+    fn name(&self) -> &str {
+        "forge_get_materials"
+    }
+    fn description(&self) -> &str {
+        "List all voxel materials with full PBR properties (color, roughness, metallic, textures)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::GetMaterials)
+    }
+}
+
+pub struct CreateMaterialTool;
+impl McpTool for CreateMaterialTool {
+    fn name(&self) -> &str {
+        "forge_create_material"
+    }
+    fn description(&self) -> &str {
+        "Create a new material. Specify PBR properties or use ai_prompt to generate from a text description (e.g. 'polished gold', 'rough stone')."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Material name" },
+                "color": { "type": "array", "items": { "type": "number" }, "description": "[r, g, b] 0.0-1.0" },
+                "roughness": { "type": "number", "description": "Surface roughness 0.0-1.0 (default: 0.5)" },
+                "metallic": { "type": "number", "description": "Metallic factor 0.0-1.0 (default: 0.0)" },
+                "emissive": { "type": "boolean", "description": "Whether this material emits light (default: false)" },
+                "transparent": { "type": "boolean", "description": "Whether this material is transparent (default: false)" },
+                "hardness": { "type": "number", "description": "Material hardness for voxel destruction (default: 5.0)" },
+                "ai_prompt": { "type": "string", "description": "If provided, auto-generate PBR properties from this text description (e.g. 'wet sand', 'rusty iron')" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let color = input.get("color").and_then(|v| {
+            let arr = v.as_array()?;
+            if arr.len() == 3 {
+                Some([
+                    arr[0].as_f64()? as f32,
+                    arr[1].as_f64()? as f32,
+                    arr[2].as_f64()? as f32,
+                ])
+            } else {
+                None
+            }
+        });
+        let roughness = input.get("roughness").and_then(|v| v.as_f64()).map(|v| v as f32);
+        let metallic = input.get("metallic").and_then(|v| v.as_f64()).map(|v| v as f32);
+        let emissive = input.get("emissive").and_then(|v| v.as_bool());
+        let transparent = input.get("transparent").and_then(|v| v.as_bool());
+        let hardness = input.get("hardness").and_then(|v| v.as_f64()).map(|v| v as f32);
+        let ai_prompt = input.get("ai_prompt").and_then(|v| v.as_str()).map(|s| s.to_string());
+        Ok(EngineCommand::CreateMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+            emissive,
+            transparent,
+            hardness,
+            ai_prompt,
+        })
+    }
+}
+
+pub struct EditMaterialTool;
+impl McpTool for EditMaterialTool {
+    fn name(&self) -> &str {
+        "forge_edit_material"
+    }
+    fn description(&self) -> &str {
+        "Edit an existing material's PBR properties by name."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Material name to edit" },
+                "color": { "type": "array", "items": { "type": "number" }, "description": "[r, g, b] 0.0-1.0" },
+                "roughness": { "type": "number", "description": "Surface roughness 0.0-1.0" },
+                "metallic": { "type": "number", "description": "Metallic factor 0.0-1.0" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        let color = input.get("color").and_then(|v| {
+            let arr = v.as_array()?;
+            if arr.len() == 3 {
+                Some([
+                    arr[0].as_f64()? as f32,
+                    arr[1].as_f64()? as f32,
+                    arr[2].as_f64()? as f32,
+                ])
+            } else {
+                None
+            }
+        });
+        let roughness = input.get("roughness").and_then(|v| v.as_f64()).map(|v| v as f32);
+        let metallic = input.get("metallic").and_then(|v| v.as_f64()).map(|v| v as f32);
+        Ok(EngineCommand::EditMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+        })
+    }
+}
+
+pub struct DeleteMaterialTool;
+impl McpTool for DeleteMaterialTool {
+    fn name(&self) -> &str {
+        "forge_delete_material"
+    }
+    fn description(&self) -> &str {
+        "Delete a voxel material by name."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Name of the material to delete" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?
+            .to_string();
+        Ok(EngineCommand::DeleteMaterial { name })
+    }
+}
+
+// ── Renderer Settings Tools ──
+
+pub struct GetRendererSettingsTool;
+impl McpTool for GetRendererSettingsTool {
+    fn name(&self) -> &str {
+        "forge_get_renderer_settings"
+    }
+    fn description(&self) -> &str {
+        "Get current renderer settings: shadow quality, post-processing config, meshing mode, etc."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::GetRendererSettings)
+    }
+}
+
+pub struct SetRendererSettingsTool;
+impl McpTool for SetRendererSettingsTool {
+    fn name(&self) -> &str {
+        "forge_set_renderer_settings"
+    }
+    fn description(&self) -> &str {
+        "Change renderer settings. Supported keys: shadow_resolution (512-8192), shadow_bias (float), fog_density (float), ambient_color ([r,g,b]), ambient_intensity (float)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "shadow_resolution": { "type": "integer", "description": "Shadow map resolution (512, 1024, 2048, 4096, 8192)" },
+                "shadow_bias": { "type": "number", "description": "Shadow depth bias" },
+                "fog_density": { "type": "number", "description": "Fog density factor" },
+                "ambient_color": { "type": "array", "items": { "type": "number" }, "description": "Ambient light color [r, g, b]" },
+                "ambient_intensity": { "type": "number", "description": "Ambient light intensity" }
+            }
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::SetRendererSettings { data: input })
+    }
+}
+
+// ── Entity Placement / Transform Tools ──
+
+pub struct PlaceEntityTool;
+impl McpTool for PlaceEntityTool {
+    fn name(&self) -> &str {
+        "forge_place_entity"
+    }
+    fn description(&self) -> &str {
+        "Spawn an entity at a specific world position with optional mesh and material. More powerful than forge_spawn_entity: sets transform, mesh, and material in one call."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "position": {
+                    "type": "array", "items": { "type": "number" },
+                    "minItems": 3, "maxItems": 3,
+                    "description": "World position [x, y, z]"
+                },
+                "mesh": { "type": "string", "description": "Mesh type: cube, sphere, plane, cylinder, cone (default: cube)" },
+                "material": { "type": "string", "description": "Material name to assign" },
+                "components": { "type": "object", "description": "Additional component data as JSON (e.g. {\"RigidBody\": {\"body_type\": \"Dynamic\"}})" }
+            },
+            "required": ["name", "position"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        let pos_arr = input.get("position").and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: position")?;
+        if pos_arr.len() != 3 {
+            return Err("position must be [x, y, z]".to_string());
+        }
+        let position = [
+            pos_arr[0].as_f64().ok_or("position[0] must be number")? as f32,
+            pos_arr[1].as_f64().ok_or("position[1] must be number")? as f32,
+            pos_arr[2].as_f64().ok_or("position[2] must be number")? as f32,
+        ];
+        let mesh = input.get("mesh").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let material = input.get("material").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let components = input.get("components").cloned();
+        Ok(EngineCommand::PlaceEntity {
+            name,
+            position,
+            mesh,
+            material,
+            components,
+        })
+    }
+}
+
+pub struct MoveEntityTool;
+impl McpTool for MoveEntityTool {
+    fn name(&self) -> &str {
+        "forge_move_entity"
+    }
+    fn description(&self) -> &str {
+        "Move an entity to a new world position."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "position": {
+                    "type": "array", "items": { "type": "number" },
+                    "minItems": 3, "maxItems": 3,
+                    "description": "New world position [x, y, z]"
+                }
+            },
+            "required": ["name", "position"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        let pos_arr = input.get("position").and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: position")?;
+        if pos_arr.len() != 3 {
+            return Err("position must be [x, y, z]".to_string());
+        }
+        let position = [
+            pos_arr[0].as_f64().ok_or("position[0] must be number")? as f32,
+            pos_arr[1].as_f64().ok_or("position[1] must be number")? as f32,
+            pos_arr[2].as_f64().ok_or("position[2] must be number")? as f32,
+        ];
+        Ok(EngineCommand::MoveEntity { name, position })
+    }
+}
+
+pub struct RotateEntityTool;
+impl McpTool for RotateEntityTool {
+    fn name(&self) -> &str {
+        "forge_rotate_entity"
+    }
+    fn description(&self) -> &str {
+        "Set an entity's rotation using Euler angles in degrees."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "rotation": {
+                    "type": "array", "items": { "type": "number" },
+                    "minItems": 3, "maxItems": 3,
+                    "description": "Euler angles in degrees [pitch, yaw, roll]"
+                }
+            },
+            "required": ["name", "rotation"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        let rot_arr = input.get("rotation").and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: rotation")?;
+        if rot_arr.len() != 3 {
+            return Err("rotation must be [pitch, yaw, roll] in degrees".to_string());
+        }
+        let rotation = [
+            rot_arr[0].as_f64().ok_or("rotation[0] must be number")? as f32,
+            rot_arr[1].as_f64().ok_or("rotation[1] must be number")? as f32,
+            rot_arr[2].as_f64().ok_or("rotation[2] must be number")? as f32,
+        ];
+        Ok(EngineCommand::RotateEntity { name, rotation })
+    }
+}
+
+pub struct ScaleEntityTool;
+impl McpTool for ScaleEntityTool {
+    fn name(&self) -> &str {
+        "forge_scale_entity"
+    }
+    fn description(&self) -> &str {
+        "Set an entity's scale."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "scale": {
+                    "type": "array", "items": { "type": "number" },
+                    "minItems": 3, "maxItems": 3,
+                    "description": "Scale factors [x, y, z]"
+                }
+            },
+            "required": ["name", "scale"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        let sc_arr = input.get("scale").and_then(|v| v.as_array())
+            .ok_or("Missing required parameter: scale")?;
+        if sc_arr.len() != 3 {
+            return Err("scale must be [x, y, z]".to_string());
+        }
+        let scale = [
+            sc_arr[0].as_f64().ok_or("scale[0] must be number")? as f32,
+            sc_arr[1].as_f64().ok_or("scale[1] must be number")? as f32,
+            sc_arr[2].as_f64().ok_or("scale[2] must be number")? as f32,
+        ];
+        Ok(EngineCommand::ScaleEntity { name, scale })
+    }
+}
+
+pub struct DuplicateEntityTool;
+impl McpTool for DuplicateEntityTool {
+    fn name(&self) -> &str {
+        "forge_duplicate_entity"
+    }
+    fn description(&self) -> &str {
+        "Duplicate an entity with all its components. The new entity gets a unique name."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Name of the entity to duplicate" },
+                "new_name": { "type": "string", "description": "Name for the duplicate (auto-generated if omitted)" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        let new_name = input.get("new_name").and_then(|v| v.as_str()).map(|s| s.to_string());
+        Ok(EngineCommand::DuplicateEntity { name, new_name })
+    }
+}
+
+// ── Selection Tools ──
+
+pub struct SelectEntityTool;
+impl McpTool for SelectEntityTool {
+    fn name(&self) -> &str {
+        "forge_select_entity"
+    }
+    fn description(&self) -> &str {
+        "Select an entity by name in the editor (updates the inspector panel)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name to select" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        Ok(EngineCommand::SelectEntity { name })
+    }
+}
+
+pub struct GetSelectionTool;
+impl McpTool for GetSelectionTool {
+    fn name(&self) -> &str {
+        "forge_get_selection"
+    }
+    fn description(&self) -> &str {
+        "Get the currently selected entities in the editor."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::GetSelection)
+    }
+}
+
+pub struct ClearSelectionTool;
+impl McpTool for ClearSelectionTool {
+    fn name(&self) -> &str {
+        "forge_clear_selection"
+    }
+    fn description(&self) -> &str {
+        "Clear the current entity selection in the editor."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {}
+        })
+    }
+    fn build_command(&self, _input: serde_json::Value) -> Result<EngineCommand, String> {
+        Ok(EngineCommand::ClearSelection)
+    }
+}
+
+// ── Scene Info Tools ──
+
+pub struct GetEntityInfoTool;
+impl McpTool for GetEntityInfoTool {
+    fn name(&self) -> &str {
+        "forge_get_entity_info"
+    }
+    fn description(&self) -> &str {
+        "Get all components and their data for a named entity. Returns Transform, MeshRenderer, Camera, lights, physics, and script components."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" }
+            },
+            "required": ["name"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = input.get("name").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: name")?.to_string();
+        Ok(EngineCommand::GetEntityInfo { name })
+    }
+}
+
+pub struct FindEntitiesByTypeTool;
+impl McpTool for FindEntitiesByTypeTool {
+    fn name(&self) -> &str {
+        "forge_find_entities_by_type"
+    }
+    fn description(&self) -> &str {
+        "Find all entities that have a specific component type. Returns entity names and IDs."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "component": {
+                    "type": "string",
+                    "description": "Component type to search for: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script"
+                }
+            },
+            "required": ["component"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let component = input.get("component").and_then(|v| v.as_str())
+            .ok_or("Missing required parameter: component")?.to_string();
+        Ok(EngineCommand::FindEntitiesByType { component })
+    }
+}
+
 /// Returns all built-in MCP tools.
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     vec![
+        // Scene management
         Box::new(LoadSceneTool),
         Box::new(SaveSceneTool),
         Box::new(GetSceneTreeTool),
+        // Entity CRUD
         Box::new(SpawnEntityTool),
         Box::new(DespawnEntityTool),
         Box::new(ListEntitiesTool),
+        // Component management
         Box::new(GetComponentTool),
         Box::new(SetComponentTool),
         Box::new(AddComponentTool),
         Box::new(RemoveComponentTool),
         Box::new(ListComponentTypesTool),
+        // Assets
         Box::new(ListAssetsTool),
+        // Play/Stop
         Box::new(PlayTool),
         Box::new(StopTool),
         Box::new(ScreenshotTool),
         Box::new(GetLogsTool),
         Box::new(RunRhaiTool),
+        // Voxel world
         Box::new(CreateVoxelWorldTool),
         Box::new(GetVoxelWorldTool),
         Box::new(UpdateVoxelWorldTool),
@@ -1324,6 +1847,7 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(UpdateVoxelMaterialTool),
         Box::new(SetMeshingModeTool),
         Box::new(SetVoxelPhysicsTool),
+        // Player / Character
         Box::new(SpawnPlayerTool),
         Box::new(TeleportPlayerTool),
         Box::new(SetCharacterPropertyTool),
@@ -1332,6 +1856,27 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(SetGameModeTool),
         Box::new(GetGameModeTool),
         Box::new(AddSpawnPointTool),
+        // Material management (NEW)
+        Box::new(GetMaterialsTool),
+        Box::new(CreateMaterialTool),
+        Box::new(EditMaterialTool),
+        Box::new(DeleteMaterialTool),
+        // Renderer settings (NEW)
+        Box::new(GetRendererSettingsTool),
+        Box::new(SetRendererSettingsTool),
+        // Entity placement / transform (NEW)
+        Box::new(PlaceEntityTool),
+        Box::new(MoveEntityTool),
+        Box::new(RotateEntityTool),
+        Box::new(ScaleEntityTool),
+        Box::new(DuplicateEntityTool),
+        // Selection (NEW)
+        Box::new(SelectEntityTool),
+        Box::new(GetSelectionTool),
+        Box::new(ClearSelectionTool),
+        // Scene info (NEW)
+        Box::new(GetEntityInfoTool),
+        Box::new(FindEntitiesByTypeTool),
     ]
 }
 

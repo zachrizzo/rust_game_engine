@@ -6,14 +6,14 @@ use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody,
     RigidBodyType, SpawnBehavior, SpawnPoint, Velocity,
 };
-use forge_renderer::Camera;
+use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::spawner::EntityName;
-use forge_scripting::ScriptEngine;
+use forge_scripting::{Script, ScriptEngine};
 use forge_terrain::voxel::config::MeshingMode;
 use forge_terrain::{
     VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings,
 };
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::bridge::{EngineCommand, EngineResponse};
 
@@ -69,40 +69,23 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::SaveScene { path } => execute_save_scene(world, &path),
         EngineCommand::GetSceneTree => execute_get_scene_tree(world),
         EngineCommand::GetComponent { entity, component } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "entity": entity,
-                "component": component,
-            }))
+            execute_get_component(world, &entity, &component)
         }
         EngineCommand::SetComponent {
-            entity, component, ..
-        } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "entity": entity,
-            "component": component,
-        })),
+            entity,
+            component,
+            data,
+        } => execute_set_component(world, &entity, &component, data),
         EngineCommand::AddComponent {
-            entity, component, ..
-        } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "entity": entity,
-            "component": component,
-        })),
+            entity,
+            component,
+            data,
+        } => execute_add_component(world, &entity, &component, data),
         EngineCommand::RemoveComponent { entity, component } => {
-            EngineResponse::success(serde_json::json!({
-                "status": "not_implemented",
-                "entity": entity,
-                "component": component,
-            }))
+            execute_remove_component(world, &entity, &component)
         }
-        EngineCommand::ListComponentTypes => {
-            EngineResponse::success(serde_json::json!({"status": "not_implemented"}))
-        }
-        EngineCommand::ListAssets { asset_type } => EngineResponse::success(serde_json::json!({
-            "status": "not_implemented",
-            "asset_type": asset_type,
-        })),
+        EngineCommand::ListComponentTypes => execute_list_component_types(),
+        EngineCommand::ListAssets { asset_type } => execute_list_assets(asset_type),
         EngineCommand::Play => execute_play(world),
         EngineCommand::Stop => execute_stop(world),
         EngineCommand::Screenshot { output_path } => {
@@ -244,6 +227,66 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             label,
             is_default,
         } => execute_add_spawn_point(world, position, label, is_default),
+
+        // ── Material Management ──
+        EngineCommand::GetMaterials => execute_get_materials(world),
+        EngineCommand::CreateMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+            emissive,
+            transparent,
+            hardness,
+            ai_prompt,
+        } => execute_create_material(
+            world, name, color, roughness, metallic, emissive, transparent, hardness, ai_prompt,
+        ),
+        EngineCommand::EditMaterial {
+            name,
+            color,
+            roughness,
+            metallic,
+        } => execute_edit_material(world, name, color, roughness, metallic),
+        EngineCommand::DeleteMaterial { name } => execute_delete_material(world, name),
+
+        // ── Renderer Settings ──
+        EngineCommand::GetRendererSettings => execute_get_renderer_settings(world),
+        EngineCommand::SetRendererSettings { data } => {
+            execute_set_renderer_settings(world, data)
+        }
+
+        // ── Entity Placement / Transform ──
+        EngineCommand::PlaceEntity {
+            name,
+            position,
+            mesh,
+            material,
+            components,
+        } => execute_place_entity(world, name, position, mesh, material, components),
+        EngineCommand::MoveEntity { name, position } => {
+            execute_move_entity(world, &name, position)
+        }
+        EngineCommand::RotateEntity { name, rotation } => {
+            execute_rotate_entity(world, &name, rotation)
+        }
+        EngineCommand::ScaleEntity { name, scale } => {
+            execute_scale_entity(world, &name, scale)
+        }
+        EngineCommand::DuplicateEntity { name, new_name } => {
+            execute_duplicate_entity(world, &name, new_name)
+        }
+
+        // ── Selection ──
+        EngineCommand::SelectEntity { name } => execute_select_entity(world, &name),
+        EngineCommand::GetSelection => execute_get_selection(world),
+        EngineCommand::ClearSelection => execute_clear_selection(world),
+
+        // ── Scene Info ──
+        EngineCommand::GetEntityInfo { name } => execute_get_entity_info(world, &name),
+        EngineCommand::FindEntitiesByType { component } => {
+            execute_find_entities_by_type(world, &component)
+        }
     }
 }
 
@@ -1221,6 +1264,1328 @@ fn execute_get_logs(world: &World, count: usize) -> EngineResponse {
     EngineResponse::success(serde_json::json!({
         "logs": entries,
         "count": entries.len(),
+    }))
+}
+
+// ── Helper: find entity by name ──
+
+fn find_entity_by_name(world: &World, name: &str) -> Result<Entity, EngineResponse> {
+    let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+    let found: Vec<Entity> = query
+        .collect(world)
+        .into_iter()
+        .filter(|(_, n)| n.0 == name)
+        .map(|(e, _)| e)
+        .collect();
+    match found.first() {
+        Some(&entity) => Ok(entity),
+        None => Err(EngineResponse::error_with_suggestion(
+            "ENTITY_NOT_FOUND",
+            format!("No entity named '{}'", name),
+            "Use forge_list_entities to see available entities.",
+        )),
+    }
+}
+
+// ── GetComponent ──
+
+fn execute_get_component(world: &World, entity_name: &str, component: &str) -> EngineResponse {
+    let entity = match find_entity_by_name(world, entity_name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    match component {
+        "Transform" => {
+            match world.get::<Transform>(entity) {
+                Some(t) => EngineResponse::success(serde_json::json!({
+                    "component": "Transform",
+                    "position": [t.translation.x, t.translation.y, t.translation.z],
+                    "rotation": [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w],
+                    "scale": [t.scale.x, t.scale.y, t.scale.z],
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Transform", entity_name)),
+            }
+        }
+        "Camera" => {
+            match world.get::<Camera>(entity) {
+                Some(cam) => EngineResponse::success(serde_json::json!({
+                    "component": "Camera",
+                    "is_active": cam.is_active,
+                    "clear_color": cam.clear_color,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Camera", entity_name)),
+            }
+        }
+        "MeshRenderer" => {
+            match world.get::<MeshRenderer>(entity) {
+                Some(mr) => EngineResponse::success(serde_json::json!({
+                    "component": "MeshRenderer",
+                    "mesh": mr.mesh,
+                    "material": mr.material,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no MeshRenderer", entity_name)),
+            }
+        }
+        "DirectionalLight" => {
+            match world.get::<DirectionalLight>(entity) {
+                Some(dl) => EngineResponse::success(serde_json::json!({
+                    "component": "DirectionalLight",
+                    "color": dl.color,
+                    "intensity": dl.intensity,
+                    "shadows": dl.shadows,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no DirectionalLight", entity_name)),
+            }
+        }
+        "PointLight" => {
+            match world.get::<PointLight>(entity) {
+                Some(pl) => EngineResponse::success(serde_json::json!({
+                    "component": "PointLight",
+                    "color": pl.color,
+                    "intensity": pl.intensity,
+                    "range": pl.range,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no PointLight", entity_name)),
+            }
+        }
+        "SpotLight" => {
+            match world.get::<SpotLight>(entity) {
+                Some(sl) => EngineResponse::success(serde_json::json!({
+                    "component": "SpotLight",
+                    "color": sl.color,
+                    "intensity": sl.intensity,
+                    "range": sl.range,
+                    "inner_angle": sl.inner_angle,
+                    "outer_angle": sl.outer_angle,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no SpotLight", entity_name)),
+            }
+        }
+        "RigidBody" => {
+            match world.get::<RigidBody>(entity) {
+                Some(rb) => EngineResponse::success(serde_json::json!({
+                    "component": "RigidBody",
+                    "body_type": format!("{:?}", rb.body_type),
+                    "mass": rb.mass,
+                    "linear_damping": rb.linear_damping,
+                    "angular_damping": rb.angular_damping,
+                    "gravity_scale": rb.gravity_scale,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no RigidBody", entity_name)),
+            }
+        }
+        "Collider" => {
+            match world.get::<Collider>(entity) {
+                Some(col) => {
+                    let shape_json = match &col.shape {
+                        ColliderShape::Ball { radius } => serde_json::json!({"type": "Ball", "radius": radius}),
+                        ColliderShape::Box { half_extents } => serde_json::json!({"type": "Box", "half_extents": [half_extents.x, half_extents.y, half_extents.z]}),
+                        ColliderShape::Capsule { half_height, radius } => serde_json::json!({"type": "Capsule", "half_height": half_height, "radius": radius}),
+                        ColliderShape::Cylinder { half_height, radius } => serde_json::json!({"type": "Cylinder", "half_height": half_height, "radius": radius}),
+                    };
+                    EngineResponse::success(serde_json::json!({
+                        "component": "Collider",
+                        "shape": shape_json,
+                        "friction": col.friction,
+                        "restitution": col.restitution,
+                        "is_sensor": col.is_sensor,
+                    }))
+                }
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Collider", entity_name)),
+            }
+        }
+        "CharacterController" => {
+            match world.get::<CharacterController>(entity) {
+                Some(cc) => EngineResponse::success(serde_json::json!({
+                    "component": "CharacterController",
+                    "move_speed": cc.move_speed,
+                    "sprint_multiplier": cc.sprint_multiplier,
+                    "crouch_multiplier": cc.crouch_multiplier,
+                    "jump_force": cc.jump_force,
+                    "air_control": cc.air_control,
+                    "mouse_sensitivity": cc.mouse_sensitivity,
+                    "camera_mode": format!("{:?}", cc.camera_mode),
+                    "camera_distance": cc.camera_distance,
+                    "camera_height_offset": cc.camera_height_offset,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no CharacterController", entity_name)),
+            }
+        }
+        "Script" => {
+            match world.get::<Script>(entity) {
+                Some(script) => EngineResponse::success(serde_json::json!({
+                    "component": "Script",
+                    "path": script.path,
+                })),
+                None => EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Script", entity_name)),
+            }
+        }
+        _ => EngineResponse::error_with_suggestion(
+            "UNKNOWN_COMPONENT",
+            format!("Unknown component type: '{}'", component),
+            "Valid types: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script",
+        ),
+    }
+}
+
+// ── SetComponent ──
+
+fn execute_set_component(
+    world: &mut World,
+    entity_name: &str,
+    component: &str,
+    data: serde_json::Value,
+) -> EngineResponse {
+    let entity = match find_entity_by_name(world, entity_name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    match component {
+        "Transform" => {
+            let Some(t) = world.get_mut::<Transform>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Transform", entity_name));
+            };
+            if let Some(pos) = data.get("position").and_then(|v| v.as_array()) {
+                if pos.len() == 3 {
+                    t.translation = Vec3::new(
+                        pos[0].as_f64().unwrap_or(0.0) as f32,
+                        pos[1].as_f64().unwrap_or(0.0) as f32,
+                        pos[2].as_f64().unwrap_or(0.0) as f32,
+                    );
+                }
+            }
+            if let Some(rot) = data.get("rotation").and_then(|v| v.as_array()) {
+                if rot.len() == 4 {
+                    t.rotation = Quat::from_xyzw(
+                        rot[0].as_f64().unwrap_or(0.0) as f32,
+                        rot[1].as_f64().unwrap_or(0.0) as f32,
+                        rot[2].as_f64().unwrap_or(0.0) as f32,
+                        rot[3].as_f64().unwrap_or(1.0) as f32,
+                    );
+                }
+            }
+            if let Some(sc) = data.get("scale").and_then(|v| v.as_array()) {
+                if sc.len() == 3 {
+                    t.scale = Vec3::new(
+                        sc[0].as_f64().unwrap_or(1.0) as f32,
+                        sc[1].as_f64().unwrap_or(1.0) as f32,
+                        sc[2].as_f64().unwrap_or(1.0) as f32,
+                    );
+                }
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "Transform"}))
+        }
+        "MeshRenderer" => {
+            let Some(mr) = world.get_mut::<MeshRenderer>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no MeshRenderer", entity_name));
+            };
+            if let Some(mesh) = data.get("mesh").and_then(|v| v.as_str()) {
+                mr.mesh = mesh.to_string();
+            }
+            if let Some(mat) = data.get("material") {
+                mr.material = mat.as_str().map(|s| s.to_string());
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "MeshRenderer"}))
+        }
+        "DirectionalLight" => {
+            let Some(dl) = world.get_mut::<DirectionalLight>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no DirectionalLight", entity_name));
+            };
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    dl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) {
+                dl.intensity = i as f32;
+            }
+            if let Some(s) = data.get("shadows").and_then(|v| v.as_bool()) {
+                dl.shadows = s;
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "DirectionalLight"}))
+        }
+        "PointLight" => {
+            let Some(pl) = world.get_mut::<PointLight>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no PointLight", entity_name));
+            };
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    pl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) {
+                pl.intensity = i as f32;
+            }
+            if let Some(r) = data.get("range").and_then(|v| v.as_f64()) {
+                pl.range = r as f32;
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "PointLight"}))
+        }
+        "SpotLight" => {
+            let Some(sl) = world.get_mut::<SpotLight>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no SpotLight", entity_name));
+            };
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    sl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) {
+                sl.intensity = i as f32;
+            }
+            if let Some(r) = data.get("range").and_then(|v| v.as_f64()) {
+                sl.range = r as f32;
+            }
+            if let Some(a) = data.get("inner_angle").and_then(|v| v.as_f64()) {
+                sl.inner_angle = a as f32;
+            }
+            if let Some(a) = data.get("outer_angle").and_then(|v| v.as_f64()) {
+                sl.outer_angle = a as f32;
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "SpotLight"}))
+        }
+        "RigidBody" => {
+            let Some(rb) = world.get_mut::<RigidBody>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no RigidBody", entity_name));
+            };
+            if let Some(bt) = data.get("body_type").and_then(|v| v.as_str()) {
+                rb.body_type = match bt {
+                    "Dynamic" | "dynamic" => RigidBodyType::Dynamic,
+                    "Fixed" | "fixed" | "Static" | "static" => RigidBodyType::Fixed,
+                    "KinematicPositionBased" | "kinematic_position" => RigidBodyType::KinematicPositionBased,
+                    "KinematicVelocityBased" | "kinematic_velocity" => RigidBodyType::KinematicVelocityBased,
+                    _ => rb.body_type,
+                };
+            }
+            if let Some(m) = data.get("mass").and_then(|v| v.as_f64()) {
+                rb.mass = m as f32;
+            }
+            if let Some(d) = data.get("linear_damping").and_then(|v| v.as_f64()) {
+                rb.linear_damping = d as f32;
+            }
+            if let Some(d) = data.get("angular_damping").and_then(|v| v.as_f64()) {
+                rb.angular_damping = d as f32;
+            }
+            if let Some(g) = data.get("gravity_scale").and_then(|v| v.as_f64()) {
+                rb.gravity_scale = g as f32;
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "RigidBody"}))
+        }
+        "Collider" => {
+            let Some(col) = world.get_mut::<Collider>(entity) else {
+                return EngineResponse::error("COMPONENT_NOT_FOUND", format!("Entity '{}' has no Collider", entity_name));
+            };
+            if let Some(f) = data.get("friction").and_then(|v| v.as_f64()) {
+                col.friction = f as f32;
+            }
+            if let Some(r) = data.get("restitution").and_then(|v| v.as_f64()) {
+                col.restitution = r as f32;
+            }
+            if let Some(s) = data.get("is_sensor").and_then(|v| v.as_bool()) {
+                col.is_sensor = s;
+            }
+            if let Some(shape) = data.get("shape") {
+                if let Some(shape_type) = shape.get("type").and_then(|v| v.as_str()) {
+                    col.shape = match shape_type {
+                        "Ball" => ColliderShape::Ball {
+                            radius: shape.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                        },
+                        "Box" => {
+                            let he = shape.get("half_extents").and_then(|v| v.as_array());
+                            ColliderShape::Box {
+                                half_extents: he.map(|a| Vec3::new(
+                                    a.first().and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                                    a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                                    a.get(2).and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                                )).unwrap_or(Vec3::splat(0.5)),
+                            }
+                        }
+                        "Capsule" => ColliderShape::Capsule {
+                            half_height: shape.get("half_height").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                            radius: shape.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.3) as f32,
+                        },
+                        "Cylinder" => ColliderShape::Cylinder {
+                            half_height: shape.get("half_height").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                            radius: shape.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                        },
+                        _ => col.shape.clone(),
+                    };
+                }
+            }
+            EngineResponse::success(serde_json::json!({"status": "component_updated", "entity": entity_name, "component": "Collider"}))
+        }
+        _ => EngineResponse::error_with_suggestion(
+            "UNKNOWN_COMPONENT",
+            format!("Unknown component type: '{}'", component),
+            "Valid types: Transform, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider",
+        ),
+    }
+}
+
+// ── AddComponent ──
+
+fn execute_add_component(
+    world: &mut World,
+    entity_name: &str,
+    component: &str,
+    data: serde_json::Value,
+) -> EngineResponse {
+    let entity = match find_entity_by_name(world, entity_name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    match component {
+        "Transform" => {
+            let pos = data.get("position").and_then(|v| v.as_array()).map(|a| {
+                Vec3::new(
+                    a.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                    a.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+                )
+            }).unwrap_or(Vec3::ZERO);
+            world.insert(entity, Transform::from_translation(pos));
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "Transform"}))
+        }
+        "Camera" => {
+            world.insert(entity, Camera::default());
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "Camera"}))
+        }
+        "MeshRenderer" => {
+            let mesh = data.get("mesh").and_then(|v| v.as_str()).unwrap_or("cube").to_string();
+            let material = data.get("material").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let mut mr = MeshRenderer::new(&mesh);
+            mr.material = material;
+            world.insert(entity, mr);
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "MeshRenderer"}))
+        }
+        "DirectionalLight" => {
+            let mut dl = DirectionalLight::default();
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    dl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) { dl.intensity = i as f32; }
+            world.insert(entity, dl);
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "DirectionalLight"}))
+        }
+        "PointLight" => {
+            let mut pl = PointLight::default();
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    pl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) { pl.intensity = i as f32; }
+            if let Some(r) = data.get("range").and_then(|v| v.as_f64()) { pl.range = r as f32; }
+            world.insert(entity, pl);
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "PointLight"}))
+        }
+        "SpotLight" => {
+            let mut sl = SpotLight::default();
+            if let Some(color) = data.get("color").and_then(|v| v.as_array()) {
+                if color.len() == 3 {
+                    sl.color = [
+                        color[0].as_f64().unwrap_or(1.0) as f32,
+                        color[1].as_f64().unwrap_or(1.0) as f32,
+                        color[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+            }
+            if let Some(i) = data.get("intensity").and_then(|v| v.as_f64()) { sl.intensity = i as f32; }
+            if let Some(r) = data.get("range").and_then(|v| v.as_f64()) { sl.range = r as f32; }
+            world.insert(entity, sl);
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "SpotLight"}))
+        }
+        "RigidBody" => {
+            let bt = data.get("body_type").and_then(|v| v.as_str()).unwrap_or("Dynamic");
+            let body_type = match bt {
+                "Dynamic" | "dynamic" => RigidBodyType::Dynamic,
+                "Fixed" | "fixed" | "Static" | "static" => RigidBodyType::Fixed,
+                "KinematicPositionBased" | "kinematic_position" => RigidBodyType::KinematicPositionBased,
+                "KinematicVelocityBased" | "kinematic_velocity" => RigidBodyType::KinematicVelocityBased,
+                _ => RigidBodyType::Dynamic,
+            };
+            let mass = data.get("mass").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+            world.insert(entity, RigidBody { body_type, mass, ..Default::default() });
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "RigidBody"}))
+        }
+        "Collider" => {
+            let shape = if let Some(shape_data) = data.get("shape") {
+                match shape_data.get("type").and_then(|v| v.as_str()).unwrap_or("Box") {
+                    "Ball" => ColliderShape::Ball {
+                        radius: shape_data.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                    },
+                    "Capsule" => ColliderShape::Capsule {
+                        half_height: shape_data.get("half_height").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                        radius: shape_data.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.3) as f32,
+                    },
+                    "Cylinder" => ColliderShape::Cylinder {
+                        half_height: shape_data.get("half_height").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                        radius: shape_data.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                    },
+                    _ => ColliderShape::Box { half_extents: Vec3::splat(0.5) },
+                }
+            } else {
+                ColliderShape::Box { half_extents: Vec3::splat(0.5) }
+            };
+            world.insert(entity, Collider { shape, ..Default::default() });
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "Collider"}))
+        }
+        "CharacterController" => {
+            let mut cc = CharacterController::default();
+            if let Some(ms) = data.get("move_speed").and_then(|v| v.as_f64()) { cc.move_speed = ms as f32; }
+            if let Some(jf) = data.get("jump_force").and_then(|v| v.as_f64()) { cc.jump_force = jf as f32; }
+            world.insert(entity, cc);
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "CharacterController"}))
+        }
+        "Script" => {
+            let path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            world.insert(entity, Script { path });
+            EngineResponse::success(serde_json::json!({"status": "component_added", "entity": entity_name, "component": "Script"}))
+        }
+        _ => EngineResponse::error_with_suggestion(
+            "UNKNOWN_COMPONENT",
+            format!("Unknown component type: '{}'", component),
+            "Valid types: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script",
+        ),
+    }
+}
+
+// ── RemoveComponent ──
+
+fn execute_remove_component(
+    world: &mut World,
+    entity_name: &str,
+    component: &str,
+) -> EngineResponse {
+    let entity = match find_entity_by_name(world, entity_name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    let removed = match component {
+        "Transform" => world.remove::<Transform>(entity).is_some(),
+        "Camera" => world.remove::<Camera>(entity).is_some(),
+        "MeshRenderer" => world.remove::<MeshRenderer>(entity).is_some(),
+        "DirectionalLight" => world.remove::<DirectionalLight>(entity).is_some(),
+        "PointLight" => world.remove::<PointLight>(entity).is_some(),
+        "SpotLight" => world.remove::<SpotLight>(entity).is_some(),
+        "RigidBody" => world.remove::<RigidBody>(entity).is_some(),
+        "Collider" => world.remove::<Collider>(entity).is_some(),
+        "CharacterController" => world.remove::<CharacterController>(entity).is_some(),
+        "Script" => world.remove::<Script>(entity).is_some(),
+        _ => {
+            return EngineResponse::error_with_suggestion(
+                "UNKNOWN_COMPONENT",
+                format!("Unknown component type: '{}'", component),
+                "Valid types: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script",
+            );
+        }
+    };
+
+    if removed {
+        EngineResponse::success(serde_json::json!({
+            "status": "component_removed",
+            "entity": entity_name,
+            "component": component,
+        }))
+    } else {
+        EngineResponse::error(
+            "COMPONENT_NOT_FOUND",
+            format!("Entity '{}' did not have component '{}'", entity_name, component),
+        )
+    }
+}
+
+// ── ListComponentTypes ──
+
+fn execute_list_component_types() -> EngineResponse {
+    EngineResponse::success(serde_json::json!({
+        "component_types": [
+            {"name": "Transform", "description": "Position, rotation, scale in world space"},
+            {"name": "Camera", "description": "Camera projection and clear color"},
+            {"name": "MeshRenderer", "description": "Mesh asset and material reference"},
+            {"name": "DirectionalLight", "description": "Directional light with color, intensity, shadows"},
+            {"name": "PointLight", "description": "Point light with color, intensity, range"},
+            {"name": "SpotLight", "description": "Spot light with cone angles, color, intensity, range"},
+            {"name": "RigidBody", "description": "Physics rigid body (Dynamic, Fixed, Kinematic)"},
+            {"name": "Collider", "description": "Physics collider shape (Ball, Box, Capsule, Cylinder)"},
+            {"name": "CharacterController", "description": "FPS/TPS character controller with movement and camera"},
+            {"name": "Script", "description": "Rhai script component"},
+        ]
+    }))
+}
+
+// ── ListAssets ──
+
+fn execute_list_assets(asset_type: Option<String>) -> EngineResponse {
+    let assets_dir = std::path::Path::new("assets");
+    if !assets_dir.exists() {
+        return EngineResponse::success(serde_json::json!({
+            "assets": [],
+            "note": "No assets directory found in current working directory",
+        }));
+    }
+
+    let mut assets: Vec<serde_json::Value> = Vec::new();
+    let extensions: Option<Vec<&str>> = asset_type.as_deref().map(|t| match t {
+        "scene" | "scenes" => vec!["ron"],
+        "shader" | "shaders" => vec!["wgsl"],
+        "texture" | "textures" | "image" | "images" => vec!["png", "jpg", "jpeg"],
+        "model" | "models" | "mesh" | "meshes" => vec!["gltf", "glb"],
+        "script" | "scripts" => vec!["rhai"],
+        "material" | "materials" => vec!["ron"],
+        _ => vec![],
+    });
+
+    fn walk_dir(dir: &std::path::Path, assets: &mut Vec<serde_json::Value>, extensions: &Option<Vec<&str>>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk_dir(&path, assets, extensions);
+                } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                    let include = match extensions {
+                        Some(exts) => exts.contains(&ext),
+                        None => true,
+                    };
+                    if include {
+                        assets.push(serde_json::json!({
+                            "path": path.display().to_string(),
+                            "extension": ext,
+                            "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    walk_dir(assets_dir, &mut assets, &extensions);
+    EngineResponse::success(serde_json::json!({
+        "assets": assets,
+        "count": assets.len(),
+        "asset_type": asset_type,
+    }))
+}
+
+// ── Material Management ──
+
+fn execute_get_materials(world: &mut World) -> EngineResponse {
+    match load_voxel_world_state(world) {
+        Ok(state) => {
+            let materials: Vec<serde_json::Value> = state
+                .settings
+                .materials
+                .iter()
+                .map(|m| {
+                    serde_json::json!({
+                        "id": m.id.0,
+                        "name": m.name,
+                        "color": m.color,
+                        "roughness": m.roughness,
+                        "metallic": m.metallic,
+                        "hardness": m.hardness,
+                        "rarity": m.rarity,
+                        "emissive": m.emissive,
+                        "transparent": m.transparent,
+                        "texture_scale": m.texture_scale,
+                        "albedo_texture": m.albedo_texture,
+                        "normal_texture": m.normal_texture,
+                        "roughness_metallic_texture": m.roughness_metallic_texture,
+                    })
+                })
+                .collect();
+            EngineResponse::success(serde_json::json!({
+                "materials": materials,
+                "count": materials.len(),
+            }))
+        }
+        Err(err) => err,
+    }
+}
+
+fn generate_material_from_prompt(prompt: &str) -> (f32, f32, [f32; 3], bool) {
+    let prompt_lower = prompt.to_lowercase();
+    // Simple keyword-based material generation
+    let (roughness, metallic, color, emissive) = if prompt_lower.contains("gold") || prompt_lower.contains("golden") {
+        (0.2, 1.0, [1.0, 0.843, 0.0], false)
+    } else if prompt_lower.contains("silver") {
+        (0.15, 1.0, [0.75, 0.75, 0.75], false)
+    } else if prompt_lower.contains("copper") || prompt_lower.contains("bronze") {
+        (0.25, 0.9, [0.72, 0.45, 0.2], false)
+    } else if prompt_lower.contains("iron") || prompt_lower.contains("steel") || prompt_lower.contains("metal") {
+        (0.3, 0.85, [0.56, 0.57, 0.58], false)
+    } else if prompt_lower.contains("rusty") || prompt_lower.contains("rust") {
+        (0.85, 0.3, [0.6, 0.2, 0.1], false)
+    } else if prompt_lower.contains("glass") || prompt_lower.contains("crystal") {
+        (0.05, 0.0, [0.9, 0.95, 1.0], false)
+    } else if prompt_lower.contains("wood") || prompt_lower.contains("timber") {
+        (0.7, 0.0, [0.55, 0.35, 0.15], false)
+    } else if prompt_lower.contains("stone") || prompt_lower.contains("rock") || prompt_lower.contains("granite") {
+        (0.8, 0.0, [0.5, 0.5, 0.48], false)
+    } else if prompt_lower.contains("marble") {
+        (0.3, 0.0, [0.95, 0.93, 0.9], false)
+    } else if prompt_lower.contains("sand") || prompt_lower.contains("desert") {
+        (0.9, 0.0, [0.85, 0.75, 0.5], false)
+    } else if prompt_lower.contains("grass") || prompt_lower.contains("green") {
+        (0.8, 0.0, [0.2, 0.6, 0.15], false)
+    } else if prompt_lower.contains("dirt") || prompt_lower.contains("earth") || prompt_lower.contains("mud") {
+        (0.85, 0.0, [0.45, 0.3, 0.15], false)
+    } else if prompt_lower.contains("water") || prompt_lower.contains("ocean") || prompt_lower.contains("sea") {
+        (0.1, 0.0, [0.0, 0.3, 0.7], false)
+    } else if prompt_lower.contains("lava") || prompt_lower.contains("magma") {
+        (0.6, 0.0, [1.0, 0.3, 0.0], true)
+    } else if prompt_lower.contains("ice") || prompt_lower.contains("snow") || prompt_lower.contains("frost") {
+        (0.15, 0.0, [0.8, 0.9, 1.0], false)
+    } else if prompt_lower.contains("neon") || prompt_lower.contains("glow") {
+        (0.3, 0.0, [0.2, 1.0, 0.5], true)
+    } else if prompt_lower.contains("plastic") || prompt_lower.contains("rubber") {
+        (0.5, 0.0, [0.8, 0.2, 0.2], false)
+    } else if prompt_lower.contains("concrete") || prompt_lower.contains("cement") {
+        (0.9, 0.0, [0.6, 0.6, 0.58], false)
+    } else if prompt_lower.contains("brick") {
+        (0.8, 0.0, [0.7, 0.25, 0.15], false)
+    } else if prompt_lower.contains("clay") || prompt_lower.contains("ceramic") {
+        (0.6, 0.0, [0.75, 0.55, 0.35], false)
+    } else if prompt_lower.contains("diamond") || prompt_lower.contains("gem") {
+        (0.05, 0.2, [0.6, 0.85, 1.0], false)
+    } else if prompt_lower.contains("obsidian") {
+        (0.1, 0.0, [0.05, 0.05, 0.1], false)
+    } else if prompt_lower.contains("polished") {
+        (0.1, 0.5, [0.7, 0.7, 0.7], false)
+    } else if prompt_lower.contains("rough") || prompt_lower.contains("matte") {
+        (0.9, 0.0, [0.5, 0.5, 0.5], false)
+    } else {
+        // Default: medium grey, non-metallic
+        (0.5, 0.0, [0.5, 0.5, 0.5], false)
+    };
+
+    // Apply modifiers
+    let roughness: f32 = if prompt_lower.contains("polished") || prompt_lower.contains("smooth") || prompt_lower.contains("glossy") {
+        (roughness * 0.3_f32).max(0.02_f32)
+    } else if prompt_lower.contains("rough") || prompt_lower.contains("weathered") || prompt_lower.contains("worn") {
+        (roughness + 0.3_f32).min(1.0_f32)
+    } else {
+        roughness
+    };
+
+    (roughness, metallic, color, emissive)
+}
+
+fn execute_create_material(
+    world: &mut World,
+    name: String,
+    color: Option<[f32; 3]>,
+    roughness: Option<f32>,
+    metallic: Option<f32>,
+    emissive: Option<bool>,
+    transparent: Option<bool>,
+    hardness: Option<f32>,
+    ai_prompt: Option<String>,
+) -> EngineResponse {
+    // If ai_prompt is provided, generate properties from it
+    let (final_roughness, final_metallic, final_color, final_emissive) = if let Some(ref prompt) = ai_prompt {
+        let (r, m, c, e) = generate_material_from_prompt(prompt);
+        (roughness.unwrap_or(r), metallic.unwrap_or(m), color.unwrap_or(c), emissive.unwrap_or(e))
+    } else {
+        (roughness.unwrap_or(0.5), metallic.unwrap_or(0.0), color.unwrap_or([0.5, 0.5, 0.5]), emissive.unwrap_or(false))
+    };
+
+    match update_voxel_world_state(world, |state| {
+        let next_id = state
+            .settings
+            .materials
+            .iter()
+            .map(|m| m.id.0)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        state.settings.materials.push(VoxelMaterial {
+            id: VoxelMaterialId(next_id),
+            name: name.clone(),
+            color: final_color,
+            hardness: hardness.unwrap_or(5.0),
+            rarity: 1.0,
+            emissive: final_emissive,
+            transparent: transparent.unwrap_or(false),
+            roughness: final_roughness,
+            metallic: final_metallic,
+            texture_scale: 1.0,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            detail_fade_start: 32.0,
+            detail_fade_end: 64.0,
+        });
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => EngineResponse::success(serde_json::json!({
+            "status": "material_created",
+            "name": name,
+            "color": final_color,
+            "roughness": final_roughness,
+            "metallic": final_metallic,
+            "emissive": final_emissive,
+            "ai_prompt": ai_prompt,
+            "material_count": state.settings.materials.len(),
+        })),
+        Err(err) => err,
+    }
+}
+
+fn execute_edit_material(
+    world: &mut World,
+    name: String,
+    color: Option<[f32; 3]>,
+    roughness: Option<f32>,
+    metallic: Option<f32>,
+) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        if let Some(mat) = state.settings.materials.iter_mut().find(|m| m.name == name) {
+            if let Some(c) = color { mat.color = c; }
+            if let Some(r) = roughness { mat.roughness = r; }
+            if let Some(m) = metallic { mat.metallic = m; }
+        }
+        state.regeneration_count += 1;
+    }) {
+        Ok(state) => {
+            if state.settings.materials.iter().any(|m| m.name == name) {
+                EngineResponse::success(serde_json::json!({
+                    "status": "material_edited",
+                    "name": name,
+                }))
+            } else {
+                EngineResponse::error_with_suggestion(
+                    "MATERIAL_NOT_FOUND",
+                    format!("No material named '{}'", name),
+                    "Use forge_get_materials to see available materials, or forge_create_material to create one.",
+                )
+            }
+        }
+        Err(err) => err,
+    }
+}
+
+fn execute_delete_material(world: &mut World, name: String) -> EngineResponse {
+    match update_voxel_world_state(world, |state| {
+        let before = state.settings.materials.len();
+        state.settings.materials.retain(|m| m.name != name);
+        if state.settings.materials.len() < before {
+            state.regeneration_count += 1;
+        }
+    }) {
+        Ok(state) => {
+            if state.settings.materials.iter().any(|m| m.name == name) {
+                EngineResponse::error("MATERIAL_NOT_FOUND", format!("No material named '{}'", name))
+            } else {
+                EngineResponse::success(serde_json::json!({
+                    "status": "material_deleted",
+                    "name": name,
+                    "remaining_count": state.settings.materials.len(),
+                }))
+            }
+        }
+        Err(err) => err,
+    }
+}
+
+// ── Renderer Settings ──
+
+fn execute_get_renderer_settings(world: &mut World) -> EngineResponse {
+    let voxel_state = load_voxel_world_state(world).ok();
+    let meshing_mode = voxel_state.as_ref().map(|s| format!("{:?}", s.settings.meshing_mode));
+    let smoothness = voxel_state.as_ref().map(|s| s.settings.smoothness);
+    let physics_enabled = voxel_state.as_ref().map(|s| s.settings.physics.enabled);
+
+    EngineResponse::success(serde_json::json!({
+        "meshing_mode": meshing_mode,
+        "smoothness": smoothness,
+        "physics_enabled": physics_enabled,
+        "note": "Renderer settings like shadow_resolution, TAA, bloom are GPU-side and not yet ECS-accessible. Use forge_set_renderer_settings to change supported properties.",
+    }))
+}
+
+fn execute_set_renderer_settings(world: &mut World, data: serde_json::Value) -> EngineResponse {
+    let mut changes = Vec::new();
+
+    // If meshing mode or smoothness is set, update voxel settings
+    if data.get("meshing_mode").is_some() || data.get("smoothness").is_some() {
+        let mode = data.get("meshing_mode").and_then(|v| v.as_str()).unwrap_or("");
+        let smoothness = data.get("smoothness").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+
+        if !mode.is_empty() || data.get("smoothness").is_some() {
+            let result = update_voxel_world_state(world, |state| {
+                if !mode.is_empty() {
+                    state.settings.meshing_mode = match mode.to_ascii_lowercase().as_str() {
+                        "blocky" => MeshingMode::Blocky,
+                        "marching_cubes" | "marching cubes" | "surface_nets" | "surface nets" => MeshingMode::MarchingCubes,
+                        _ => state.settings.meshing_mode,
+                    };
+                    changes.push(format!("meshing_mode={}", mode));
+                }
+                if data.get("smoothness").is_some() {
+                    state.settings.smoothness = smoothness.clamp(0.0, 1.0);
+                    changes.push(format!("smoothness={}", smoothness));
+                }
+                state.regeneration_count += 1;
+            });
+            if let Err(err) = result {
+                return err;
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        changes.push("no supported settings changed".to_string());
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "renderer_settings_updated",
+        "changes": changes,
+    }))
+}
+
+// ── Entity Placement / Transform ──
+
+fn execute_place_entity(
+    world: &mut World,
+    name: String,
+    position: [f32; 3],
+    mesh: Option<String>,
+    material: Option<String>,
+    components: Option<serde_json::Value>,
+) -> EngineResponse {
+    let entity = world.spawn(EntityName(name.clone()));
+    world.insert(
+        entity,
+        Transform::from_translation(Vec3::new(position[0], position[1], position[2])),
+    );
+
+    let mesh_name = mesh.unwrap_or_else(|| "cube".to_string());
+    let mut mr = MeshRenderer::new(&mesh_name);
+    mr.material = material.clone();
+    world.insert(entity, mr);
+
+    // Parse optional additional components
+    let mut added_components = vec!["Transform".to_string(), "MeshRenderer".to_string()];
+    if let Some(comps) = components {
+        if let Some(obj) = comps.as_object() {
+            for (comp_type, comp_data) in obj {
+                match comp_type.as_str() {
+                    "RigidBody" => {
+                        let bt = comp_data.get("body_type").and_then(|v| v.as_str()).unwrap_or("Dynamic");
+                        let body_type = match bt {
+                            "Fixed" | "fixed" | "Static" | "static" => RigidBodyType::Fixed,
+                            "KinematicPositionBased" => RigidBodyType::KinematicPositionBased,
+                            "KinematicVelocityBased" => RigidBodyType::KinematicVelocityBased,
+                            _ => RigidBodyType::Dynamic,
+                        };
+                        let mass = comp_data.get("mass").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                        world.insert(entity, RigidBody { body_type, mass, ..Default::default() });
+                        added_components.push("RigidBody".to_string());
+                    }
+                    "Collider" => {
+                        let shape = match comp_data.get("shape").and_then(|v| v.as_str()).unwrap_or("Box") {
+                            "Ball" => ColliderShape::Ball {
+                                radius: comp_data.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                            },
+                            "Capsule" => ColliderShape::Capsule {
+                                half_height: comp_data.get("half_height").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32,
+                                radius: comp_data.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.3) as f32,
+                            },
+                            _ => ColliderShape::Box {
+                                half_extents: Vec3::splat(comp_data.get("half_extent").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32),
+                            },
+                        };
+                        world.insert(entity, Collider { shape, ..Default::default() });
+                        added_components.push("Collider".to_string());
+                    }
+                    "PointLight" => {
+                        let mut pl = PointLight::default();
+                        if let Some(i) = comp_data.get("intensity").and_then(|v| v.as_f64()) { pl.intensity = i as f32; }
+                        if let Some(r) = comp_data.get("range").and_then(|v| v.as_f64()) { pl.range = r as f32; }
+                        world.insert(entity, pl);
+                        added_components.push("PointLight".to_string());
+                    }
+                    "DirectionalLight" => {
+                        let mut dl = DirectionalLight::default();
+                        if let Some(i) = comp_data.get("intensity").and_then(|v| v.as_f64()) { dl.intensity = i as f32; }
+                        world.insert(entity, dl);
+                        added_components.push("DirectionalLight".to_string());
+                    }
+                    _ => {} // Ignore unknown components
+                }
+            }
+        }
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "entity_placed",
+        "entity_id": entity.index(),
+        "name": name,
+        "position": position,
+        "mesh": mesh_name,
+        "material": material,
+        "components": added_components,
+    }))
+}
+
+fn execute_move_entity(world: &mut World, name: &str, position: [f32; 3]) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    if let Some(t) = world.get_mut::<Transform>(entity) {
+        t.translation = Vec3::new(position[0], position[1], position[2]);
+        EngineResponse::success(serde_json::json!({
+            "status": "entity_moved",
+            "name": name,
+            "position": position,
+        }))
+    } else {
+        world.insert(entity, Transform::from_translation(Vec3::new(position[0], position[1], position[2])));
+        EngineResponse::success(serde_json::json!({
+            "status": "entity_moved",
+            "name": name,
+            "position": position,
+            "note": "Transform component was added",
+        }))
+    }
+}
+
+fn execute_rotate_entity(world: &mut World, name: &str, rotation: [f32; 3]) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    let quat = Quat::from_euler(
+        glam::EulerRot::XYZ,
+        rotation[0].to_radians(),
+        rotation[1].to_radians(),
+        rotation[2].to_radians(),
+    );
+
+    if let Some(t) = world.get_mut::<Transform>(entity) {
+        t.rotation = quat;
+    } else {
+        let mut t = Transform::default();
+        t.rotation = quat;
+        world.insert(entity, t);
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "entity_rotated",
+        "name": name,
+        "rotation_degrees": rotation,
+    }))
+}
+
+fn execute_scale_entity(world: &mut World, name: &str, scale: [f32; 3]) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    if let Some(t) = world.get_mut::<Transform>(entity) {
+        t.scale = Vec3::new(scale[0], scale[1], scale[2]);
+    } else {
+        let mut t = Transform::default();
+        t.scale = Vec3::new(scale[0], scale[1], scale[2]);
+        world.insert(entity, t);
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "entity_scaled",
+        "name": name,
+        "scale": scale,
+    }))
+}
+
+fn execute_duplicate_entity(
+    world: &mut World,
+    name: &str,
+    new_name: Option<String>,
+) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    let dup_name = new_name.unwrap_or_else(|| format!("{}_copy", name));
+    let new_entity = world.spawn(EntityName(dup_name.clone()));
+
+    // Copy components that exist on the original
+    if let Some(t) = world.get::<Transform>(entity).copied() {
+        world.insert(new_entity, t);
+    }
+    if let Some(mr) = world.get::<MeshRenderer>(entity).cloned() {
+        world.insert(new_entity, mr);
+    }
+    if let Some(cam) = world.get::<Camera>(entity).cloned() {
+        world.insert(new_entity, cam);
+    }
+    if let Some(dl) = world.get::<DirectionalLight>(entity).cloned() {
+        world.insert(new_entity, dl);
+    }
+    if let Some(pl) = world.get::<PointLight>(entity).cloned() {
+        world.insert(new_entity, pl);
+    }
+    if let Some(sl) = world.get::<SpotLight>(entity).cloned() {
+        world.insert(new_entity, sl);
+    }
+    if let Some(rb) = world.get::<RigidBody>(entity).cloned() {
+        world.insert(new_entity, rb);
+    }
+    if let Some(col) = world.get::<Collider>(entity).cloned() {
+        world.insert(new_entity, col);
+    }
+    if let Some(cc) = world.get::<CharacterController>(entity).cloned() {
+        world.insert(new_entity, cc);
+    }
+    if let Some(script) = world.get::<Script>(entity).cloned() {
+        world.insert(new_entity, script);
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "status": "entity_duplicated",
+        "original": name,
+        "new_name": dup_name,
+        "new_entity_id": new_entity.index(),
+    }))
+}
+
+// ── Selection ──
+
+/// A resource stored in the World to track the MCP-selected entity.
+/// This mirrors what the editor's SelectionState does, but from the MCP side.
+#[derive(Debug, Clone)]
+pub struct McpSelection {
+    pub selected: Vec<Entity>,
+}
+
+fn execute_select_entity(world: &mut World, name: &str) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    world.insert_resource(McpSelection {
+        selected: vec![entity],
+    });
+
+    EngineResponse::success(serde_json::json!({
+        "status": "entity_selected",
+        "name": name,
+        "entity_id": entity.index(),
+    }))
+}
+
+fn execute_get_selection(world: &World) -> EngineResponse {
+    match world.resource::<McpSelection>() {
+        Some(sel) => {
+            let entities: Vec<serde_json::Value> = sel
+                .selected
+                .iter()
+                .map(|&entity| {
+                    let name = world
+                        .get::<EntityName>(entity)
+                        .map(|n| n.0.clone())
+                        .unwrap_or_else(|| format!("entity_{}", entity.index()));
+                    serde_json::json!({
+                        "entity_id": entity.index(),
+                        "name": name,
+                    })
+                })
+                .collect();
+            EngineResponse::success(serde_json::json!({
+                "selected": entities,
+                "count": entities.len(),
+            }))
+        }
+        None => EngineResponse::success(serde_json::json!({
+            "selected": [],
+            "count": 0,
+        })),
+    }
+}
+
+fn execute_clear_selection(world: &mut World) -> EngineResponse {
+    world.insert_resource(McpSelection {
+        selected: Vec::new(),
+    });
+    EngineResponse::success(serde_json::json!({"status": "selection_cleared"}))
+}
+
+// ── Scene Info ──
+
+fn execute_get_entity_info(world: &World, name: &str) -> EngineResponse {
+    let entity = match find_entity_by_name(world, name) {
+        Ok(e) => e,
+        Err(resp) => return resp,
+    };
+
+    let mut components = serde_json::Map::new();
+
+    if let Some(t) = world.get::<Transform>(entity) {
+        components.insert("Transform".to_string(), serde_json::json!({
+            "position": [t.translation.x, t.translation.y, t.translation.z],
+            "rotation": [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w],
+            "scale": [t.scale.x, t.scale.y, t.scale.z],
+        }));
+    }
+    if let Some(mr) = world.get::<MeshRenderer>(entity) {
+        components.insert("MeshRenderer".to_string(), serde_json::json!({
+            "mesh": mr.mesh,
+            "material": mr.material,
+        }));
+    }
+    if let Some(cam) = world.get::<Camera>(entity) {
+        components.insert("Camera".to_string(), serde_json::json!({
+            "is_active": cam.is_active,
+            "clear_color": cam.clear_color,
+        }));
+    }
+    if let Some(dl) = world.get::<DirectionalLight>(entity) {
+        components.insert("DirectionalLight".to_string(), serde_json::json!({
+            "color": dl.color,
+            "intensity": dl.intensity,
+            "shadows": dl.shadows,
+        }));
+    }
+    if let Some(pl) = world.get::<PointLight>(entity) {
+        components.insert("PointLight".to_string(), serde_json::json!({
+            "color": pl.color,
+            "intensity": pl.intensity,
+            "range": pl.range,
+        }));
+    }
+    if let Some(sl) = world.get::<SpotLight>(entity) {
+        components.insert("SpotLight".to_string(), serde_json::json!({
+            "color": sl.color,
+            "intensity": sl.intensity,
+            "range": sl.range,
+            "inner_angle": sl.inner_angle,
+            "outer_angle": sl.outer_angle,
+        }));
+    }
+    if let Some(rb) = world.get::<RigidBody>(entity) {
+        components.insert("RigidBody".to_string(), serde_json::json!({
+            "body_type": format!("{:?}", rb.body_type),
+            "mass": rb.mass,
+            "linear_damping": rb.linear_damping,
+            "angular_damping": rb.angular_damping,
+            "gravity_scale": rb.gravity_scale,
+        }));
+    }
+    if let Some(col) = world.get::<Collider>(entity) {
+        let shape_json = match &col.shape {
+            ColliderShape::Ball { radius } => serde_json::json!({"type": "Ball", "radius": radius}),
+            ColliderShape::Box { half_extents } => serde_json::json!({"type": "Box", "half_extents": [half_extents.x, half_extents.y, half_extents.z]}),
+            ColliderShape::Capsule { half_height, radius } => serde_json::json!({"type": "Capsule", "half_height": half_height, "radius": radius}),
+            ColliderShape::Cylinder { half_height, radius } => serde_json::json!({"type": "Cylinder", "half_height": half_height, "radius": radius}),
+        };
+        components.insert("Collider".to_string(), serde_json::json!({
+            "shape": shape_json,
+            "friction": col.friction,
+            "restitution": col.restitution,
+            "is_sensor": col.is_sensor,
+        }));
+    }
+    if let Some(cc) = world.get::<CharacterController>(entity) {
+        components.insert("CharacterController".to_string(), serde_json::json!({
+            "move_speed": cc.move_speed,
+            "sprint_multiplier": cc.sprint_multiplier,
+            "jump_force": cc.jump_force,
+            "air_control": cc.air_control,
+            "camera_mode": format!("{:?}", cc.camera_mode),
+        }));
+    }
+    if let Some(script) = world.get::<Script>(entity) {
+        components.insert("Script".to_string(), serde_json::json!({
+            "path": script.path,
+        }));
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "entity_id": entity.index(),
+        "name": name,
+        "components": components,
+        "component_count": components.len(),
+    }))
+}
+
+fn execute_find_entities_by_type(world: &World, component: &str) -> EngineResponse {
+    let mut results: Vec<serde_json::Value> = Vec::new();
+
+    // We need to query for each component type separately since our ECS doesn't support
+    // dynamic component queries. We'll iterate over all named entities and check.
+    let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+    let all_entities: Vec<(Entity, String)> = query
+        .collect(world)
+        .into_iter()
+        .map(|(e, n)| (e, n.0.clone()))
+        .collect();
+
+    for (entity, name) in &all_entities {
+        let has_component = match component {
+            "Transform" => world.get::<Transform>(*entity).is_some(),
+            "Camera" => world.get::<Camera>(*entity).is_some(),
+            "MeshRenderer" => world.get::<MeshRenderer>(*entity).is_some(),
+            "DirectionalLight" => world.get::<DirectionalLight>(*entity).is_some(),
+            "PointLight" => world.get::<PointLight>(*entity).is_some(),
+            "SpotLight" => world.get::<SpotLight>(*entity).is_some(),
+            "RigidBody" => world.get::<RigidBody>(*entity).is_some(),
+            "Collider" => world.get::<Collider>(*entity).is_some(),
+            "CharacterController" => world.get::<CharacterController>(*entity).is_some(),
+            "Script" => world.get::<Script>(*entity).is_some(),
+            _ => {
+                return EngineResponse::error_with_suggestion(
+                    "UNKNOWN_COMPONENT",
+                    format!("Unknown component type: '{}'", component),
+                    "Valid types: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script",
+                );
+            }
+        };
+
+        if has_component {
+            results.push(serde_json::json!({
+                "entity_id": entity.index(),
+                "name": name,
+            }));
+        }
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "component": component,
+        "entities": results,
+        "count": results.len(),
     }))
 }
 
