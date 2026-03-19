@@ -9,6 +9,7 @@
 //! - **Panel stubs**: Rendering stubs for each editor panel
 
 pub mod command;
+pub mod component_cards;
 pub mod editor_app;
 pub mod editor_mode;
 pub mod hot_reload;

@@ -1,0 +1,54 @@
+//! MeshRenderer component card (removable).
+
+use crate::component_cards::{card_body, card_header, CardAction};
+use crate::theme::COMP_MESH;
+use forge_ecs::{Entity, World};
+use forge_renderer::MeshRenderer;
+
+/// Render the MeshRenderer component card for the given entity.
+pub fn mesh_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+    if !world.has::<MeshRenderer>(entity) {
+        return;
+    }
+
+    // Read current values
+    let mut mesh_name = String::new();
+    let mut mat_name = String::new();
+    if let Some(mr) = world.get::<MeshRenderer>(entity) {
+        mesh_name = mr.mesh.clone();
+        mat_name = mr.material.clone().unwrap_or_default();
+    }
+
+    let (is_open, action) = card_header(ui, "card_mesh", "MeshRenderer", COMP_MESH, true);
+
+    if is_open {
+        let mut mesh_changed = false;
+        card_body(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Mesh");
+                mesh_changed |= ui.text_edit_singleline(&mut mesh_name).changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Material");
+                mesh_changed |= ui.text_edit_singleline(&mut mat_name).changed();
+            });
+        });
+
+        if mesh_changed {
+            if let Some(mr) = world.get_mut::<MeshRenderer>(entity) {
+                mr.mesh = mesh_name;
+                mr.material = if mat_name.is_empty() {
+                    None
+                } else {
+                    Some(mat_name)
+                };
+            }
+        }
+    }
+
+    if action == CardAction::Remove {
+        world.remove::<MeshRenderer>(entity);
+    }
+
+    ui.add_space(4.0);
+}
