@@ -4048,6 +4048,72 @@ fn intersect_ray_with_plane(
     Some(ray.point_at(t))
 }
 
+/// Raycast against all voxel chunk meshes and return the closest hit point.
+fn raycast_voxel_chunks(
+    ray: &forge_renderer::Ray,
+    chunk_meshes: &std::collections::HashMap<glam::IVec3, forge_terrain::voxel::chunk::ChunkMesh>,
+) -> Option<glam::Vec3> {
+    let mut best_t: f32 = f32::MAX;
+    let mut best_hit: Option<glam::Vec3> = None;
+
+    for (_chunk_pos, mesh) in chunk_meshes {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        // Iterate triangles
+        let mut i = 0;
+        while i + 2 < mesh.indices.len() {
+            let i0 = mesh.indices[i] as usize;
+            let i1 = mesh.indices[i + 1] as usize;
+            let i2 = mesh.indices[i + 2] as usize;
+            if i0 < mesh.vertices.len() && i1 < mesh.vertices.len() && i2 < mesh.vertices.len() {
+                let v0 = glam::Vec3::from(mesh.vertices[i0].position);
+                let v1 = glam::Vec3::from(mesh.vertices[i1].position);
+                let v2 = glam::Vec3::from(mesh.vertices[i2].position);
+
+                // Möller–Trumbore ray-triangle intersection
+                if let Some(t) = ray_triangle_hit(ray, v0, v1, v2) {
+                    if t > 0.0 && t < best_t {
+                        best_t = t;
+                        best_hit = Some(ray.point_at(t));
+                    }
+                }
+            }
+            i += 3;
+        }
+    }
+    best_hit
+}
+
+/// Möller–Trumbore ray-triangle intersection. Returns t or None.
+fn ray_triangle_hit(
+    ray: &forge_renderer::Ray,
+    v0: glam::Vec3,
+    v1: glam::Vec3,
+    v2: glam::Vec3,
+) -> Option<f32> {
+    let edge1 = v1 - v0;
+    let edge2 = v2 - v0;
+    let h = ray.direction.cross(edge2);
+    let a = edge1.dot(h);
+    if a.abs() < 1e-7 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = ray.origin - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(edge1);
+    let v = f * ray.direction.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * edge2.dot(q);
+    if t > 1e-5 { Some(t) } else { None }
+}
+
 fn rotation_drag_vector(
     ray: &forge_renderer::Ray,
     transform: &Transform,
@@ -5233,18 +5299,31 @@ impl App {
                             rect.width().max(1.0),
                             rect.height().max(1.0),
                         );
-                        // Try existing geometry first (meshes/terrain).
-                        if let Some((_entity, _dist, hit_point)) =
-                            pick_entity(&ray, &self.world)
-                        {
-                            Some(hit_point)
-                        } else {
-                            // Fall back to ground plane intersection (Y=0).
-                            intersect_ray_with_plane(
-                                &ray,
-                                glam::Vec3::ZERO,
-                                glam::Vec3::Y,
-                            )
+                        // Try existing entity meshes first.
+                        let entity_hit = pick_entity(&ray, &self.world).map(|h| h.2);
+                        // Then try voxel terrain chunk meshes.
+                        let voxel_hit = self
+                            .world
+                            .resource::<forge_editor::editor_app::VoxelWorldResource>()
+                            .and_then(|voxel_res| {
+                                raycast_voxel_chunks(&ray, &voxel_res.chunk_meshes)
+                            });
+                        // Pick the closest hit.
+                        match (entity_hit, voxel_hit) {
+                            (Some(eh), Some(vh)) => {
+                                let de = (eh - ray.origin).length_squared();
+                                let dv = (vh - ray.origin).length_squared();
+                                Some(if de < dv { eh } else { vh })
+                            }
+                            (Some(h), None) | (None, Some(h)) => Some(h),
+                            (None, None) => {
+                                // Fall back to ground plane (Y=0).
+                                intersect_ray_with_plane(
+                                    &ray,
+                                    glam::Vec3::ZERO,
+                                    glam::Vec3::Y,
+                                )
+                            }
                         }
                     });
                     if let Some(drag) = &mut self.ed.placement_drag {
