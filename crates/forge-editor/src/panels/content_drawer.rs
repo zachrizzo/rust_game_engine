@@ -145,7 +145,7 @@ impl ContentFilter {
     }
 }
 
-/// A cached material entry for the Materials view.
+/// A cached material entry for the Materials view (used by material_picker widget).
 pub struct MaterialDisplayEntry {
     pub name: String,
     pub color: [f32; 3],
@@ -153,6 +153,27 @@ pub struct MaterialDisplayEntry {
     pub metallic: f32,
     pub emissive: bool,
     pub id: u16,
+}
+
+/// Full editable material entry for the material editor panel.
+pub struct MaterialEditEntry {
+    pub name: String,
+    pub color: [f32; 3],
+    pub hardness: f32,
+    pub rarity: f32,
+    pub emissive: bool,
+    pub transparent: bool,
+    pub albedo_texture: String,
+    pub normal_texture: String,
+    pub roughness_metallic_texture: String,
+    pub texture_scale: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub detail_fade_start: f32,
+    pub detail_fade_end: f32,
+    pub id: u16,
+    /// Set to true when any field was modified this frame.
+    pub dirty: bool,
 }
 
 /// A bottom panel that lets the user browse project assets and materials.
@@ -173,8 +194,12 @@ pub struct ContentDrawer {
     pub needs_refresh: bool,
     /// Active type filter.
     pub active_filter: ContentFilter,
-    /// Cached material entries (synced from VoxelWorldSettings).
+    /// Cached material entries (synced from VoxelWorldSettings) — display-only subset.
     pub material_entries: Vec<MaterialDisplayEntry>,
+    /// Index of the currently selected material for editing (None = no selection).
+    pub selected_material: Option<usize>,
+    /// Full editable material entries for the material editor panel.
+    pub edit_entries: Vec<MaterialEditEntry>,
 }
 
 impl Default for ContentDrawer {
@@ -189,6 +214,8 @@ impl Default for ContentDrawer {
             needs_refresh: true,
             active_filter: ContentFilter::All,
             material_entries: Vec::new(),
+            selected_material: None,
+            edit_entries: Vec::new(),
         }
     }
 }
@@ -219,6 +246,62 @@ impl ContentDrawer {
                 })
                 .collect();
         }
+
+        // Rebuild edit entries if count changed. Don't overwrite dirty entries.
+        let any_dirty = self.edit_entries.iter().any(|e| e.dirty);
+        if self.edit_entries.len() != materials.len() && !any_dirty {
+            self.edit_entries = materials
+                .iter()
+                .map(|m| MaterialEditEntry {
+                    name: m.name.clone(),
+                    color: m.color,
+                    hardness: m.hardness,
+                    rarity: m.rarity,
+                    emissive: m.emissive,
+                    transparent: m.transparent,
+                    albedo_texture: m.albedo_texture.clone().unwrap_or_default(),
+                    normal_texture: m.normal_texture.clone().unwrap_or_default(),
+                    roughness_metallic_texture: m
+                        .roughness_metallic_texture
+                        .clone()
+                        .unwrap_or_default(),
+                    texture_scale: m.texture_scale,
+                    roughness: m.roughness,
+                    metallic: m.metallic,
+                    detail_fade_start: m.detail_fade_start,
+                    detail_fade_end: m.detail_fade_end,
+                    id: m.id.0,
+                    dirty: false,
+                })
+                .collect();
+        }
+        // Keep selected_material in range
+        if let Some(sel) = self.selected_material {
+            if sel >= self.edit_entries.len() {
+                self.selected_material = None;
+            }
+        }
+    }
+
+    /// Returns indices of edited materials that are dirty, consuming the dirty flags.
+    /// Also syncs dirty edits back to the display entries.
+    pub fn take_dirty_material_indices(&mut self) -> Vec<usize> {
+        let mut dirty_indices = Vec::new();
+        for (i, entry) in self.edit_entries.iter_mut().enumerate() {
+            if entry.dirty {
+                entry.dirty = false;
+                dirty_indices.push(i);
+                // Also update the display entries to keep them in sync.
+                if let Some(display) = self.material_entries.get_mut(i) {
+                    display.name = entry.name.clone();
+                    display.color = entry.color;
+                    display.roughness = entry.roughness;
+                    display.metallic = entry.metallic;
+                    display.emissive = entry.emissive;
+                }
+            }
+        }
+        dirty_indices
     }
 
     /// Render the content drawer as a proper bottom panel (called when expanded).
@@ -288,9 +371,39 @@ impl ContentDrawer {
         }
     }
 
-    /// Render the materials grid view.
-    fn materials_view(&self, ui: &mut egui::Ui) {
+    /// Render the materials grid view, optionally with an editor panel on the right.
+    fn materials_view(&mut self, ui: &mut egui::Ui) {
+        let has_selection = self.selected_material.is_some();
+        let available = ui.available_rect_before_wrap();
+        let editor_width = if has_selection { 280.0 } else { 0.0 };
+        let grid_width = (available.width() - editor_width - if has_selection { 8.0 } else { 0.0 })
+            .max(100.0);
+
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(grid_width, available.height()),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    self.materials_grid(ui);
+                },
+            );
+            if has_selection {
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(editor_width, available.height()),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        self.material_editor(ui);
+                    },
+                );
+            }
+        });
+    }
+
+    /// Render the clickable material swatch grid.
+    fn materials_grid(&mut self, ui: &mut egui::Ui) {
         let filter = self.search_filter.to_lowercase();
+        let selected = self.selected_material;
 
         egui::ScrollArea::vertical()
             .id_salt("content_materials_scroll")
@@ -301,9 +414,10 @@ impl ContentDrawer {
                 let spacing: f32 = 6.0;
                 let cols = ((available_width / (card_w + spacing)) as usize).max(1);
                 let mut col = 0;
+                let mut clicked_index: Option<usize> = None;
 
                 ui.horizontal_wrapped(|ui| {
-                    for mat in &self.material_entries {
+                    for (index, mat) in self.material_entries.iter().enumerate() {
                         if !filter.is_empty()
                             && !mat.name.to_lowercase().contains(&filter)
                         {
@@ -316,21 +430,31 @@ impl ContentDrawer {
                             (mat.color[2] * 255.0) as u8,
                         );
 
-                        ui.vertical(|ui| {
-                            // Color swatch (large)
-                            let (rect, _) = ui.allocate_exact_size(
+                        let is_selected = selected == Some(index);
+
+                        let response = ui.vertical(|ui| {
+                            // Color swatch (large) — clickable
+                            let (rect, resp) = ui.allocate_exact_size(
                                 egui::vec2(card_w, 50.0),
-                                egui::Sense::hover(),
+                                egui::Sense::click(),
                             );
                             ui.painter().rect_filled(
                                 rect,
                                 egui::CornerRadius::same(CARD_RADIUS),
                                 color,
                             );
+
+                            // Border: accent if selected, normal otherwise
+                            let border_color = if is_selected {
+                                crate::theme::ACCENT
+                            } else {
+                                BORDER
+                            };
+                            let border_width = if is_selected { 2.0 } else { 1.0 };
                             ui.painter().rect_stroke(
                                 rect,
                                 egui::CornerRadius::same(CARD_RADIUS),
-                                egui::Stroke::new(1.0, BORDER),
+                                egui::Stroke::new(border_width, border_color),
                                 egui::StrokeKind::Inside,
                             );
 
@@ -363,7 +487,13 @@ impl ContentDrawer {
                                     .size(10.0)
                                     .color(TEXT_PRIMARY),
                             );
+
+                            resp
                         });
+
+                        if response.inner.clicked() {
+                            clicked_index = Some(index);
+                        }
 
                         col += 1;
                         if col >= cols {
@@ -378,6 +508,368 @@ impl ContentDrawer {
                         "No materials. Generate terrain or add materials in Landscape mode.",
                     );
                 }
+
+                // Apply click after iteration to avoid borrow issues
+                if let Some(idx) = clicked_index {
+                    if self.selected_material == Some(idx) {
+                        // Clicking the already-selected material deselects it
+                        self.selected_material = None;
+                    } else {
+                        self.selected_material = Some(idx);
+                    }
+                }
+            });
+    }
+
+    /// Render the material property editor for the selected material.
+    fn material_editor(&mut self, ui: &mut egui::Ui) {
+        let idx = match self.selected_material {
+            Some(i) if i < self.edit_entries.len() => i,
+            _ => {
+                ui.colored_label(TEXT_SECONDARY, "No material selected.");
+                return;
+            }
+        };
+
+        egui::ScrollArea::vertical()
+            .id_salt("material_editor_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                // Close button
+                ui.horizontal(|ui| {
+                    ui.strong(
+                        egui::RichText::new("Material Editor")
+                            .color(TEXT_PRIMARY)
+                            .size(12.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("X").clicked() {
+                            self.selected_material = None;
+                        }
+                    });
+                });
+                ui.separator();
+
+                // We need to work with the entry via index to satisfy the borrow checker.
+                let entry = &mut self.edit_entries[idx];
+
+                // Header: editable name
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Name")
+                            .size(10.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut entry.name)
+                                .desired_width(180.0)
+                                .id(egui::Id::new("mat_editor_name")),
+                        )
+                        .changed()
+                    {
+                        entry.dirty = true;
+                    }
+                });
+
+                ui.add_space(4.0);
+
+                // Large color swatch preview
+                let preview_color = egui::Color32::from_rgb(
+                    (entry.color[0] * 255.0) as u8,
+                    (entry.color[1] * 255.0) as u8,
+                    (entry.color[2] * 255.0) as u8,
+                );
+                let (preview_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width().min(260.0), 40.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    preview_rect,
+                    egui::CornerRadius::same(CARD_RADIUS),
+                    preview_color,
+                );
+                ui.painter().rect_stroke(
+                    preview_rect,
+                    egui::CornerRadius::same(CARD_RADIUS),
+                    egui::Stroke::new(1.0, BORDER),
+                    egui::StrokeKind::Inside,
+                );
+
+                ui.add_space(4.0);
+
+                // Color editor
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Color")
+                            .size(10.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                    if ui
+                        .color_edit_button_rgb(&mut entry.color)
+                        .changed()
+                    {
+                        entry.dirty = true;
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                // ── Properties section ──
+                ui.label(
+                    egui::RichText::new("Properties")
+                        .size(11.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.separator();
+
+                egui::Grid::new("mat_editor_props")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Hardness")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut entry.hardness)
+                                    .range(0.0..=10.0)
+                                    .speed(0.05),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Rarity")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut entry.rarity, 0.0..=1.0))
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Emissive")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui.checkbox(&mut entry.emissive, "").changed() {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Transparent")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui.checkbox(&mut entry.transparent, "").changed() {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+
+                // ── PBR section ──
+                ui.label(
+                    egui::RichText::new("PBR")
+                        .size(11.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.separator();
+
+                egui::Grid::new("mat_editor_pbr")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Roughness")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut entry.roughness, 0.0..=1.0))
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Metallic")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut entry.metallic, 0.0..=1.0))
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Texture Scale")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut entry.texture_scale)
+                                    .range(0.01..=10.0)
+                                    .speed(0.01),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+
+                // ── Textures section ──
+                ui.label(
+                    egui::RichText::new("Textures")
+                        .size(11.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.separator();
+
+                egui::Grid::new("mat_editor_textures")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Albedo")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut entry.albedo_texture)
+                                    .desired_width(160.0)
+                                    .hint_text("(none)")
+                                    .id(egui::Id::new("mat_editor_albedo_tex")),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Normal")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut entry.normal_texture)
+                                    .desired_width(160.0)
+                                    .hint_text("(none)")
+                                    .id(egui::Id::new("mat_editor_normal_tex")),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Rough/Metal")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(
+                                    &mut entry.roughness_metallic_texture,
+                                )
+                                .desired_width(160.0)
+                                .hint_text("(none)")
+                                .id(egui::Id::new("mat_editor_rm_tex")),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+
+                // ── Detail section ──
+                ui.label(
+                    egui::RichText::new("Detail")
+                        .size(11.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.separator();
+
+                egui::Grid::new("mat_editor_detail")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Fade Start")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut entry.detail_fade_start)
+                                    .range(0.0..=256.0)
+                                    .speed(0.5),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+
+                        ui.label(
+                            egui::RichText::new("Fade End")
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut entry.detail_fade_end)
+                                    .range(0.0..=256.0)
+                                    .speed(0.5),
+                            )
+                            .changed()
+                        {
+                            entry.dirty = true;
+                        }
+                        ui.end_row();
+                    });
+
+                ui.add_space(4.0);
+
+                // Material ID (read-only)
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("ID: {}", entry.id))
+                            .size(9.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                });
             });
     }
 

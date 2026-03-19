@@ -755,6 +755,51 @@ impl EditorApp {
                 });
         }
 
+        // ── Write dirty material edits back to the ECS world ──
+        let dirty_indices = self.content_drawer.take_dirty_material_indices();
+        if !dirty_indices.is_empty() {
+            if let Some(voxel_res) = world.resource_mut::<VoxelWorldResource>() {
+                for &idx in &dirty_indices {
+                    if let Some(edited) = self.content_drawer.edit_entries.get(idx) {
+                        if let Some(mat) = voxel_res.settings.materials.get_mut(idx) {
+                            mat.name = edited.name.clone();
+                            mat.color = edited.color;
+                            mat.roughness = edited.roughness;
+                            mat.metallic = edited.metallic;
+                            mat.hardness = edited.hardness;
+                            mat.rarity = edited.rarity;
+                            mat.emissive = edited.emissive;
+                            mat.transparent = edited.transparent;
+                            mat.texture_scale = edited.texture_scale;
+                            mat.albedo_texture = if edited.albedo_texture.is_empty() {
+                                None
+                            } else {
+                                Some(edited.albedo_texture.clone())
+                            };
+                            mat.normal_texture = if edited.normal_texture.is_empty() {
+                                None
+                            } else {
+                                Some(edited.normal_texture.clone())
+                            };
+                            mat.roughness_metallic_texture =
+                                if edited.roughness_metallic_texture.is_empty() {
+                                    None
+                                } else {
+                                    Some(edited.roughness_metallic_texture.clone())
+                                };
+                            mat.detail_fade_start = edited.detail_fade_start;
+                            mat.detail_fade_end = edited.detail_fade_end;
+                        }
+                    }
+                }
+            }
+            // Also persist to the voxel world entity's VoxelWorldSettings component.
+            let entity = Self::ensure_voxel_world_entity(world);
+            if let Some(voxel_res) = world.resource::<VoxelWorldResource>() {
+                world.insert(entity, voxel_res.settings.clone());
+            }
+        }
+
         // ── Mode bar (left) ──
         egui::SidePanel::left("mode_bar")
             .exact_width(crate::theme::MODE_BAR_WIDTH)
