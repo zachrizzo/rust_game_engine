@@ -376,6 +376,7 @@ impl EditorApp {
 
     // ── Entity management ────────────────────────────────────────────
 
+    #[allow(dead_code)]
     fn next_entity_name(world: &World) -> String {
         let mut query = forge_ecs::QueryState::<&EntityName>::new(world);
         let existing_names: HashSet<String> = query
@@ -394,6 +395,7 @@ impl EditorApp {
         }
     }
 
+    #[allow(dead_code)]
     fn spawn_empty_entity(world: &mut World) -> forge_ecs::Entity {
         let name = Self::next_entity_name(world);
         let entity = world.spawn(EntityName(name));
