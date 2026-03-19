@@ -25,7 +25,7 @@ pub fn material_picker(
     current_value: &mut String,
     materials: &[MaterialEntry],
 ) -> bool {
-    let mut changed = false;
+    let original = current_value.clone();
 
     let display_text = if current_value.is_empty() {
         "None".to_string()
@@ -56,7 +56,7 @@ pub fn material_picker(
             current_color,
         );
 
-        // Searchable combo box
+        // Combo box with material list
         let combo = egui::ComboBox::from_id_salt(id_salt)
             .selected_text(&display_text)
             .width(ui.available_width().min(200.0));
@@ -68,7 +68,6 @@ pub fn material_picker(
                 .clicked()
             {
                 current_value.clear();
-                changed = true;
             }
 
             ui.separator();
@@ -93,13 +92,12 @@ pub fn material_picker(
 
                 if response.inner.clicked() {
                     *current_value = mat.name.clone();
-                    changed = true;
                 }
             }
         });
     });
 
-    changed
+    *current_value != original
 }
 
 /// Render a material picker that works with material ID (`u16`) instead of name.
@@ -112,7 +110,7 @@ pub fn material_id_picker(
     current_id: &mut u16,
     materials: &[MaterialEntry],
 ) -> bool {
-    let mut changed = false;
+    let original = *current_id;
 
     let current_name = materials
         .iter()
@@ -165,11 +163,10 @@ pub fn material_id_picker(
 
                 if response.inner.clicked() {
                     *current_id = mat.id;
-                    changed = true;
                 }
             }
         });
     });
 
-    changed
+    *current_id != original
 }

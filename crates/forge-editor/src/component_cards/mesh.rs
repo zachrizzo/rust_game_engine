@@ -28,19 +28,21 @@ pub fn mesh_card_ui(
     let (is_open, action) = card_header(ui, "card_mesh", "MeshRenderer", COMP_MESH, true);
 
     if is_open {
-        let mut mesh_changed = false;
+        let orig_mesh = mesh_name.clone();
+        let orig_mat = mat_name.clone();
         card_body(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Mesh");
-                mesh_changed |= ui.text_edit_singleline(&mut mesh_name).changed();
+                ui.text_edit_singleline(&mut mesh_name);
             });
             ui.horizontal(|ui| {
                 ui.label("Material");
             });
-            mesh_changed |= material_picker(ui, "mesh_card_material", &mut mat_name, materials);
+            material_picker(ui, "mesh_card_material", &mut mat_name, materials);
         });
 
-        if mesh_changed {
+        // Always write back — compare to detect changes
+        if mesh_name != orig_mesh || mat_name != orig_mat {
             if let Some(mr) = world.get_mut::<MeshRenderer>(entity) {
                 mr.mesh = mesh_name;
                 mr.material = if mat_name.is_empty() {
