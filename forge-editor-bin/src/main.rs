@@ -4941,6 +4941,7 @@ impl App {
         let now = std::time::Instant::now();
         let dt = (now - self.last_frame_time).as_secs_f32();
         self.last_frame_time = now;
+        self.ed.last_frame_time = std::time::Duration::from_secs_f32(dt);
 
         let cursor_pos = self.viewport_pointer_pos();
         let viewport_hovered = self
