@@ -1,4 +1,4 @@
-//! EditorApp — main editor state with egui dock integration.
+//! EditorApp — main editor state with UE5-style fixed layout.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -6,18 +6,17 @@ use std::path::PathBuf;
 
 use rayon::prelude::*;
 
-use egui_dock::DockState;
-
 use crate::command::UndoStack;
-use crate::panels::inspector::default_directional_light_transform;
+use crate::component_cards::light::default_directional_light_transform;
+use crate::editor_mode::EditorMode;
+use crate::layout::LayoutConfig;
 use crate::panels::scene_hierarchy::EntityPreset;
 use crate::panels::{
-    AssetBrowserPanel, ConsolePanel, EnvironmentPanel, InspectorPanel, ProfilerPanel,
-    SceneHierarchyPanel, ViewportPanel, WorldPanel,
+    ContentDrawer, DetailsPanel, LandscapePanel, ModeBarPanel, OutlinerPanel, OutputLog,
+    PlacementPanel, ProfilerPanel, SettingsPanel, ViewportPanel, ViewportToolbar, WorldPanel,
 };
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
-use crate::tab::EditorTab;
 
 use forge_ecs::World;
 use forge_math::Transform;
@@ -58,118 +57,60 @@ pub struct PendingActions {
     pub save_scene_path: Option<PathBuf>,
 }
 
-fn dock_style(ctx: &egui::Context) -> egui_dock::Style {
-    let mut style = egui_dock::Style::from_egui(ctx.style().as_ref());
-
-    style.dock_area_padding = Some(egui::Margin::same(6));
-    style.main_surface_border_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 47, 55));
-    style.main_surface_border_rounding = egui::CornerRadius::same(6);
-
-    style.separator.width = 2.0;
-    style.separator.extra_interact_width = 10.0;
-    style.separator.color_idle = egui::Color32::from_rgb(43, 47, 55);
-    style.separator.color_hovered = egui::Color32::from_rgb(82, 114, 180);
-    style.separator.color_dragged = egui::Color32::from_rgb(112, 150, 225);
-
-    style.tab_bar.bg_fill = egui::Color32::from_rgb(23, 25, 30);
-    style.tab_bar.height = 30.0;
-    style.tab_bar.inner_margin = egui::Margin::symmetric(6, 4);
-    style.tab_bar.corner_radius = egui::CornerRadius::same(6);
-    style.tab_bar.hline_color = egui::Color32::from_rgb(45, 49, 58);
-    style.tab_bar.show_scroll_bar_on_overflow = false;
-
-    style.tab.spacing = 4.0;
-    style.tab.minimum_width = Some(108.0);
-    style.tab.active.bg_fill = egui::Color32::from_rgb(38, 44, 54);
-    style.tab.active.text_color = egui::Color32::from_rgb(240, 243, 247);
-    style.tab.inactive.bg_fill = egui::Color32::from_rgb(29, 32, 38);
-    style.tab.inactive.text_color = egui::Color32::from_rgb(145, 151, 164);
-    style.tab.hovered.bg_fill = egui::Color32::from_rgb(45, 50, 60);
-    style.tab.hovered.text_color = egui::Color32::from_rgb(248, 249, 251);
-    style.tab.focused.bg_fill = egui::Color32::from_rgb(33, 38, 47);
-    style.tab.focused.text_color = egui::Color32::from_rgb(225, 229, 236);
-    style.tab.tab_body.bg_fill = egui::Color32::from_rgb(19, 21, 25);
-    style.tab.tab_body.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(42, 47, 55));
-    style.tab.tab_body.corner_radius = egui::CornerRadius::same(6);
-    style.tab.tab_body.inner_margin = egui::Margin::same(8);
-
-    style.overlay.overlay_type = egui_dock::OverlayType::HighlightedAreas;
-    style.overlay.selection_color = egui::Color32::from_rgb(70, 120, 220).linear_multiply(0.35);
-    style.overlay.hovered_leaf_highlight = egui_dock::LeafHighlighting {
-        color: egui::Color32::from_rgb(70, 120, 220).linear_multiply(0.12),
-        corner_radius: egui::CornerRadius::same(6),
-        stroke: egui::Stroke::new(1.0, egui::Color32::from_rgb(82, 114, 180)),
-        expansion: 2.0,
-    };
-
-    style
-}
-
-fn toolbar_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let mut button = egui::Button::new(label);
-    if selected {
-        button = button.fill(egui::Color32::from_rgb(64, 104, 186));
-    }
-    ui.add(button)
-}
-
 /// The main editor application state.
 ///
-/// Holds the dock layout, panel states, selection, and undo stack.
+/// Uses a UE5-style fixed panel layout instead of dockable tabs.
 pub struct EditorApp {
-    /// Dock state driving the tab layout.
-    pub dock_state: DockState<EditorTab>,
-    /// Selection tracking.
-    pub selection: SelectionState,
-    /// Undo/redo stack.
-    pub undo_stack: UndoStack,
+    // Layout
+    pub layout: LayoutConfig,
 
-    // Panel states.
+    // New panels
+    pub mode_bar: ModeBarPanel,
     pub viewport: ViewportPanel,
-    pub scene_hierarchy: SceneHierarchyPanel,
-    pub inspector: InspectorPanel,
-    pub asset_browser: AssetBrowserPanel,
-    pub console: ConsolePanel,
+    pub viewport_toolbar: ViewportToolbar,
+    pub outliner: OutlinerPanel,
+    pub details: DetailsPanel,
+    pub content_drawer: ContentDrawer,
+    pub output_log: OutputLog,
+    pub settings_panel: SettingsPanel,
+    pub landscape_panel: LandscapePanel,
+    pub placement_panel: PlacementPanel,
     pub profiler: ProfilerPanel,
-    pub environment: EnvironmentPanel,
+
+    // Keep old world_panel for sync methods (rendering/game mode settings)
     pub world_panel: WorldPanel,
 
-    /// Pending editor actions to process after the UI frame.
+    // Existing state
+    pub selection: SelectionState,
+    pub undo_stack: UndoStack,
     pub pending: PendingActions,
-
-    /// The path of the currently loaded scene file, if any.
     pub current_scene_path: Option<PathBuf>,
-
-    /// Play/stop mode state.
     pub play_mode: PlayModeState,
-
-    /// Scene spawner for play mode snapshot/restore.
     pub spawner: SceneSpawner,
-
-    /// Frame time tracking for FPS display.
     pub last_frame_time: std::time::Duration,
-
-    /// Editor camera position/yaw/pitch, set by main.rs each frame so that play mode
-    /// can spawn the player at the current camera location.
     pub editor_camera_pos: forge_math::Vec3,
     pub editor_camera_yaw: f32,
 }
 
 impl EditorApp {
-    /// Creates a new editor app with the default dock layout.
+    /// Creates a new editor app with the default fixed layout.
     pub fn new() -> Self {
         Self {
-            dock_state: Self::default_layout(),
+            layout: LayoutConfig::default(),
+            mode_bar: ModeBarPanel::new(),
+            viewport: ViewportPanel::new(),
+            viewport_toolbar: ViewportToolbar::new(),
+            outliner: OutlinerPanel::new(),
+            details: DetailsPanel::new(),
+            content_drawer: ContentDrawer::new(),
+            output_log: OutputLog::new(),
+            settings_panel: SettingsPanel::new(),
+            landscape_panel: LandscapePanel::new(),
+            placement_panel: PlacementPanel::new(),
+            profiler: ProfilerPanel::new(),
+            world_panel: WorldPanel::new(),
             selection: SelectionState::new(),
             undo_stack: UndoStack::new(),
-            viewport: ViewportPanel::new(),
-            scene_hierarchy: SceneHierarchyPanel::new(),
-            inspector: InspectorPanel::new(),
-            asset_browser: AssetBrowserPanel::new(),
-            console: ConsolePanel::new(),
-            profiler: ProfilerPanel::new(),
-            environment: EnvironmentPanel::new(),
-            world_panel: WorldPanel::new(),
             pending: PendingActions::default(),
             current_scene_path: None,
             play_mode: PlayModeState::new(),
@@ -180,187 +121,136 @@ impl EditorApp {
         }
     }
 
-    /// Creates the default dock layout:
-    ///
-    /// ```text
-    /// +------------------+------------------------+-------------------+
-    /// | World Outliner   | Viewport               | Details           |
-    /// |                  |                        | World Settings    |
-    /// |                  |                        | Environment       |
-    /// +------------------+------------------------+-------------------+
-    /// | Content Browser      | Output Log | Profiler                |
-    /// +--------------------------------------------------------------+
-    /// ```
-    fn default_layout() -> DockState<EditorTab> {
-        let mut dock_state = DockState::new(vec![EditorTab::Viewport]);
+    // ── Menu bar ─────────────────────────────────────────────────────
 
-        let surface = dock_state.main_surface_mut();
-
-        let [_left, workspace] = surface.split_left(
-            egui_dock::NodeIndex::root(),
-            0.18,
-            vec![EditorTab::SceneHierarchy],
-        );
-
-        let [workspace, _right] = surface.split_right(
-            workspace,
-            0.74,
-            vec![
-                EditorTab::Inspector,
-                EditorTab::World,
-                EditorTab::Environment,
-            ],
-        );
-
-        let [_workspace_top, _bottom] = surface.split_below(
-            workspace,
-            0.74,
-            vec![
-                EditorTab::AssetBrowser,
-                EditorTab::Console,
-                EditorTab::Profiler,
-            ],
-        );
-
-        dock_state
-    }
-
-    fn reset_layout(&mut self) {
-        self.dock_state = Self::default_layout();
-    }
-
-    fn focus_or_restore_tab(&mut self, tab: EditorTab) {
-        if let Some((surface, node, tab_index)) = self.dock_state.find_tab(&tab) {
-            self.dock_state.set_active_tab((surface, node, tab_index));
-            self.dock_state
-                .set_focused_node_and_surface((surface, node));
-            return;
-        }
-
-        self.dock_state.main_surface_mut().push_to_first_leaf(tab);
-
-        if let Some((surface, node, tab_index)) = self.dock_state.find_tab(&tab) {
-            self.dock_state.set_active_tab((surface, node, tab_index));
-            self.dock_state
-                .set_focused_node_and_surface((surface, node));
-        }
-    }
-
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, world: &World) {
-        let mode_label = match self.play_mode.mode {
-            PlayMode::Editing => "Editing",
-            PlayMode::Playing => "Playing",
-            PlayMode::Paused => "Paused",
-        };
-
-        let scene_label = self.current_scene_path.as_ref().and_then(|path| {
-            path.file_name()
-                .map(|file_name| file_name.to_string_lossy().to_string())
-        });
-
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("New").clicked() {
-                self.pending.new_scene = true;
-            }
-            if ui.button("Open").clicked() {
-                self.pending.open_scene = true;
-            }
-            if ui.button("Save").clicked() {
-                self.pending.save_scene = true;
-            }
-
-            ui.separator();
-
-            ui.menu_button("Create", |ui| {
-                self.scene_hierarchy.add_entity_menu_ui(ui);
-            });
-
-            ui.separator();
-
-            if toolbar_button(
-                ui,
-                "Translate",
-                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Translate,
-            )
-            .clicked()
-            {
-                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Translate;
-            }
-            if toolbar_button(
-                ui,
-                "Rotate",
-                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Rotate,
-            )
-            .clicked()
-            {
-                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Rotate;
-            }
-            if toolbar_button(
-                ui,
-                "Scale",
-                self.viewport.gizmo_mode == forge_renderer::GizmoMode::Scale,
-            )
-            .clicked()
-            {
-                self.viewport.gizmo_mode = forge_renderer::GizmoMode::Scale;
-            }
-
-            ui.separator();
-
-            if self.play_mode.mode == PlayMode::Editing {
-                let play_button =
-                    egui::Button::new("Play").fill(egui::Color32::from_rgb(38, 86, 48));
-                if ui.add(play_button).clicked() {
-                    self.viewport.play_requested = Some(true);
+    fn menu_bar_ui(&mut self, ui: &mut egui::Ui, world: &mut World) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New Scene").clicked() {
+                    self.pending.new_scene = true;
+                    ui.close();
                 }
-            } else {
-                let stop_button =
-                    egui::Button::new("Stop").fill(egui::Color32::from_rgb(98, 54, 54));
-                if ui.add(stop_button).clicked() {
-                    self.viewport.play_requested = Some(false);
+                if ui.button("Open Scene...").clicked() {
+                    self.pending.open_scene = true;
+                    ui.close();
                 }
-
-                let pause_label = if self.play_mode.mode == PlayMode::Paused {
-                    "Resume"
-                } else {
-                    "Pause"
-                };
-                if ui.button(pause_label).clicked() {
-                    self.viewport.pause_requested = true;
+                if ui.button("Save Scene").clicked() {
+                    self.pending.save_scene = true;
+                    ui.close();
                 }
-            }
-
-            ui.separator();
-
-            if ui.button("Outliner").clicked() {
-                self.focus_or_restore_tab(EditorTab::SceneHierarchy);
-            }
-            if ui.button("Content").clicked() {
-                self.focus_or_restore_tab(EditorTab::AssetBrowser);
-            }
-            if ui.button("Details").clicked() {
-                self.focus_or_restore_tab(EditorTab::Inspector);
-            }
-            if ui.button("Reset Layout").clicked() {
-                self.reset_layout();
-            }
-        });
-
-        ui.add_space(2.0);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Mode: {}", mode_label));
-            ui.separator();
-            ui.label(format!("Actors: {}", world.entity_count()));
-            ui.separator();
-            ui.label(format!("Selection: {}", self.selection.count()));
-
-            if let Some(scene_label) = scene_label {
                 ui.separator();
-                ui.label(format!("Scene: {}", scene_label));
-            }
+                if ui.button("Exit").clicked() {
+                    ui.close();
+                    std::process::exit(0);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let undo_label = match self.undo_stack.undo_description() {
+                    Some(desc) => format!("Undo: {}", desc),
+                    None => "Undo".to_string(),
+                };
+                if ui
+                    .add_enabled(self.undo_stack.can_undo(), egui::Button::new(undo_label))
+                    .clicked()
+                {
+                    self.undo_stack.undo(world);
+                    ui.close();
+                }
+                let redo_label = match self.undo_stack.redo_description() {
+                    Some(desc) => format!("Redo: {}", desc),
+                    None => "Redo".to_string(),
+                };
+                if ui
+                    .add_enabled(self.undo_stack.can_redo(), egui::Button::new(redo_label))
+                    .clicked()
+                {
+                    self.undo_stack.redo(world);
+                    ui.close();
+                }
+            });
+            ui.menu_button("Window", |ui| {
+                if ui
+                    .button(if self.output_log.is_expanded {
+                        "Hide Output Log"
+                    } else {
+                        "Show Output Log"
+                    })
+                    .clicked()
+                {
+                    self.output_log.is_expanded = !self.output_log.is_expanded;
+                    ui.close();
+                }
+                if ui
+                    .button(if self.content_drawer.is_open {
+                        "Hide Content Drawer"
+                    } else {
+                        "Show Content Drawer"
+                    })
+                    .clicked()
+                {
+                    self.content_drawer.toggle();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Reset Layout").clicked() {
+                    self.layout = LayoutConfig::default();
+                    ui.close();
+                }
+            });
         });
     }
+
+    // ── World sync methods ───────────────────────────────────────────
+
+    fn sync_world_panel_from_world(&mut self, world: &mut World) {
+        let entity = Self::ensure_voxel_world_entity(world);
+        if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
+            self.world_panel.sync_from_settings(settings);
+        }
+        if let (Some(shadow), Some(post_process), Some(renderer_settings)) = (
+            world.resource::<ShadowConfig>(),
+            world.resource::<PostProcessConfig>(),
+            world.resource::<RendererSettings>(),
+        ) {
+            self.world_panel
+                .sync_rendering_from_resources(shadow, post_process, renderer_settings);
+        }
+        let config = Self::ensure_game_mode_config(world);
+        self.world_panel.sync_from_game_mode_config(&config);
+        self.viewport.show_crosshair = config.show_crosshair;
+        Self::apply_game_mode_config(world, &config);
+    }
+
+    fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
+        let entity = Self::ensure_voxel_world_entity(world);
+        let settings = self.world_panel.snapshot_settings();
+        world.insert(entity, settings.clone());
+        let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
+        let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
+        let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
+        if let (Some(mut shadow), Some(mut post_process), Some(mut renderer_settings)) = (
+            shadow_snapshot,
+            post_process_snapshot,
+            renderer_settings_snapshot,
+        ) {
+            self.world_panel.apply_rendering_to_resources(
+                &mut shadow,
+                &mut post_process,
+                &mut renderer_settings,
+            );
+            world.insert_resource(shadow);
+            world.insert_resource(post_process);
+            world.insert_resource(renderer_settings);
+        }
+        let game_mode = self.world_panel.game_mode_config();
+        world.insert(entity, game_mode.clone());
+        world.insert_resource(game_mode.clone());
+        self.viewport.show_crosshair = game_mode.show_crosshair;
+        Self::apply_game_mode_config(world, &game_mode);
+        settings
+    }
+
+    // ── Scene management ─────────────────────────────────────────────
 
     /// Set up a new default scene in the world (camera + directional light).
     pub fn new_scene(world: &mut World) {
@@ -455,54 +345,6 @@ impl EditorApp {
         }
     }
 
-    fn sync_world_panel_from_world(&mut self, world: &mut World) {
-        let entity = Self::ensure_voxel_world_entity(world);
-        if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
-            self.world_panel.sync_from_settings(settings);
-        }
-        if let (Some(shadow), Some(post_process), Some(renderer_settings)) = (
-            world.resource::<ShadowConfig>(),
-            world.resource::<PostProcessConfig>(),
-            world.resource::<RendererSettings>(),
-        ) {
-            self.world_panel
-                .sync_rendering_from_resources(shadow, post_process, renderer_settings);
-        }
-        let config = Self::ensure_game_mode_config(world);
-        self.world_panel.sync_from_game_mode_config(&config);
-        self.viewport.show_crosshair = config.show_crosshair;
-        Self::apply_game_mode_config(world, &config);
-    }
-
-    fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
-        let entity = Self::ensure_voxel_world_entity(world);
-        let settings = self.world_panel.snapshot_settings();
-        world.insert(entity, settings.clone());
-        let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
-        let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
-        let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
-        if let (Some(mut shadow), Some(mut post_process), Some(mut renderer_settings)) = (
-            shadow_snapshot,
-            post_process_snapshot,
-            renderer_settings_snapshot,
-        ) {
-            self.world_panel.apply_rendering_to_resources(
-                &mut shadow,
-                &mut post_process,
-                &mut renderer_settings,
-            );
-            world.insert_resource(shadow);
-            world.insert_resource(post_process);
-            world.insert_resource(renderer_settings);
-        }
-        let game_mode = self.world_panel.game_mode_config();
-        world.insert(entity, game_mode.clone());
-        world.insert_resource(game_mode.clone());
-        self.viewport.show_crosshair = game_mode.show_crosshair;
-        Self::apply_game_mode_config(world, &game_mode);
-        settings
-    }
-
     fn rebuild_voxel_world_resource(world: &mut World, settings: &VoxelWorldSettings) {
         let generation = world
             .resource::<VoxelWorldResource>()
@@ -523,10 +365,6 @@ impl EditorApp {
             })
             .collect();
 
-        // A fresh VoxelPhysicsState is created here, which effectively resets
-        // any in-flight falling voxels, dirty queues, and tick counters from
-        // the previous world.  The frame loop in forge-editor-bin/src/main.rs
-        // accesses this physics_state each frame for the voxel physics tick.
         world.insert_resource(VoxelWorldResource {
             generation,
             settings: settings.clone(),
@@ -535,6 +373,8 @@ impl EditorApp {
             physics_state: VoxelPhysicsState::new(),
         });
     }
+
+    // ── Entity management ────────────────────────────────────────────
 
     fn next_entity_name(world: &World) -> String {
         let mut query = forge_ecs::QueryState::<&EntityName>::new(world);
@@ -691,8 +531,6 @@ impl EditorApp {
                     },
                 );
                 world.insert(e, MeshRenderer::new("plane"));
-                // NOTE: Full procedural terrain mesh generation is a stretch goal.
-                // For now this creates a large ground plane (50x50 units).
                 e
             }
             EntityPreset::Water => {
@@ -737,6 +575,8 @@ impl EditorApp {
         deleted
     }
 
+    // ── Public API (called by main.rs) ───────────────────────────────
+
     /// Get the viewport panel size (for offscreen render target sizing).
     pub fn viewport_size(&self) -> (f32, f32) {
         self.viewport
@@ -750,152 +590,280 @@ impl EditorApp {
         self.viewport.texture_id = Some(tex_id);
     }
 
-    /// Render the editor UI using egui_dock. Call this from your egui frame.
+    /// Render the editor UI using fixed UE5-style layout. Call this from your egui frame.
     pub fn ui(&mut self, ctx: &egui::Context, world: &mut World) {
+        // Apply theme
+        crate::theme::apply_theme(ctx);
+
+        // Sync state from world to panels
         self.sync_world_panel_from_world(world);
         self.viewport.sync_play_state(self.play_mode.mode);
 
-        // Top menu bar.
+        // ── Menu bar (top) ──
         egui::TopBottomPanel::top("editor_menu_bar").show(ctx, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("New Scene").clicked() {
-                        self.pending.new_scene = true;
-                        ui.close();
-                    }
-                    if ui.button("Open Scene...").clicked() {
-                        self.pending.open_scene = true;
-                        ui.close();
-                    }
-                    if ui.button("Save Scene").clicked() {
-                        self.pending.save_scene = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Exit").clicked() {
-                        ui.close();
-                        std::process::exit(0);
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    let undo_label = match self.undo_stack.undo_description() {
-                        Some(desc) => format!("Undo: {}", desc),
-                        None => "Undo".to_string(),
-                    };
-                    if ui
-                        .add_enabled(self.undo_stack.can_undo(), egui::Button::new(undo_label))
-                        .clicked()
-                    {
-                        self.undo_stack.undo(world);
-                        ui.close();
-                    }
-                    let redo_label = match self.undo_stack.redo_description() {
-                        Some(desc) => format!("Redo: {}", desc),
-                        None => "Redo".to_string(),
-                    };
-                    if ui
-                        .add_enabled(self.undo_stack.can_redo(), egui::Button::new(redo_label))
-                        .clicked()
-                    {
-                        self.undo_stack.redo(world);
-                        ui.close();
-                    }
-                });
-                ui.menu_button("View", |ui| {
-                    for &tab in EditorTab::all() {
-                        if ui.button(tab.label()).clicked() {
-                            self.focus_or_restore_tab(tab);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Reset Layout").clicked() {
-                        self.reset_layout();
-                        ui.close();
-                    }
-                });
-            });
+            self.menu_bar_ui(ui, world);
         });
 
-        egui::TopBottomPanel::top("editor_workspace_bar").show(ctx, |ui| {
-            self.toolbar_ui(ui, world);
-        });
-
-        // Status bar with colored indicators.
+        // ── Status bar (bottom) ──
         let ft = self.last_frame_time.as_secs_f64();
         let fps = if ft > 0.0 { 1.0 / ft } else { 0.0 };
-        // Pass FPS to viewport for overlay
         self.viewport.display_fps = fps;
 
-        egui::TopBottomPanel::bottom("editor_status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                // Colored dot for mode
-                let (mode_dot_color, mode_label) = match self.play_mode.mode {
-                    PlayMode::Editing => (egui::Color32::from_rgb(80, 200, 120), "Editing"),
-                    PlayMode::Playing => (egui::Color32::from_rgb(79, 140, 255), "Playing"),
-                    PlayMode::Paused => (egui::Color32::from_rgb(255, 200, 60), "Paused"),
-                };
-                ui.colored_label(mode_dot_color, "*");
-                ui.label(mode_label);
-                ui.separator();
-
-                // FPS color-coded
-                let fps_color = if fps >= 55.0 {
-                    egui::Color32::from_rgb(80, 200, 120) // green
-                } else if fps >= 30.0 {
-                    egui::Color32::from_rgb(255, 200, 60) // yellow
-                } else {
-                    egui::Color32::from_rgb(230, 80, 80) // red
-                };
-                ui.colored_label(fps_color, format!("{:.1} FPS", fps));
-                ui.label(format!("({:.1}ms)", ft * 1000.0));
-                ui.separator();
-
-                // Selected entity name
-                if let Some(entity) = self.selection.primary() {
-                    let name = world
-                        .get::<EntityName>(entity)
-                        .map(|n| n.0.clone())
-                        .unwrap_or_else(|| format!("{:?}", entity));
-                    ui.label(format!("Selected: {}", name));
-                } else {
-                    ui.label("No selection");
-                }
-                ui.separator();
-
-                ui.label(format!("Entities: {}", world.entity_count()));
-                if let Some(ref path) = self.current_scene_path {
-                    ui.separator();
-                    ui.label(format!(
-                        "Scene: {}",
-                        path.file_name()
-                            .map(|f| f.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    ));
-                }
+        egui::TopBottomPanel::bottom("editor_status_bar")
+            .exact_height(crate::theme::STATUS_BAR_HEIGHT)
+            .show(ctx, |ui| {
+                crate::panels::status_bar::status_bar_ui(
+                    ui,
+                    self.mode_bar.active_mode,
+                    self.play_mode.mode,
+                    fps,
+                    ft * 1000.0,
+                    world.entity_count(),
+                    self.selection.primary().and_then(|e| {
+                        world
+                            .get::<EntityName>(e)
+                            .map(|n| n.0.as_str())
+                    }),
+                    self.current_scene_path.as_ref().and_then(|p| {
+                        p.file_name().map(|f| f.to_str().unwrap_or(""))
+                    }),
+                );
             });
+
+        // ── Output log bar (bottom, above status) ──
+        egui::TopBottomPanel::bottom("output_log_bar").show(ctx, |ui| {
+            if self.output_log.is_expanded {
+                ui.set_min_height(200.0);
+                self.output_log.expanded_ui(ui);
+            } else {
+                self.output_log.collapsed_ui(ui);
+            }
         });
 
-        // Central dock area.
-        let mut tab_viewer = EditorTabViewer {
-            viewport: &mut self.viewport,
-            scene_hierarchy: &mut self.scene_hierarchy,
-            inspector: &mut self.inspector,
-            asset_browser: &mut self.asset_browser,
-            console: &mut self.console,
-            profiler: &mut self.profiler,
-            environment: &mut self.environment,
-            world_panel: &mut self.world_panel,
-            selection: &mut self.selection,
-            world,
-        };
+        // ── Mode bar (left) ──
+        egui::SidePanel::left("mode_bar")
+            .exact_width(crate::theme::MODE_BAR_WIDTH)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::theme::BG_PANEL)
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                self.mode_bar.ui(ui);
+            });
 
-        egui_dock::DockArea::new(&mut self.dock_state)
-            .show_close_buttons(false)
-            .show_leaf_close_all_buttons(false)
-            .show_leaf_collapse_buttons(false)
-            .style(dock_style(ctx))
-            .show(ctx, &mut tab_viewer);
+        // ── Mode-specific panel (left, after mode bar) ──
+        match self.mode_bar.active_mode {
+            EditorMode::Landscape => {
+                egui::SidePanel::left("mode_panel")
+                    .default_width(280.0)
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        self.landscape_panel.ui(ui);
+                    });
+            }
+            EditorMode::Place => {
+                egui::SidePanel::left("mode_panel")
+                    .default_width(280.0)
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        self.placement_panel.ui(ui);
+                    });
+            }
+            EditorMode::Settings => {
+                egui::SidePanel::left("mode_panel")
+                    .default_width(320.0)
+                    .resizable(true)
+                    .show(ctx, |ui| {
+                        self.settings_panel.ui(ui);
+                    });
+            }
+            EditorMode::Select => {} // No extra panel in select mode
+        }
+
+        // ── Right panel (outliner + details) ──
+        egui::SidePanel::right("right_panel")
+            .default_width(300.0)
+            .width_range(200.0..=500.0)
+            .show(ctx, |ui| {
+                let available = ui.available_height();
+                let outliner_height = available * self.layout.outliner_height_frac;
+
+                // Outliner (top portion)
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), outliner_height),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        self.outliner.ui(ui, world, &mut self.selection);
+                    },
+                );
+
+                ui.separator();
+
+                // Details (bottom portion)
+                ui.heading("Details");
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("details_scroll")
+                    .show(ui, |ui| {
+                        self.details.ui(ui, &self.selection, world);
+                    });
+            });
+
+        // ── Central panel (viewport) ──
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::theme::BG_WINDOW)
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                // Viewport fills the entire central area
+                let viewport_rect = ui.max_rect();
+                self.viewport.viewport_rect = Some(viewport_rect);
+
+                // Show viewport texture if available
+                if let Some(tex_id) = self.viewport.texture_id {
+                    ui.put(
+                        viewport_rect,
+                        egui::Image::new(egui::load::SizedTexture::new(
+                            tex_id,
+                            viewport_rect.size(),
+                        )),
+                    );
+                } else {
+                    // Placeholder when no texture is available
+                    ui.painter().rect_filled(
+                        viewport_rect,
+                        0.0,
+                        egui::Color32::from_rgb(30, 30, 30),
+                    );
+                    ui.painter().text(
+                        viewport_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Viewport preview will appear here",
+                        egui::FontId::proportional(18.0),
+                        egui::Color32::GRAY,
+                    );
+                }
+
+                // Tint viewport border green when in play mode
+                if self.viewport.is_playing {
+                    ui.painter().rect_stroke(
+                        viewport_rect,
+                        0.0,
+                        egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+
+                // Floating toolbar overlay
+                self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
+                let play_mode = self.play_mode.mode;
+                let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
+
+                // Handle toolbar actions
+                if let Some(play) = actions.play_requested {
+                    self.viewport.play_requested = Some(play);
+                }
+                if actions.pause_requested {
+                    self.viewport.pause_requested = true;
+                }
+
+                // Sync gizmo mode from toolbar to viewport
+                self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
+                self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
+                self.viewport.show_grid = self.viewport_toolbar.show_grid;
+
+                // Play mode crosshair
+                if self.viewport.is_playing && self.viewport.show_crosshair {
+                    let center = viewport_rect.center();
+                    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+                    ui.painter().line_segment(
+                        [
+                            center - egui::vec2(8.0, 0.0),
+                            center + egui::vec2(8.0, 0.0),
+                        ],
+                        stroke,
+                    );
+                    ui.painter().line_segment(
+                        [
+                            center - egui::vec2(0.0, 8.0),
+                            center + egui::vec2(0.0, 8.0),
+                        ],
+                        stroke,
+                    );
+                }
+
+                // FPS overlay in top-right of viewport
+                if viewport_rect.width() > 100.0 {
+                    let fps_text = format!("{:.0} FPS", fps);
+                    let fps_pos = viewport_rect.right_top() + egui::vec2(-60.0, 8.0);
+                    ui.painter().text(
+                        fps_pos,
+                        egui::Align2::RIGHT_TOP,
+                        &fps_text,
+                        egui::FontId::proportional(12.0),
+                        crate::theme::TEXT_SECONDARY,
+                    );
+                }
+
+                // Controls hint at bottom-left
+                if viewport_rect.width() > 240.0 && viewport_rect.height() > 120.0 {
+                    ui.painter().text(
+                        viewport_rect.left_bottom() + egui::vec2(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        "RMB Look | WASD Move | F Focus",
+                        egui::FontId::proportional(11.0),
+                        egui::Color32::from_rgb(145, 145, 160),
+                    );
+                }
+
+                // Content drawer overlay (slides up from bottom)
+                if self.content_drawer.is_open || self.content_drawer.anim_progress > 0.01 {
+                    self.content_drawer.ui(ui, viewport_rect);
+                }
+
+                // Handle viewport hotkeys
+                let pointer_is_busy = ui.input(|i| i.pointer.any_down());
+                if self.viewport.is_hovered && !pointer_is_busy && !ui.ctx().wants_keyboard_input()
+                {
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::W) {
+                            self.viewport_toolbar.gizmo_mode =
+                                forge_renderer::GizmoMode::Translate;
+                        }
+                        if i.key_pressed(egui::Key::E) {
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Rotate;
+                        }
+                        if i.key_pressed(egui::Key::R) {
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Scale;
+                        }
+                        if i.key_pressed(egui::Key::G) {
+                            self.viewport_toolbar.show_grid = !self.viewport_toolbar.show_grid;
+                        }
+                    });
+                }
+            });
+
+        // ── Handle global hotkeys ──
+        ctx.input(|i| {
+            // Ctrl+Space: toggle content drawer
+            if i.key_pressed(egui::Key::Space) && i.modifiers.command {
+                self.content_drawer.toggle();
+            }
+            // Backtick: toggle output log
+            if i.key_pressed(egui::Key::Backtick) {
+                self.output_log.is_expanded = !self.output_log.is_expanded;
+            }
+        });
+
+        // Update content drawer animation
+        let dt = self.last_frame_time.as_secs_f32();
+        if self.content_drawer.update_animation(dt) {
+            ctx.request_repaint();
+        }
     }
 
     /// Process deferred actions that need mutable world access outside the UI frame.
@@ -919,7 +887,6 @@ impl EditorApp {
                         SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
                         SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                         SpawnBehavior::AtSpawnPoint => {
-                            // Query for default spawn point.
                             let mut sq =
                                 forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
                             let points: Vec<_> = sq.collect(world);
@@ -966,7 +933,6 @@ impl EditorApp {
                         },
                     );
                     world.insert(player, Velocity::default());
-                    // Attach capsule mesh for third-person visibility.
                     world.insert(player, MeshRenderer::new("capsule"));
                     self.play_mode.player_entity = Some(player);
 
@@ -1006,7 +972,6 @@ impl EditorApp {
             self.viewport.pause_requested = false;
             self.play_mode.toggle_pause();
             self.viewport.sync_play_state(self.play_mode.mode);
-            // Remove or re-add PhysicsActive so physics pauses/resumes with play mode.
             if self.play_mode.mode == PlayMode::Paused {
                 world.remove_resource::<forge_physics::PhysicsActive>();
             } else if self.play_mode.mode == PlayMode::Playing {
@@ -1028,28 +993,29 @@ impl EditorApp {
             tracing::info!("Created new scene");
         }
 
-        if self.scene_hierarchy.add_entity_requested {
-            self.scene_hierarchy.add_entity_requested = false;
-            let entity = Self::spawn_empty_entity(world);
-            self.selection.select(entity);
-            tracing::info!("Created entity {:?}", entity);
-        }
-
-        // Handle entity preset spawning from the hierarchy dropdown.
-        if let Some(preset) = self.scene_hierarchy.add_preset.take() {
+        // Handle entity preset spawning from the outliner dropdown.
+        if let Some(preset) = self.outliner.add_preset.take() {
             let entity = Self::spawn_preset_entity(world, preset);
             self.selection.select(entity);
-            tracing::info!("Created preset entity {:?}", entity);
+            tracing::info!("Created preset entity {:?} (from outliner)", entity);
         }
 
-        if let Some(entity) = self.scene_hierarchy.delete_entity_requested.take() {
+        // Handle entity preset spawning from the placement panel.
+        if let Some(preset) = self.placement_panel.spawn_preset.take() {
+            let entity = Self::spawn_preset_entity(world, preset);
+            self.selection.select(entity);
+            tracing::info!("Created preset entity {:?} (from placement)", entity);
+        }
+
+        // Handle entity deletion from outliner.
+        if let Some(entity) = self.outliner.delete_entity_requested.take() {
             if self.delete_entity(world, entity) {
                 tracing::info!("Deleted entity {:?}", entity);
             }
         }
 
-        if self.scene_hierarchy.delete_selection_requested {
-            self.scene_hierarchy.delete_selection_requested = false;
+        if self.outliner.delete_selection_requested {
+            self.outliner.delete_selection_requested = false;
             let deleted = self.delete_selected_entities(world);
             if deleted > 0 {
                 tracing::info!(
@@ -1061,10 +1027,30 @@ impl EditorApp {
         }
 
         let settings = self.persist_world_panel_to_world(world);
-        let should_rebuild =
-            self.world_panel.generate_requested || world.resource::<VoxelWorldResource>().is_none();
+
+        // Handle terrain generation from landscape panel.
+        let should_rebuild = self.landscape_panel.generate_requested
+            || self.world_panel.generate_requested
+            || world.resource::<VoxelWorldResource>().is_none();
         if should_rebuild {
-            Self::rebuild_voxel_world_resource(world, &settings);
+            // If landscape panel triggered the generation, update voxel settings from it.
+            if self.landscape_panel.generate_requested {
+                let entity = Self::ensure_voxel_world_entity(world);
+                let mut voxel_settings = self.world_panel.snapshot_settings();
+                voxel_settings.voxel_size = self.landscape_panel.voxel_size;
+                if self.landscape_panel.meshing_mode == 1 {
+                    voxel_settings.meshing_mode =
+                        forge_terrain::voxel::config::MeshingMode::MarchingCubes;
+                } else {
+                    voxel_settings.meshing_mode =
+                        forge_terrain::voxel::config::MeshingMode::Blocky;
+                }
+                world.insert(entity, voxel_settings.clone());
+                Self::rebuild_voxel_world_resource(world, &voxel_settings);
+            } else {
+                Self::rebuild_voxel_world_resource(world, &settings);
+            }
+            self.landscape_panel.generate_requested = false;
             self.world_panel.generate_requested = false;
 
             if let Some(resource) = world.resource::<VoxelWorldResource>() {
@@ -1161,7 +1147,6 @@ impl EditorApp {
 
         if self.pending.save_scene {
             self.pending.save_scene = false;
-            // If we already have a path, save there; otherwise show Save As dialog.
             let path = if let Some(ref existing) = self.current_scene_path {
                 Some(existing.clone())
             } else {
@@ -1202,55 +1187,6 @@ impl Default for EditorApp {
     }
 }
 
-/// TabViewer implementation that routes each tab to its panel's `ui()` method.
-struct EditorTabViewer<'a> {
-    viewport: &'a mut ViewportPanel,
-    scene_hierarchy: &'a mut SceneHierarchyPanel,
-    inspector: &'a mut InspectorPanel,
-    asset_browser: &'a mut AssetBrowserPanel,
-    console: &'a mut ConsolePanel,
-    profiler: &'a mut ProfilerPanel,
-    environment: &'a mut EnvironmentPanel,
-    world_panel: &'a mut WorldPanel,
-    selection: &'a mut SelectionState,
-    world: &'a mut World,
-}
-
-impl egui_dock::TabViewer for EditorTabViewer<'_> {
-    type Tab = EditorTab;
-
-    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        egui::RichText::new(tab.label()).strong().into()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
-        match tab {
-            EditorTab::Viewport => self.viewport.ui(ui),
-            EditorTab::SceneHierarchy => {
-                self.scene_hierarchy.ui(ui, self.world, self.selection);
-            }
-            EditorTab::Inspector => self.inspector.ui(ui, self.selection, self.world),
-            EditorTab::AssetBrowser => self.asset_browser.ui(ui),
-            EditorTab::Console => self.console.ui(ui),
-            EditorTab::Profiler => self.profiler.ui(ui),
-            EditorTab::Environment => self.environment.ui(ui),
-            EditorTab::World => self.world_panel.ui(ui),
-        }
-    }
-
-    fn is_closeable(&self, _tab: &Self::Tab) -> bool {
-        false
-    }
-
-    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
-        if matches!(tab, EditorTab::Viewport) {
-            [false, false]
-        } else {
-            [false, true]
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1264,30 +1200,12 @@ mod tests {
     }
 
     #[test]
-    fn test_default_layout_has_tabs() {
-        let editor = EditorApp::new();
-        let mut found_tabs = std::collections::HashSet::new();
-        for (_surface_idx, node) in editor.dock_state.iter_all_nodes() {
-            if let Some(tabs) = node.tabs() {
-                for tab in tabs {
-                    found_tabs.insert(*tab);
-                }
-            }
-        }
-        assert!(found_tabs.contains(&EditorTab::Viewport));
-        assert!(found_tabs.contains(&EditorTab::SceneHierarchy));
-        assert!(found_tabs.contains(&EditorTab::Inspector));
-        assert!(found_tabs.contains(&EditorTab::AssetBrowser));
-        assert!(found_tabs.contains(&EditorTab::Console));
-        assert!(found_tabs.contains(&EditorTab::Profiler));
-    }
-
-    #[test]
     fn test_new_scene() {
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
         assert_eq!(world.entity_count(), 4);
-        let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
+        let voxel_world =
+            EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
         assert!(world.has::<VoxelWorldSettings>(voxel_world));
         assert!(world.has::<GameModeConfig>(voxel_world));
         assert!(world.has_resource::<GameModeConfig>());
@@ -1306,12 +1224,12 @@ mod tests {
     }
 
     #[test]
-    fn test_add_entity_request_spawns_and_selects_entity() {
+    fn test_add_entity_from_outliner_spawns_and_selects() {
         let mut editor = EditorApp::new();
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
 
-        editor.scene_hierarchy.add_entity_requested = true;
+        editor.outliner.add_preset = Some(EntityPreset::Cube);
         editor.process_deferred(&mut world);
 
         let entity = editor
@@ -1323,9 +1241,26 @@ mod tests {
             .expect("new entity should have a name");
 
         assert_eq!(world.entity_count(), 5);
-        assert_eq!(name.0, "Entity 1");
+        assert_eq!(name.0, "Cube");
         assert!(world.has::<Transform>(entity));
-        assert!(!editor.scene_hierarchy.add_entity_requested);
+        assert!(editor.outliner.add_preset.is_none());
+    }
+
+    #[test]
+    fn test_add_entity_from_placement_panel() {
+        let mut editor = EditorApp::new();
+        let mut world = World::new();
+        EditorApp::new_scene(&mut world);
+
+        editor.placement_panel.spawn_preset = Some(EntityPreset::PointLight);
+        editor.process_deferred(&mut world);
+
+        let entity = editor
+            .selection
+            .primary()
+            .expect("new entity should be selected");
+        assert!(world.has::<PointLight>(entity));
+        assert!(editor.placement_panel.spawn_preset.is_none());
     }
 
     #[test]
@@ -1339,14 +1274,14 @@ mod tests {
     }
 
     #[test]
-    fn test_delete_entity_request_despawns_requested_entity() {
+    fn test_delete_entity_from_outliner() {
         let mut editor = EditorApp::new();
         let mut world = World::new();
         let keep = world.spawn(EntityName("Keep".to_string()));
         let delete = world.spawn(EntityName("Delete".to_string()));
 
         editor.selection.select(delete);
-        editor.scene_hierarchy.delete_entity_requested = Some(delete);
+        editor.outliner.delete_entity_requested = Some(delete);
         editor.process_deferred(&mut world);
 
         assert_eq!(world.entity_count(), 2);
@@ -1356,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn test_delete_selection_request_despawns_all_selected_entities() {
+    fn test_delete_selection_from_outliner() {
         let mut editor = EditorApp::new();
         let mut world = World::new();
         let e1 = world.spawn(EntityName("Entity 1".to_string()));
@@ -1365,7 +1300,7 @@ mod tests {
 
         editor.selection.add_to_selection(e1);
         editor.selection.add_to_selection(e2);
-        editor.scene_hierarchy.delete_selection_requested = true;
+        editor.outliner.delete_selection_requested = true;
         editor.process_deferred(&mut world);
 
         assert_eq!(world.entity_count(), 2);
@@ -1376,28 +1311,11 @@ mod tests {
     }
 
     #[test]
-    fn test_focus_or_restore_tab_reinserts_missing_tab() {
-        let mut editor = EditorApp::new();
-        let tab_location = editor
-            .dock_state
-            .find_tab(&EditorTab::AssetBrowser)
-            .expect("asset browser tab should exist");
-
-        editor.dock_state.remove_tab(tab_location);
-        assert!(
-            editor
-                .dock_state
-                .find_tab(&EditorTab::AssetBrowser)
-                .is_none()
-        );
-
-        editor.focus_or_restore_tab(EditorTab::AssetBrowser);
-
-        assert!(
-            editor
-                .dock_state
-                .find_tab(&EditorTab::AssetBrowser)
-                .is_some()
-        );
+    fn test_layout_config_defaults() {
+        let config = LayoutConfig::default();
+        assert!((config.right_panel_width_frac - 0.22).abs() < f32::EPSILON);
+        assert!((config.outliner_height_frac - 0.35).abs() < f32::EPSILON);
+        assert!(!config.output_log_expanded);
+        assert!(!config.content_drawer_open);
     }
 }
