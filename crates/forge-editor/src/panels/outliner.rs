@@ -174,7 +174,7 @@ impl OutlinerPanel {
         ui.separator();
 
         // --- Entity list ---
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("outliner_entity_list").show(ui, |ui| {
             let filter_lower = self.search_filter.to_lowercase();
 
             for (entity, name) in &entities {

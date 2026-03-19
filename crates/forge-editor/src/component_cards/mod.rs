@@ -69,11 +69,13 @@ pub fn card_header(
         // Push remaining space to right-align the kebab menu
         if removable {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("\u{22EE}", |ui| {
-                    if ui.button("Remove Component").clicked() {
-                        action = CardAction::Remove;
-                        ui.close();
-                    }
+                ui.push_id(format!("{}_kebab", id_salt), |ui| {
+                    ui.menu_button("\u{22EE}", |ui| {
+                        if ui.button("Remove Component").clicked() {
+                            action = CardAction::Remove;
+                            ui.close();
+                        }
+                    });
                 });
             });
         }

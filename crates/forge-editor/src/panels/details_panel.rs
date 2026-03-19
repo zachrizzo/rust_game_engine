@@ -69,6 +69,7 @@ impl DetailsPanel {
         let add_button_height = 36.0;
         let available = ui.available_height() - add_button_height - 8.0;
         egui::ScrollArea::vertical()
+            .id_salt("details_component_cards")
             .max_height(available.max(40.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {

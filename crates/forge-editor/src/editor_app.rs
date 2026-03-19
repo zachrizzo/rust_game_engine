@@ -706,11 +706,7 @@ impl EditorApp {
                 // Details (bottom portion)
                 ui.heading("Details");
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("details_scroll")
-                    .show(ui, |ui| {
-                        self.details.ui(ui, &self.selection, world);
-                    });
+                self.details.ui(ui, &self.selection, world);
             });
 
         // ── Central panel (viewport) ──
