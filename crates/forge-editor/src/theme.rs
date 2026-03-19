@@ -103,6 +103,8 @@ pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 pub const PANEL_PADDING: i8 = 8;
 /// Spacing between items in a toolbar row.
 pub const TOOLBAR_ITEM_SPACING: f32 = 4.0;
+/// Fraction of available height used by the content drawer when fully open.
+pub const CONTENT_DRAWER_HEIGHT_FRAC: f32 = 0.35;
 
 // ---------------------------------------------------------------------------
 // apply_theme
