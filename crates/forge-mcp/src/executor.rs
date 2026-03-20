@@ -1117,10 +1117,10 @@ fn execute_set_game_mode(
                         );
                     }
                 };
-                // Apply to the default blueprint
-                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                // Apply to the default player class
+                if let Some(bp) = config.player_classes.get_mut(config.default_player_class) {
                     bp.camera_mode = mode;
-                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                } else if let Some(bp) = config.player_classes.first_mut() {
                     bp.camera_mode = mode;
                 }
             } else {
@@ -1167,9 +1167,9 @@ fn execute_set_game_mode(
         }
         "player_move_speed" => {
             if let Some(v) = value.as_f64() {
-                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                if let Some(bp) = config.player_classes.get_mut(config.default_player_class) {
                     bp.move_speed = v as f32;
-                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                } else if let Some(bp) = config.player_classes.first_mut() {
                     bp.move_speed = v as f32;
                 }
             } else {
@@ -1181,9 +1181,9 @@ fn execute_set_game_mode(
         }
         "player_jump_force" => {
             if let Some(v) = value.as_f64() {
-                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                if let Some(bp) = config.player_classes.get_mut(config.default_player_class) {
                     bp.jump_force = v as f32;
-                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                } else if let Some(bp) = config.player_classes.first_mut() {
                     bp.jump_force = v as f32;
                 }
             } else {
@@ -1195,9 +1195,9 @@ fn execute_set_game_mode(
         }
         "player_sprint_multiplier" => {
             if let Some(v) = value.as_f64() {
-                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                if let Some(bp) = config.player_classes.get_mut(config.default_player_class) {
                     bp.sprint_multiplier = v as f32;
-                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                } else if let Some(bp) = config.player_classes.first_mut() {
                     bp.sprint_multiplier = v as f32;
                 }
             } else {
@@ -1256,7 +1256,7 @@ fn execute_add_spawn_point(
         SpawnPoint {
             is_default,
             label: label.clone(),
-            player_blueprint: String::new(),
+            player_class: String::new(),
         },
     );
 

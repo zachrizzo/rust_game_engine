@@ -2,7 +2,7 @@
 
 use crate::theme;
 use forge_physics::{
-    character_controller::CameraMode, GameModeConfig, PlayerBlueprint, SpawnBehavior,
+    character_controller::CameraMode, GameModeConfig, PlayerClass, SpawnBehavior,
 };
 use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
 use forge_renderer::{
@@ -182,9 +182,9 @@ pub struct SettingsPanel {
     pub cursor_lock_on_play: bool,
     pub show_crosshair: bool,
 
-    // ── Player Blueprint settings ───────────────────────────────────
-    pub player_blueprints: Vec<PlayerBlueprint>,
-    pub default_player_index: usize,
+    // ── Player Class settings ────────────────────────────────────
+    pub player_classes: Vec<PlayerClass>,
+    pub default_player_class: usize,
 }
 
 impl Default for SettingsPanel {
@@ -226,9 +226,9 @@ impl Default for SettingsPanel {
             cursor_lock_on_play: true,
             show_crosshair: true,
 
-            // Player Blueprint defaults
-            player_blueprints: vec![PlayerBlueprint::default()],
-            default_player_index: 0,
+            // Player Class defaults
+            player_classes: vec![PlayerClass::default()],
+            default_player_class: 0,
         }
     }
 }
@@ -358,8 +358,8 @@ impl SettingsPanel {
             },
             cursor_lock_on_play: self.cursor_lock_on_play,
             show_crosshair: self.show_crosshair,
-            player_blueprints: self.player_blueprints.clone(),
-            default_player_index: self.default_player_index,
+            player_classes: self.player_classes.clone(),
+            default_player_class: self.default_player_class,
         }
     }
 
@@ -374,8 +374,8 @@ impl SettingsPanel {
         };
         self.cursor_lock_on_play = config.cursor_lock_on_play;
         self.show_crosshair = config.show_crosshair;
-        self.player_blueprints = config.player_blueprints.clone();
-        self.default_player_index = config.default_player_index;
+        self.player_classes = config.player_classes.clone();
+        self.default_player_class = config.default_player_class;
     }
 
     /// Render the settings panel UI.
@@ -690,20 +690,20 @@ impl SettingsPanel {
         .default_open(true);
 
         header.show(ui, |ui| {
-            // ── Player Blueprints ────────────────────────────────────
-            ui.label(egui::RichText::new("Player Blueprints").strong());
+            // ── Player Classs ────────────────────────────────────
+            ui.label(egui::RichText::new("Player Classs").strong());
             ui.add_space(2.0);
 
             let mut remove_index: Option<usize> = None;
-            let bp_count = self.player_blueprints.len();
+            let bp_count = self.player_classes.len();
 
             for i in 0..bp_count {
                 let bp_id = format!("settings_bp_{}", i);
                 let bp_header = egui::CollapsingHeader::new(
                     egui::RichText::new(format!(
                         "{}{}",
-                        self.player_blueprints[i].name,
-                        if i == self.default_player_index {
+                        self.player_classes[i].name,
+                        if i == self.default_player_class {
                             " (Default)"
                         } else {
                             ""
@@ -715,7 +715,7 @@ impl SettingsPanel {
                 .default_open(i == 0 && bp_count == 1);
 
                 bp_header.show(ui, |ui| {
-                    let bp = &mut self.player_blueprints[i];
+                    let bp = &mut self.player_classes[i];
 
                     // Name
                     ui.horizontal(|ui| {
@@ -802,12 +802,12 @@ impl SettingsPanel {
                         );
                     });
 
-                    // Delete button (only if more than one blueprint exists)
+                    // Delete button (only if more than one player class exists)
                     if bp_count > 1 {
                         ui.add_space(4.0);
                         if ui
                             .button(
-                                egui::RichText::new("Delete Blueprint")
+                                egui::RichText::new("Delete Player Class")
                                     .color(theme::STATUS_ERROR),
                             )
                             .clicked()
@@ -820,20 +820,20 @@ impl SettingsPanel {
 
             // Process removal
             if let Some(idx) = remove_index {
-                self.player_blueprints.remove(idx);
-                if self.default_player_index >= self.player_blueprints.len() {
-                    self.default_player_index =
-                        self.player_blueprints.len().saturating_sub(1);
-                } else if self.default_player_index > idx {
-                    self.default_player_index -= 1;
+                self.player_classes.remove(idx);
+                if self.default_player_class >= self.player_classes.len() {
+                    self.default_player_class =
+                        self.player_classes.len().saturating_sub(1);
+                } else if self.default_player_class > idx {
+                    self.default_player_class -= 1;
                 }
             }
 
             // Add button
             ui.add_space(4.0);
-            if ui.button("+ Add Player Blueprint").clicked() {
-                let new_name = format!("Player {}", self.player_blueprints.len() + 1);
-                self.player_blueprints.push(PlayerBlueprint {
+            if ui.button("+ Add Player Class").clicked() {
+                let new_name = format!("Player {}", self.player_classes.len() + 1);
+                self.player_classes.push(PlayerClass {
                     name: new_name,
                     ..Default::default()
                 });
@@ -843,12 +843,12 @@ impl SettingsPanel {
 
             // ── Default Player ───────────────────────────────────────
             let bp_names: Vec<String> = self
-                .player_blueprints
+                .player_classes
                 .iter()
                 .map(|bp| bp.name.clone())
                 .collect();
             let default_name = bp_names
-                .get(self.default_player_index)
+                .get(self.default_player_class)
                 .cloned()
                 .unwrap_or_else(|| "None".to_string());
             ui.horizontal(|ui| {
@@ -858,10 +858,10 @@ impl SettingsPanel {
                     .show_ui(ui, |ui| {
                         for (i, name) in bp_names.iter().enumerate() {
                             if ui
-                                .selectable_label(self.default_player_index == i, name)
+                                .selectable_label(self.default_player_class == i, name)
                                 .clicked()
                             {
-                                self.default_player_index = i;
+                                self.default_player_class = i;
                             }
                         }
                     });

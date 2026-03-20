@@ -23,8 +23,8 @@ impl Default for SpawnBehavior {
 
 /// A reusable player character definition (like UE5's Pawn/Character class).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlayerBlueprint {
-    /// Unique name for this blueprint.
+pub struct PlayerClass {
+    /// Unique name for this player class.
     pub name: String,
     /// Mesh to render (e.g., "capsule", "cube", or imported mesh name).
     pub mesh: String,
@@ -44,7 +44,7 @@ pub struct PlayerBlueprint {
     pub mass: f32,
 }
 
-impl Default for PlayerBlueprint {
+impl Default for PlayerClass {
     fn default() -> Self {
         Self {
             name: "Default Player".into(),
@@ -68,10 +68,10 @@ pub struct GameModeConfig {
     pub spawn_behavior: SpawnBehavior,
     pub cursor_lock_on_play: bool,
     pub show_crosshair: bool,
-    /// Available player blueprints. Users can create multiple.
-    pub player_blueprints: Vec<PlayerBlueprint>,
-    /// Index of the default player blueprint used when spawning.
-    pub default_player_index: usize,
+    /// Available player classes. Users can create multiple.
+    pub player_classes: Vec<PlayerClass>,
+    /// Index of the default player class used when spawning.
+    pub default_player_class: usize,
 }
 
 impl Default for GameModeConfig {
@@ -81,39 +81,39 @@ impl Default for GameModeConfig {
             spawn_behavior: SpawnBehavior::Auto,
             cursor_lock_on_play: true,
             show_crosshair: true,
-            player_blueprints: vec![PlayerBlueprint::default()],
-            default_player_index: 0,
+            player_classes: vec![PlayerClass::default()],
+            default_player_class: 0,
         }
     }
 }
 
 impl GameModeConfig {
-    /// Get the default player blueprint.
-    /// Falls back to a hardcoded default if blueprints list is empty.
-    pub fn default_blueprint(&self) -> PlayerBlueprint {
-        if self.player_blueprints.is_empty() {
-            return PlayerBlueprint::default();
+    /// Get the default player class config.
+    /// Falls back to a hardcoded default if player classes list is empty.
+    pub fn default_player_class_config(&self) -> PlayerClass {
+        if self.player_classes.is_empty() {
+            return PlayerClass::default();
         }
-        let idx = self.default_player_index.min(self.player_blueprints.len() - 1);
-        self.player_blueprints[idx].clone()
+        let idx = self.default_player_class.min(self.player_classes.len() - 1);
+        self.player_classes[idx].clone()
     }
 
-    /// Find a player blueprint by name.
-    /// Returns `None` if no blueprint with the given name exists.
-    pub fn find_blueprint(&self, name: &str) -> Option<&PlayerBlueprint> {
-        self.player_blueprints.iter().find(|bp| bp.name == name)
+    /// Find a player class by name.
+    /// Returns `None` if no player class with the given name exists.
+    pub fn find_player_class(&self, name: &str) -> Option<&PlayerClass> {
+        self.player_classes.iter().find(|bp| bp.name == name)
     }
 
-    /// Resolve which blueprint to use for a given spawn point.
-    /// If the spawn point specifies a blueprint name and it exists, use that.
-    /// Otherwise, use the default blueprint.
-    pub fn resolve_blueprint(&self, blueprint_name: &str) -> PlayerBlueprint {
-        if blueprint_name.is_empty() {
-            return self.default_blueprint();
+    /// Resolve which player class to use for a given spawn point.
+    /// If the spawn point specifies a player class name and it exists, use that.
+    /// Otherwise, use the default player class.
+    pub fn resolve_player_class(&self, player_class_name: &str) -> PlayerClass {
+        if player_class_name.is_empty() {
+            return self.default_player_class_config();
         }
-        self.find_blueprint(blueprint_name)
+        self.find_player_class(player_class_name)
             .cloned()
-            .unwrap_or_else(|| self.default_blueprint())
+            .unwrap_or_else(|| self.default_player_class_config())
     }
 }
 
@@ -130,9 +130,9 @@ mod tests {
         assert_eq!(config.spawn_behavior, SpawnBehavior::Auto);
         assert!(config.cursor_lock_on_play);
         assert!(config.show_crosshair);
-        assert_eq!(config.player_blueprints.len(), 1);
-        assert_eq!(config.default_player_index, 0);
-        let bp = config.default_blueprint();
+        assert_eq!(config.player_classes.len(), 1);
+        assert_eq!(config.default_player_class, 0);
+        let bp = config.default_player_class_config();
         assert_eq!(bp.name, "Default Player");
         assert_eq!(bp.mesh, "capsule");
         assert!(bp.move_speed > 0.0);
@@ -148,9 +148,9 @@ mod tests {
             spawn_behavior: SpawnBehavior::AtSpawnPoint,
             cursor_lock_on_play: false,
             show_crosshair: false,
-            player_blueprints: vec![
-                PlayerBlueprint::default(),
-                PlayerBlueprint {
+            player_classes: vec![
+                PlayerClass::default(),
+                PlayerClass {
                     name: "Warrior".into(),
                     mesh: "robot".into(),
                     move_speed: 10.0,
@@ -162,7 +162,7 @@ mod tests {
                     mass: 100.0,
                 },
             ],
-            default_player_index: 1,
+            default_player_class: 1,
         };
 
         let ron_str =
@@ -173,9 +173,9 @@ mod tests {
         assert_eq!(config2.spawn_behavior, SpawnBehavior::AtSpawnPoint);
         assert!(!config2.cursor_lock_on_play);
         assert!(!config2.show_crosshair);
-        assert_eq!(config2.player_blueprints.len(), 2);
-        assert_eq!(config2.default_player_index, 1);
-        let bp = config2.default_blueprint();
+        assert_eq!(config2.player_classes.len(), 2);
+        assert_eq!(config2.default_player_class, 1);
+        let bp = config2.default_player_class_config();
         assert_eq!(bp.name, "Warrior");
         assert_eq!(bp.mesh, "robot");
     }
@@ -202,12 +202,12 @@ mod tests {
         let default = GameModeConfig::default();
         assert_eq!(config.gravity, default.gravity);
         assert_eq!(config.spawn_behavior, default.spawn_behavior);
-        assert_eq!(config.player_blueprints.len(), 1);
+        assert_eq!(config.player_classes.len(), 1);
     }
 
     #[test]
-    fn player_blueprint_serializes_correctly() {
-        let bp = PlayerBlueprint {
+    fn player_class_serializes_correctly() {
+        let bp = PlayerClass {
             name: "Hero".into(),
             mesh: "hero_mesh".into(),
             move_speed: 8.0,
@@ -219,47 +219,47 @@ mod tests {
             mass: 90.0,
         };
         let ron_str = ron::ser::to_string(&bp).unwrap();
-        let deserialized: PlayerBlueprint = ron::from_str(&ron_str).unwrap();
+        let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
         assert_eq!(deserialized, bp);
     }
 
     #[test]
-    fn resolve_blueprint_by_name() {
+    fn resolve_player_class_by_name() {
         let config = GameModeConfig {
-            player_blueprints: vec![
-                PlayerBlueprint {
+            player_classes: vec![
+                PlayerClass {
                     name: "Alpha".into(),
                     ..Default::default()
                 },
-                PlayerBlueprint {
+                PlayerClass {
                     name: "Beta".into(),
                     mesh: "cube".into(),
                     ..Default::default()
                 },
             ],
-            default_player_index: 0,
+            default_player_class: 0,
             ..Default::default()
         };
-        let bp = config.resolve_blueprint("Beta");
+        let bp = config.resolve_player_class("Beta");
         assert_eq!(bp.name, "Beta");
         assert_eq!(bp.mesh, "cube");
 
         // Empty name returns default
-        let bp = config.resolve_blueprint("");
+        let bp = config.resolve_player_class("");
         assert_eq!(bp.name, "Alpha");
 
         // Unknown name returns default
-        let bp = config.resolve_blueprint("NonExistent");
+        let bp = config.resolve_player_class("NonExistent");
         assert_eq!(bp.name, "Alpha");
     }
 
     #[test]
-    fn default_blueprint_fallback_when_empty() {
+    fn default_player_class_config_fallback_when_empty() {
         let config = GameModeConfig {
-            player_blueprints: vec![],
+            player_classes: vec![],
             ..Default::default()
         };
-        let bp = config.default_blueprint();
+        let bp = config.default_player_class_config();
         assert_eq!(bp.name, "Default Player");
     }
 }

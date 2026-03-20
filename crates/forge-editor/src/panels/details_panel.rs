@@ -166,17 +166,17 @@ impl DetailsPanel {
             ui.add_space(4.0);
         }
         if world.has::<SpawnPoint>(entity) {
-            let blueprint_names: Vec<String> = world
+            let player_class_names: Vec<String> = world
                 .resource::<GameModeConfig>()
                 .map(|config| {
                     config
-                        .player_blueprints
+                        .player_classes
                         .iter()
-                        .map(|bp| bp.name.clone())
+                        .map(|pc| pc.name.clone())
                         .collect()
                 })
                 .unwrap_or_default();
-            spawn_point::spawn_point_card_ui(ui, world, entity, &blueprint_names);
+            spawn_point::spawn_point_card_ui(ui, world, entity, &player_class_names);
             ui.add_space(4.0);
         }
         if world.has::<Script>(entity) {

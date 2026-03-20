@@ -245,6 +245,11 @@ impl EditorApp {
         Self::apply_game_mode_config(world, &config);
     }
 
+    fn sync_generation_panels_from_settings(&mut self, settings: &VoxelWorldSettings) {
+        self.world_panel.sync_from_settings(settings);
+        self.landscape_panel.sync_from_settings(settings);
+    }
+
     fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
         let entity = Self::ensure_voxel_world_entity(world);
         let settings = self.world_panel.snapshot_settings();
@@ -597,7 +602,7 @@ impl EditorApp {
                     SpawnPoint {
                         is_default: true,
                         label: "Player Start".into(),
-                        player_blueprint: String::new(),
+                        player_class: String::new(),
                     },
                 );
                 // Visible capsule so you can see the spawn location in the editor.
@@ -1199,8 +1204,8 @@ impl EditorApp {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Determine spawn position and blueprint based on SpawnBehavior (UE5-style).
-                    let (player_start_pos, spawn_blueprint_name) = {
+                    // Determine spawn position and player class based on SpawnBehavior (UE5-style).
+                    let (player_start_pos, spawn_class_name) = {
                         let mut sq = forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
                         let points: Vec<_> = sq.collect(world);
                         let chosen = points
@@ -1210,7 +1215,7 @@ impl EditorApp {
                         (
                             chosen.map(|(_, t)| t.translation),
                             chosen
-                                .map(|(sp, _)| sp.player_blueprint.clone())
+                                .map(|(sp, _)| sp.player_class.clone())
                                 .unwrap_or_default(),
                         )
                     };
@@ -1244,14 +1249,14 @@ impl EditorApp {
                         SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                     };
 
-                    // Resolve which PlayerBlueprint to use.
-                    let blueprint = game_config.resolve_blueprint(&spawn_blueprint_name);
+                    // Resolve which PlayerClass to use.
+                    let player_class = game_config.resolve_player_class(&spawn_class_name);
                     tracing::info!(
-                        "Spawning player with blueprint '{}' (mesh={}, speed={}, mass={})",
-                        blueprint.name,
-                        blueprint.mesh,
-                        blueprint.move_speed,
-                        blueprint.mass,
+                        "Spawning player with class '{}' (mesh={}, speed={}, mass={})",
+                        player_class.name,
+                        player_class.mesh,
+                        player_class.move_speed,
+                        player_class.mass,
                     );
 
                     // Spawn player entity at the determined position.
@@ -1261,10 +1266,10 @@ impl EditorApp {
                         player,
                         CharacterController {
                             yaw: self.editor_camera_yaw,
-                            camera_mode: blueprint.camera_mode.clone(),
-                            move_speed: blueprint.move_speed,
-                            jump_force: blueprint.jump_force,
-                            sprint_multiplier: blueprint.sprint_multiplier,
+                            camera_mode: player_class.camera_mode.clone(),
+                            move_speed: player_class.move_speed,
+                            jump_force: player_class.jump_force,
+                            sprint_multiplier: player_class.sprint_multiplier,
                             ..Default::default()
                         },
                     );
@@ -1272,7 +1277,7 @@ impl EditorApp {
                         player,
                         RigidBody {
                             body_type: RigidBodyType::KinematicVelocityBased,
-                            mass: blueprint.mass,
+                            mass: player_class.mass,
                             gravity_scale: 1.0,
                             ..Default::default()
                         },
@@ -1281,14 +1286,14 @@ impl EditorApp {
                         player,
                         Collider {
                             shape: ColliderShape::Capsule {
-                                half_height: blueprint.collider_half_height,
-                                radius: blueprint.collider_radius,
+                                half_height: player_class.collider_half_height,
+                                radius: player_class.collider_radius,
                             },
                             ..Default::default()
                         },
                     );
                     world.insert(player, Velocity::default());
-                    world.insert(player, MeshRenderer::new(&blueprint.mesh));
+                    world.insert(player, MeshRenderer::new(&player_class.mesh));
                     self.play_mode.player_entity = Some(player);
 
                     // Insert input resources for the character controller system.
@@ -1342,6 +1347,7 @@ impl EditorApp {
             self.sync_world_panel_from_world(world);
             let settings = self.world_panel.snapshot_settings();
             Self::rebuild_voxel_world_resource(world, &settings);
+            self.sync_generation_panels_from_settings(&settings);
             self.selection.clear();
             self.undo_stack.clear();
             self.current_scene_path = None;
@@ -1418,6 +1424,11 @@ impl EditorApp {
             self.world_panel.generate_requested = false;
 
             if let Some(resource) = world.resource::<VoxelWorldResource>() {
+                let synced_settings = resource.settings.clone();
+                self.sync_generation_panels_from_settings(&synced_settings);
+            }
+
+            if let Some(resource) = world.resource::<VoxelWorldResource>() {
                 let mesh_count = resource.chunk_meshes.len();
                 let total_verts: usize = resource
                     .chunk_meshes
@@ -1489,6 +1500,7 @@ impl EditorApp {
                             self.sync_world_panel_from_world(world);
                             let settings = self.world_panel.snapshot_settings();
                             Self::rebuild_voxel_world_resource(world, &settings);
+                            self.sync_generation_panels_from_settings(&settings);
                             self.selection.clear();
                             self.undo_stack.clear();
                             self.current_scene_path = Some(path.clone());
@@ -1584,6 +1596,23 @@ mod tests {
             sun_direction.y > 0.0,
             "default sun should start above the horizon"
         );
+    }
+
+    #[test]
+    fn test_new_scene_refreshes_landscape_panel_settings() {
+        let mut editor = EditorApp::new();
+        editor.landscape_panel.settings.world_gen.biomes.clear();
+
+        let mut world = World::new();
+        editor.pending.new_scene = true;
+        editor.process_deferred(&mut world);
+
+        let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
+        let settings = world
+            .get::<VoxelWorldSettings>(voxel_world)
+            .expect("voxel world settings should exist");
+
+        assert_eq!(editor.landscape_panel.snapshot_settings(), settings.clone());
     }
 
     #[test]

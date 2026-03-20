@@ -303,10 +303,10 @@ pub struct WorldPanel {
     pub game_mode_cursor_lock: bool,
     /// Whether to show a crosshair in play mode.
     pub game_mode_show_crosshair: bool,
-    /// Player blueprints.
-    pub game_mode_player_blueprints: Vec<forge_physics::PlayerBlueprint>,
-    /// Index of the default player blueprint.
-    pub game_mode_default_player_index: usize,
+    /// Player classes.
+    pub game_mode_player_classes: Vec<forge_physics::PlayerClass>,
+    /// Index of the default player class.
+    pub game_mode_default_player_class: usize,
 }
 
 impl WorldPanel {
@@ -356,8 +356,8 @@ impl WorldPanel {
             game_mode_spawn_behavior: 0,
             game_mode_cursor_lock: true,
             game_mode_show_crosshair: true,
-            game_mode_player_blueprints: vec![forge_physics::PlayerBlueprint::default()],
-            game_mode_default_player_index: 0,
+            game_mode_player_classes: vec![forge_physics::PlayerClass::default()],
+            game_mode_default_player_class: 0,
         }
     }
 
@@ -486,8 +486,8 @@ impl WorldPanel {
             },
             cursor_lock_on_play: self.game_mode_cursor_lock,
             show_crosshair: self.game_mode_show_crosshair,
-            player_blueprints: self.game_mode_player_blueprints.clone(),
-            default_player_index: self.game_mode_default_player_index,
+            player_classes: self.game_mode_player_classes.clone(),
+            default_player_class: self.game_mode_default_player_class,
         }
     }
 
@@ -503,8 +503,8 @@ impl WorldPanel {
         };
         self.game_mode_cursor_lock = config.cursor_lock_on_play;
         self.game_mode_show_crosshair = config.show_crosshair;
-        self.game_mode_player_blueprints = config.player_blueprints.clone();
-        self.game_mode_default_player_index = config.default_player_index;
+        self.game_mode_player_classes = config.player_classes.clone();
+        self.game_mode_default_player_class = config.default_player_class;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -556,14 +556,14 @@ impl WorldPanel {
 
                 ui.separator();
 
-                // Default Player Blueprint selector
+                // Default Player Class selector
                 let bp_names: Vec<String> = self
-                    .game_mode_player_blueprints
+                    .game_mode_player_classes
                     .iter()
                     .map(|bp| bp.name.clone())
                     .collect();
                 let default_name = bp_names
-                    .get(self.game_mode_default_player_index)
+                    .get(self.game_mode_default_player_class)
                     .cloned()
                     .unwrap_or_else(|| "None".to_string());
                 ui.horizontal(|ui| {
@@ -574,18 +574,18 @@ impl WorldPanel {
                             for (i, name) in bp_names.iter().enumerate() {
                                 if ui
                                     .selectable_label(
-                                        self.game_mode_default_player_index == i,
+                                        self.game_mode_default_player_class == i,
                                         name,
                                     )
                                     .clicked()
                                 {
-                                    self.game_mode_default_player_index = i;
+                                    self.game_mode_default_player_class = i;
                                 }
                             }
                         });
                 });
                 ui.label(
-                    egui::RichText::new("(Edit blueprints in Settings panel)")
+                    egui::RichText::new("(Edit player classes in Settings panel)")
                         .small()
                         .weak(),
                 );

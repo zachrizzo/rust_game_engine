@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 pub struct SpawnPoint {
     pub is_default: bool,
     pub label: String,
-    /// Name of the PlayerBlueprint to spawn at this point.
-    /// If empty, uses the GameMode's default player blueprint.
-    pub player_blueprint: String,
+    /// Name of the PlayerClass to spawn at this point.
+    /// If empty, uses the GameMode's default player class.
+    pub player_class: String,
 }
 
 impl Default for SpawnPoint {
@@ -19,7 +19,7 @@ impl Default for SpawnPoint {
         Self {
             is_default: true,
             label: "Spawn".to_string(),
-            player_blueprint: String::new(),
+            player_class: String::new(),
         }
     }
 }
@@ -35,7 +35,7 @@ mod tests {
         let sp = SpawnPoint::default();
         assert!(sp.is_default);
         assert_eq!(sp.label, "Spawn");
-        assert_eq!(sp.player_blueprint, "");
+        assert_eq!(sp.player_class, "");
     }
 
     #[test]
@@ -43,7 +43,7 @@ mod tests {
         let sp = SpawnPoint {
             is_default: false,
             label: "Player Start".to_string(),
-            player_blueprint: "Warrior".to_string(),
+            player_class: "Warrior".to_string(),
         };
 
         let ron_str = ron::ser::to_string_pretty(&sp, ron::ser::PrettyConfig::default()).unwrap();
@@ -51,7 +51,7 @@ mod tests {
 
         assert!(!sp2.is_default);
         assert_eq!(sp2.label, "Player Start");
-        assert_eq!(sp2.player_blueprint, "Warrior");
+        assert_eq!(sp2.player_class, "Warrior");
     }
 
     #[test]
@@ -61,6 +61,6 @@ mod tests {
         let default = SpawnPoint::default();
         assert_eq!(sp.is_default, default.is_default);
         assert_eq!(sp.label, default.label);
-        assert_eq!(sp.player_blueprint, default.player_blueprint);
+        assert_eq!(sp.player_class, default.player_class);
     }
 }

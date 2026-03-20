@@ -10,7 +10,7 @@ pub fn spawn_point_card_ui(
     ui: &mut egui::Ui,
     world: &mut World,
     entity: Entity,
-    blueprints: &[String],
+    player_classes: &[String],
 ) {
     let (is_open, action) = card_header(
         ui,
@@ -50,35 +50,35 @@ pub fn spawn_point_card_ui(
             }
         });
 
-        // Player Blueprint dropdown
+        // Player Class dropdown
         ui.horizontal(|ui| {
-            ui.label("Player Blueprint");
-            let selected_text = if sp.player_blueprint.is_empty() {
+            ui.label("Player Class");
+            let selected_text = if sp.player_class.is_empty() {
                 "(Game Mode Default)".to_string()
             } else {
-                sp.player_blueprint.clone()
+                sp.player_class.clone()
             };
-            egui::ComboBox::from_id_salt("spawn_point_blueprint")
+            egui::ComboBox::from_id_salt("spawn_point_player_class")
                 .selected_text(&selected_text)
                 .show_ui(ui, |ui| {
                     // Option: use game mode default
                     if ui
                         .selectable_label(
-                            sp.player_blueprint.is_empty(),
+                            sp.player_class.is_empty(),
                             "(Game Mode Default)",
                         )
                         .clicked()
                     {
-                        sp.player_blueprint = String::new();
+                        sp.player_class = String::new();
                         changed = true;
                     }
-                    // Options: each available blueprint
-                    for name in blueprints {
+                    // Options: each available player class
+                    for name in player_classes {
                         if ui
-                            .selectable_label(sp.player_blueprint == *name, name)
+                            .selectable_label(sp.player_class == *name, name)
                             .clicked()
                         {
-                            sp.player_blueprint = name.clone();
+                            sp.player_class = name.clone();
                             changed = true;
                         }
                     }
