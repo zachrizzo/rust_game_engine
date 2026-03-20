@@ -12,8 +12,9 @@ use crate::editor_mode::EditorMode;
 use crate::layout::LayoutConfig;
 use crate::panels::{
     ContentDrawer, DetailsPanel, EntityPreset, LandscapePanel, ModeBarPanel, OutlinerPanel,
-    OutputLog, PlacementPanel, SettingsPanel, ViewportPanel, ViewportToolbar, WorldPanel,
+    OutputLog, PlacementPanel, SettingsPanel, ViewportPanel, ViewportToolbar,
 };
+use crate::panels::script_editor::ScriptEditorPanel;
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 
@@ -86,8 +87,8 @@ pub struct EditorApp {
     pub landscape_panel: LandscapePanel,
     pub placement_panel: PlacementPanel,
 
-    // Keep old world_panel for sync methods (rendering/game mode settings)
-    pub world_panel: WorldPanel,
+    /// Blueprint-style visual script editor (opened from content browser).
+    pub script_editor: ScriptEditorPanel,
 
     // Existing state
     pub selection: SelectionState,
@@ -123,7 +124,7 @@ impl EditorApp {
             settings_panel: SettingsPanel::new(),
             landscape_panel: LandscapePanel::new(),
             placement_panel: PlacementPanel::new(),
-            world_panel: WorldPanel::new(),
+            script_editor: ScriptEditorPanel::new(),
             selection: SelectionState::new(),
             undo_stack: UndoStack::new(),
             pending: PendingActions::default(),
@@ -219,60 +220,34 @@ impl EditorApp {
 
     // ── World sync methods ───────────────────────────────────────────
 
-    fn sync_world_panel_from_world(&mut self, world: &mut World) {
+    /// Sync panel state from ECS world resources (called each frame before rendering UI).
+    fn sync_panels_from_world(&mut self, world: &mut World) {
+        // Sync voxel settings → landscape panel
         let entity = Self::ensure_voxel_world_entity(world);
         if let Some(settings) = world.get::<VoxelWorldSettings>(entity) {
-            self.world_panel.sync_from_settings(settings);
+            self.landscape_panel.sync_from_settings(settings);
         }
+        // Sync rendering resources → settings panel
         if let (Some(shadow), Some(post_process), Some(renderer_settings)) = (
             world.resource::<ShadowConfig>(),
             world.resource::<PostProcessConfig>(),
             world.resource::<RendererSettings>(),
         ) {
-            self.world_panel
-                .sync_rendering_from_resources(shadow, post_process, renderer_settings);
-            // Also sync the new settings panel from the same resources.
             self.settings_panel
                 .sync_from_resources(shadow, post_process, renderer_settings);
         }
+        // Sync game mode → settings panel + crosshair
         let config = Self::ensure_game_mode_config(world);
-        self.world_panel.sync_from_game_mode_config(&config);
         self.settings_panel.sync_from_game_mode_config(&config);
         self.viewport.show_crosshair = config.show_crosshair;
         Self::apply_game_mode_config(world, &config);
     }
 
-    fn sync_generation_panels_from_settings(&mut self, settings: &VoxelWorldSettings) {
-        self.world_panel.sync_from_settings(settings);
-        self.landscape_panel.sync_from_settings(settings);
-    }
-
-    fn persist_world_panel_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
+    /// Persist landscape panel voxel settings back to ECS world. Returns the settings.
+    fn persist_landscape_to_world(&mut self, world: &mut World) -> VoxelWorldSettings {
         let entity = Self::ensure_voxel_world_entity(world);
-        let settings = self.world_panel.snapshot_settings();
+        let settings = self.landscape_panel.snapshot_settings();
         world.insert(entity, settings.clone());
-        let shadow_snapshot = world.resource::<ShadowConfig>().cloned();
-        let post_process_snapshot = world.resource::<PostProcessConfig>().cloned();
-        let renderer_settings_snapshot = world.resource::<RendererSettings>().cloned();
-        if let (Some(mut shadow), Some(mut post_process), Some(mut renderer_settings)) = (
-            shadow_snapshot,
-            post_process_snapshot,
-            renderer_settings_snapshot,
-        ) {
-            self.world_panel.apply_rendering_to_resources(
-                &mut shadow,
-                &mut post_process,
-                &mut renderer_settings,
-            );
-            world.insert_resource(shadow);
-            world.insert_resource(post_process);
-            world.insert_resource(renderer_settings);
-        }
-        let game_mode = self.world_panel.game_mode_config();
-        world.insert(entity, game_mode.clone());
-        world.insert_resource(game_mode.clone());
-        self.viewport.show_crosshair = game_mode.show_crosshair;
-        Self::apply_game_mode_config(world, &game_mode);
         settings
     }
 
@@ -697,7 +672,7 @@ impl EditorApp {
         }
 
         // Sync state from world to panels
-        self.sync_world_panel_from_world(world);
+        self.sync_panels_from_world(world);
         self.viewport.sync_play_state(self.play_mode.mode);
 
         // ── Menu bar (top) ──
@@ -803,6 +778,22 @@ impl EditorApp {
                 });
         }
 
+
+        // Handle script editor signals from content drawer
+        if let Some(path) = self.content_drawer.open_script_path.take() {
+            self.script_editor.open_file(path);
+        }
+        if let Some(dir) = self.content_drawer.new_script_dir.take() {
+            let mut name = "new_script".to_string();
+            for i in 1..=99usize {
+                let candidate = dir.join(format!("{}.rhai", name));
+                if !candidate.exists() { break; }
+                name = format!("new_script_{}", i);
+            }
+            self.script_editor.new_script(&dir, &name);
+            self.content_drawer.needs_refresh = true;
+        }
+        self.script_editor.show(ctx);
         // ── Handle "New Material" request from the content drawer ──
         if self.content_drawer.new_material_requested {
             self.content_drawer.new_material_requested = false;
@@ -1321,7 +1312,7 @@ impl EditorApp {
                 world.remove_resource::<forge_core::Time>();
                 world.remove_resource::<GameCameraState>();
                 world.remove_resource::<GameModeConfig>();
-                self.sync_world_panel_from_world(world);
+                self.sync_panels_from_world(world);
                 tracing::info!("Exited play mode");
             }
         }
@@ -1341,10 +1332,10 @@ impl EditorApp {
             self.pending.new_scene = false;
             Self::new_scene(world);
             world.remove_resource::<VoxelWorldResource>();
-            self.sync_world_panel_from_world(world);
-            let settings = self.world_panel.snapshot_settings();
+            self.sync_panels_from_world(world);
+            let settings = self.landscape_panel.snapshot_settings();
             Self::rebuild_voxel_world_resource(world, &settings);
-            self.sync_generation_panels_from_settings(&settings);
+            self.landscape_panel.sync_from_settings(&settings);
             self.selection.clear();
             self.undo_stack.clear();
             self.current_scene_path = None;
@@ -1400,12 +1391,11 @@ impl EditorApp {
             }
         }
 
-        let settings = self.persist_world_panel_to_world(world);
+        let settings = self.persist_landscape_to_world(world);
         self.persist_settings_panel_to_world(world);
 
         // Handle terrain generation from landscape panel.
         let should_rebuild = self.landscape_panel.generate_requested
-            || self.world_panel.generate_requested
             || world.resource::<VoxelWorldResource>().is_none();
         if should_rebuild {
             // If landscape panel triggered the generation, use its full settings.
@@ -1418,11 +1408,10 @@ impl EditorApp {
                 Self::rebuild_voxel_world_resource(world, &settings);
             }
             self.landscape_panel.generate_requested = false;
-            self.world_panel.generate_requested = false;
 
             if let Some(resource) = world.resource::<VoxelWorldResource>() {
                 let synced_settings = resource.settings.clone();
-                self.sync_generation_panels_from_settings(&synced_settings);
+                self.landscape_panel.sync_from_settings(&synced_settings);
             }
 
             if let Some(resource) = world.resource::<VoxelWorldResource>() {
@@ -1494,10 +1483,10 @@ impl EditorApp {
                         Ok(roots) => {
                             Self::ensure_voxel_world_entity(world);
                             world.remove_resource::<VoxelWorldResource>();
-                            self.sync_world_panel_from_world(world);
-                            let settings = self.world_panel.snapshot_settings();
+                            self.sync_panels_from_world(world);
+                            let settings = self.landscape_panel.snapshot_settings();
                             Self::rebuild_voxel_world_resource(world, &settings);
-                            self.sync_generation_panels_from_settings(&settings);
+                            self.landscape_panel.sync_from_settings(&settings);
                             self.selection.clear();
                             self.undo_stack.clear();
                             self.current_scene_path = Some(path.clone());
