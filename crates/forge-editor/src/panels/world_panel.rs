@@ -299,7 +299,7 @@ pub struct WorldPanel {
     pub game_mode_gravity: [f32; 3],
     /// Default camera mode (0=FirstPerson, 1=ThirdPerson).
     pub game_mode_camera_mode: u8,
-    /// Spawn behavior (0=AtEditorCamera, 1=AtSpawnPoint, 2=AtOrigin).
+    /// Spawn behavior (0=Auto, 1=AtEditorCamera, 2=AtSpawnPoint, 3=AtOrigin).
     pub game_mode_spawn_behavior: u8,
     /// Whether to lock the cursor when entering play mode.
     pub game_mode_cursor_lock: bool,
@@ -477,7 +477,7 @@ impl WorldPanel {
 
     /// Build a `GameModeConfig` from the current panel state.
     pub fn game_mode_config(&self) -> forge_physics::GameModeConfig {
-        use forge_physics::{CameraMode, GameModeConfig, SpawnBehavior};
+        use forge_physics::{CameraMode, GameModeConfig, PlayerClass, SpawnBehavior};
         GameModeConfig {
             gravity: glam::Vec3::new(
                 self.game_mode_gravity[0],
@@ -490,15 +490,17 @@ impl WorldPanel {
                 CameraMode::ThirdPerson
             },
             spawn_behavior: match self.game_mode_spawn_behavior {
-                1 => SpawnBehavior::AtSpawnPoint,
-                2 => SpawnBehavior::AtOrigin,
-                _ => SpawnBehavior::AtEditorCamera,
+                1 => SpawnBehavior::AtEditorCamera,
+                2 => SpawnBehavior::AtSpawnPoint,
+                3 => SpawnBehavior::AtOrigin,
+                _ => SpawnBehavior::Auto,
             },
             cursor_lock_on_play: self.game_mode_cursor_lock,
             show_crosshair: self.game_mode_show_crosshair,
             player_move_speed: self.game_mode_move_speed,
             player_jump_force: self.game_mode_jump_force,
             player_sprint_multiplier: self.game_mode_sprint_multiplier,
+            player_class: PlayerClass::Default,
         }
     }
 
@@ -512,9 +514,10 @@ impl WorldPanel {
             1
         };
         self.game_mode_spawn_behavior = match config.spawn_behavior {
-            SpawnBehavior::AtEditorCamera => 0,
-            SpawnBehavior::AtSpawnPoint => 1,
-            SpawnBehavior::AtOrigin => 2,
+            SpawnBehavior::Auto => 0,
+            SpawnBehavior::AtEditorCamera => 1,
+            SpawnBehavior::AtSpawnPoint => 2,
+            SpawnBehavior::AtOrigin => 3,
         };
         self.game_mode_cursor_lock = config.cursor_lock_on_play;
         self.game_mode_show_crosshair = config.show_crosshair;
@@ -556,22 +559,25 @@ impl WorldPanel {
                 ui.label("Spawn Behavior");
                 egui::ComboBox::from_id_salt("spawn_behavior")
                     .selected_text(match self.game_mode_spawn_behavior {
-                        0 => "At Editor Camera",
-                        1 => "At Spawn Point",
-                        _ => "At Origin",
+                        0 => "Auto",
+                        1 => "At Editor Camera",
+                        2 => "At Player Start",
+                        3 => "At Origin",
+                        _ => "Auto",
                     })
                     .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.game_mode_spawn_behavior, 0, "Auto");
                         ui.selectable_value(
                             &mut self.game_mode_spawn_behavior,
-                            0,
+                            1,
                             "At Editor Camera",
                         );
                         ui.selectable_value(
                             &mut self.game_mode_spawn_behavior,
-                            1,
-                            "At Spawn Point",
+                            2,
+                            "At Player Start",
                         );
-                        ui.selectable_value(&mut self.game_mode_spawn_behavior, 2, "At Origin");
+                        ui.selectable_value(&mut self.game_mode_spawn_behavior, 3, "At Origin");
                     });
 
                 ui.separator();

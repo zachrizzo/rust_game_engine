@@ -8,6 +8,8 @@ use crate::character_controller::CameraMode;
 /// How the player is spawned when entering play mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SpawnBehavior {
+    /// Automatically detect: use Player Start if one exists, otherwise editor camera.
+    Auto,
     AtEditorCamera,
     AtSpawnPoint,
     AtOrigin,
@@ -15,7 +17,27 @@ pub enum SpawnBehavior {
 
 impl Default for SpawnBehavior {
     fn default() -> Self {
-        Self::AtEditorCamera
+        Self::Auto
+    }
+}
+
+/// Player character configuration used when spawning during play mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlayerClass {
+    /// Default FPS/TPS character with capsule collider.
+    Default,
+    /// Custom player with specific mesh and settings.
+    Custom {
+        mesh: String,
+        move_speed: f32,
+        jump_force: f32,
+        sprint_multiplier: f32,
+    },
+}
+
+impl Default for PlayerClass {
+    fn default() -> Self {
+        Self::Default
     }
 }
 
@@ -31,6 +53,7 @@ pub struct GameModeConfig {
     pub player_move_speed: f32,
     pub player_jump_force: f32,
     pub player_sprint_multiplier: f32,
+    pub player_class: PlayerClass,
 }
 
 impl Default for GameModeConfig {
@@ -38,12 +61,13 @@ impl Default for GameModeConfig {
         Self {
             gravity: glam::Vec3::new(0.0, -9.81, 0.0),
             default_camera_mode: CameraMode::FirstPerson,
-            spawn_behavior: SpawnBehavior::AtEditorCamera,
+            spawn_behavior: SpawnBehavior::Auto,
             cursor_lock_on_play: true,
             show_crosshair: true,
             player_move_speed: 6.0,
             player_jump_force: 8.0,
             player_sprint_multiplier: 1.8,
+            player_class: PlayerClass::Default,
         }
     }
 }
@@ -59,12 +83,13 @@ mod tests {
         let config = GameModeConfig::default();
         assert_eq!(config.gravity, glam::Vec3::new(0.0, -9.81, 0.0));
         assert_eq!(config.default_camera_mode, CameraMode::FirstPerson);
-        assert_eq!(config.spawn_behavior, SpawnBehavior::AtEditorCamera);
+        assert_eq!(config.spawn_behavior, SpawnBehavior::Auto);
         assert!(config.cursor_lock_on_play);
         assert!(config.show_crosshair);
         assert!(config.player_move_speed > 0.0);
         assert!(config.player_jump_force > 0.0);
         assert!(config.player_sprint_multiplier > 1.0);
+        assert_eq!(config.player_class, PlayerClass::Default);
     }
 
     #[test]
@@ -78,6 +103,12 @@ mod tests {
             player_move_speed: 10.0,
             player_jump_force: 12.0,
             player_sprint_multiplier: 2.5,
+            player_class: PlayerClass::Custom {
+                mesh: "robot".into(),
+                move_speed: 10.0,
+                jump_force: 15.0,
+                sprint_multiplier: 2.0,
+            },
         };
 
         let ron_str =
@@ -92,11 +123,13 @@ mod tests {
         assert_eq!(config2.player_move_speed, 10.0);
         assert_eq!(config2.player_jump_force, 12.0);
         assert_eq!(config2.player_sprint_multiplier, 2.5);
+        assert_eq!(config2.player_class, config.player_class);
     }
 
     #[test]
     fn spawn_behavior_variants_serialize_correctly() {
         for variant in &[
+            SpawnBehavior::Auto,
             SpawnBehavior::AtEditorCamera,
             SpawnBehavior::AtSpawnPoint,
             SpawnBehavior::AtOrigin,
@@ -117,5 +150,24 @@ mod tests {
         assert_eq!(config.default_camera_mode, default.default_camera_mode);
         assert_eq!(config.spawn_behavior, default.spawn_behavior);
         assert_eq!(config.player_move_speed, default.player_move_speed);
+        assert_eq!(config.player_class, PlayerClass::Default);
+    }
+
+    #[test]
+    fn player_class_variants_serialize_correctly() {
+        let default_class = PlayerClass::Default;
+        let ron_str = ron::ser::to_string(&default_class).unwrap();
+        let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
+        assert_eq!(deserialized, PlayerClass::Default);
+
+        let custom_class = PlayerClass::Custom {
+            mesh: "hero".into(),
+            move_speed: 8.0,
+            jump_force: 12.0,
+            sprint_multiplier: 2.5,
+        };
+        let ron_str = ron::ser::to_string(&custom_class).unwrap();
+        let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
+        assert_eq!(deserialized, custom_class);
     }
 }

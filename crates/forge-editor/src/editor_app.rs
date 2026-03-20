@@ -10,10 +10,10 @@ use crate::command::UndoStack;
 use crate::component_cards::light::default_directional_light_transform;
 use crate::editor_mode::EditorMode;
 use crate::layout::LayoutConfig;
-use crate::panels::scene_hierarchy::EntityPreset;
 use crate::panels::{
-    ContentDrawer, DetailsPanel, LandscapePanel, ModeBarPanel, OutlinerPanel, OutputLog,
-    PlacementPanel, ProfilerPanel, SettingsPanel, ViewportPanel, ViewportToolbar, WorldPanel,
+    ContentDrawer, DetailsPanel, EntityPreset, LandscapePanel, ModeBarPanel, OutlinerPanel,
+    OutputLog, PlacementPanel, ProfilerPanel, SettingsPanel, ViewportPanel, ViewportToolbar,
+    WorldPanel,
 };
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
@@ -21,8 +21,8 @@ use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_physics::{
-    CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody, RigidBodyType,
-    SpawnBehavior, SpawnPoint, Velocity,
+    CharacterController, Collider, ColliderShape, GameModeConfig, PlayerClass, RigidBody,
+    RigidBodyType, SpawnBehavior, SpawnPoint, Velocity,
 };
 use forge_postprocess::PostProcessConfig;
 use forge_renderer::{
@@ -33,7 +33,7 @@ use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
 use forge_terrain::voxel::physics::VoxelPhysicsState;
 use forge_terrain::voxel::world::VoxelWorld;
-use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
+use forge_terrain::{VoxelWorldSettings, VOXEL_WORLD_ENTITY_NAME};
 
 /// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
 pub struct VoxelWorldResource {
@@ -570,7 +570,10 @@ impl EditorApp {
             }
             EntityPreset::SpawnPoint => {
                 let e = world.spawn(EntityName("Player Start".into()));
-                world.insert(e, Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+                );
                 world.insert(
                     e,
                     SpawnPoint {
@@ -696,14 +699,12 @@ impl EditorApp {
                     fps,
                     ft * 1000.0,
                     world.entity_count(),
-                    self.selection.primary().and_then(|e| {
-                        world
-                            .get::<EntityName>(e)
-                            .map(|n| n.0.as_str())
-                    }),
-                    self.current_scene_path.as_ref().and_then(|p| {
-                        p.file_name().map(|f| f.to_str().unwrap_or(""))
-                    }),
+                    self.selection
+                        .primary()
+                        .and_then(|e| world.get::<EntityName>(e).map(|n| n.0.as_str())),
+                    self.current_scene_path
+                        .as_ref()
+                        .and_then(|p| p.file_name().map(|f| f.to_str().unwrap_or(""))),
                 );
             });
 
@@ -762,24 +763,21 @@ impl EditorApp {
                         {
                             self.content_drawer.is_open = true;
                         }
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Expand")
-                                                .size(10.0)
-                                                .color(crate::theme::TEXT_SECONDARY),
-                                        )
-                                        .frame(false),
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Expand")
+                                            .size(10.0)
+                                            .color(crate::theme::TEXT_SECONDARY),
                                     )
-                                    .clicked()
-                                {
-                                    self.content_drawer.is_open = true;
-                                }
-                            },
-                        );
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                self.content_drawer.is_open = true;
+                            }
+                        });
                     });
                 });
         }
@@ -849,23 +847,26 @@ impl EditorApp {
                         .max()
                         .unwrap_or(0)
                         + 1;
-                    voxel_res.settings.materials.push(forge_terrain::VoxelMaterial {
-                        id: forge_terrain::voxel::VoxelMaterialId(new_id),
-                        name: "New Material".into(),
-                        color: [0.5, 0.5, 0.5],
-                        hardness: 5.0,
-                        rarity: 0.0,
-                        emissive: false,
-                        transparent: false,
-                        albedo_texture: None,
-                        normal_texture: None,
-                        roughness_metallic_texture: None,
-                        texture_scale: 1.0,
-                        roughness: 0.5,
-                        metallic: 0.0,
-                        detail_fade_start: 32.0,
-                        detail_fade_end: 64.0,
-                    });
+                    voxel_res
+                        .settings
+                        .materials
+                        .push(forge_terrain::VoxelMaterial {
+                            id: forge_terrain::voxel::VoxelMaterialId(new_id),
+                            name: "New Material".into(),
+                            color: [0.5, 0.5, 0.5],
+                            hardness: 5.0,
+                            rarity: 0.0,
+                            emissive: false,
+                            transparent: false,
+                            albedo_texture: None,
+                            normal_texture: None,
+                            roughness_metallic_texture: None,
+                            texture_scale: 1.0,
+                            roughness: 0.5,
+                            metallic: 0.0,
+                            detail_fade_start: 32.0,
+                            detail_fade_end: 64.0,
+                        });
                 }
                 // Shrink if entries were deleted
                 while voxel_res.settings.materials.len() > self.content_drawer.edit_entries.len()
@@ -1072,17 +1073,11 @@ impl EditorApp {
                     let center = viewport_rect.center();
                     let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
                     ui.painter().line_segment(
-                        [
-                            center - egui::vec2(8.0, 0.0),
-                            center + egui::vec2(8.0, 0.0),
-                        ],
+                        [center - egui::vec2(8.0, 0.0), center + egui::vec2(8.0, 0.0)],
                         stroke,
                     );
                     ui.painter().line_segment(
-                        [
-                            center - egui::vec2(0.0, 8.0),
-                            center + egui::vec2(0.0, 8.0),
-                        ],
+                        [center - egui::vec2(0.0, 8.0), center + egui::vec2(0.0, 8.0)],
                         stroke,
                     );
                 }
@@ -1119,8 +1114,7 @@ impl EditorApp {
                 {
                     ui.input(|i| {
                         if i.key_pressed(egui::Key::W) {
-                            self.viewport_toolbar.gizmo_mode =
-                                forge_renderer::GizmoMode::Translate;
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Translate;
                         }
                         if i.key_pressed(egui::Key::E) {
                             self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Rotate;
@@ -1186,12 +1180,9 @@ impl EditorApp {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Determine spawn position. Like UE5: if a Player Start
-                    // entity exists in the scene, ALWAYS spawn there regardless
-                    // of the spawn_behavior setting. Otherwise fall back to config.
+                    // Determine spawn position based on SpawnBehavior (UE5-style).
                     let player_start_pos = {
-                        let mut sq =
-                            forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                        let mut sq = forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
                         let points: Vec<_> = sq.collect(world);
                         points
                             .iter()
@@ -1200,16 +1191,51 @@ impl EditorApp {
                             .map(|(_, t)| t.translation)
                     };
 
-                    let spawn_pos = if let Some(pos) = player_start_pos {
-                        tracing::info!("Spawning player at Player Start position: {:?}", pos);
-                        pos
-                    } else {
-                        match game_config.spawn_behavior {
-                            SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
-                            SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
-                            SpawnBehavior::AtSpawnPoint => self.editor_camera_pos,
+                    let spawn_pos = match game_config.spawn_behavior {
+                        SpawnBehavior::Auto => {
+                            // Auto: use Player Start if one exists, otherwise editor camera.
+                            if let Some(pos) = player_start_pos {
+                                tracing::info!("Auto spawn: using Player Start at {:?}", pos);
+                                pos
+                            } else {
+                                tracing::info!(
+                                    "Auto spawn: no Player Start found, using editor camera"
+                                );
+                                self.editor_camera_pos
+                            }
                         }
+                        SpawnBehavior::AtSpawnPoint => {
+                            if let Some(pos) = player_start_pos {
+                                tracing::info!("Spawning player at Player Start: {:?}", pos);
+                                pos
+                            } else {
+                                tracing::warn!(
+                                    "SpawnBehavior is AtSpawnPoint but no Player Start found; \
+                                     falling back to editor camera"
+                                );
+                                self.editor_camera_pos
+                            }
+                        }
+                        SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
+                        SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                     };
+
+                    // Determine player movement params from player_class or global defaults.
+                    let (mesh_name, move_speed, jump_force, sprint_mult) =
+                        match &game_config.player_class {
+                            PlayerClass::Default => (
+                                "capsule".to_string(),
+                                game_config.player_move_speed,
+                                game_config.player_jump_force,
+                                game_config.player_sprint_multiplier,
+                            ),
+                            PlayerClass::Custom {
+                                mesh,
+                                move_speed,
+                                jump_force,
+                                sprint_multiplier,
+                            } => (mesh.clone(), *move_speed, *jump_force, *sprint_multiplier),
+                        };
 
                     // Spawn player entity at the determined position.
                     let player = world.spawn(EntityName("Player".into()));
@@ -1219,9 +1245,9 @@ impl EditorApp {
                         CharacterController {
                             yaw: self.editor_camera_yaw,
                             camera_mode: game_config.default_camera_mode.clone(),
-                            move_speed: game_config.player_move_speed,
-                            jump_force: game_config.player_jump_force,
-                            sprint_multiplier: game_config.player_sprint_multiplier,
+                            move_speed,
+                            jump_force,
+                            sprint_multiplier: sprint_mult,
                             ..Default::default()
                         },
                     );
@@ -1245,7 +1271,7 @@ impl EditorApp {
                         },
                     );
                     world.insert(player, Velocity::default());
-                    world.insert(player, MeshRenderer::new("capsule"));
+                    world.insert(player, MeshRenderer::new(&mesh_name));
                     self.play_mode.player_entity = Some(player);
 
                     // Insert input resources for the character controller system.
@@ -1525,8 +1551,7 @@ mod tests {
         let mut world = World::new();
         EditorApp::new_scene(&mut world);
         assert_eq!(world.entity_count(), 4);
-        let voxel_world =
-            EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
+        let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
         assert!(world.has::<VoxelWorldSettings>(voxel_world));
         assert!(world.has::<GameModeConfig>(voxel_world));
         assert!(world.has_resource::<GameModeConfig>());

@@ -17,7 +17,7 @@ pub use character_systems::{character_controller_system, ground_detection_system
 pub use components::{
     Collider, ColliderShape, ExternalForce, ExternalImpulse, RigidBody, RigidBodyType, Velocity,
 };
-pub use game_mode::{GameModeConfig, SpawnBehavior};
+pub use game_mode::{GameModeConfig, PlayerClass, SpawnBehavior};
 pub use physics_world::{PhysicsWorld, RaycastHit};
 pub use plugin::PhysicsPlugin;
 pub use spawn_point::SpawnPoint;
