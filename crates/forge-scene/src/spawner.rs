@@ -473,6 +473,7 @@ mod tests {
             SpawnPoint {
                 is_default: true,
                 label: "Main".to_string(),
+                player_blueprint: String::new(),
             },
         );
 
@@ -482,9 +483,12 @@ mod tests {
             world_settings,
             GameModeConfig {
                 gravity: Vec3::new(0.0, -12.0, 0.0),
-                default_camera_mode: PhysicsCameraMode::ThirdPerson,
                 spawn_behavior: SpawnBehavior::AtSpawnPoint,
-                player_move_speed: 8.0,
+                player_blueprints: vec![forge_physics::PlayerBlueprint {
+                    camera_mode: PhysicsCameraMode::ThirdPerson,
+                    move_speed: 8.0,
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         );
@@ -539,7 +543,8 @@ mod tests {
             .expect("game mode config should round-trip");
         assert_eq!(config.gravity, Vec3::new(0.0, -12.0, 0.0));
         assert_eq!(config.spawn_behavior, SpawnBehavior::AtSpawnPoint);
-        assert_eq!(config.default_camera_mode, PhysicsCameraMode::ThirdPerson);
-        assert_eq!(config.player_move_speed, 8.0);
+        let bp = config.default_blueprint();
+        assert_eq!(bp.camera_mode, PhysicsCameraMode::ThirdPerson);
+        assert_eq!(bp.move_speed, 8.0);
     }
 }

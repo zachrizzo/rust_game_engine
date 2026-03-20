@@ -1106,7 +1106,7 @@ fn execute_set_game_mode(
         }
         "default_camera_mode" => {
             if let Some(s) = value.as_str() {
-                config.default_camera_mode = match s {
+                let mode = match s {
                     "first_person" | "FirstPerson" => CameraMode::FirstPerson,
                     "third_person" | "ThirdPerson" => CameraMode::ThirdPerson,
                     _ => {
@@ -1117,6 +1117,12 @@ fn execute_set_game_mode(
                         );
                     }
                 };
+                // Apply to the default blueprint
+                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                    bp.camera_mode = mode;
+                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                    bp.camera_mode = mode;
+                }
             } else {
                 return EngineResponse::error(
                     "INVALID_VALUE",
@@ -1161,7 +1167,11 @@ fn execute_set_game_mode(
         }
         "player_move_speed" => {
             if let Some(v) = value.as_f64() {
-                config.player_move_speed = v as f32;
+                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                    bp.move_speed = v as f32;
+                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                    bp.move_speed = v as f32;
+                }
             } else {
                 return EngineResponse::error(
                     "INVALID_VALUE",
@@ -1171,7 +1181,11 @@ fn execute_set_game_mode(
         }
         "player_jump_force" => {
             if let Some(v) = value.as_f64() {
-                config.player_jump_force = v as f32;
+                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                    bp.jump_force = v as f32;
+                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                    bp.jump_force = v as f32;
+                }
             } else {
                 return EngineResponse::error(
                     "INVALID_VALUE",
@@ -1181,7 +1195,11 @@ fn execute_set_game_mode(
         }
         "player_sprint_multiplier" => {
             if let Some(v) = value.as_f64() {
-                config.player_sprint_multiplier = v as f32;
+                if let Some(bp) = config.player_blueprints.get_mut(config.default_player_index) {
+                    bp.sprint_multiplier = v as f32;
+                } else if let Some(bp) = config.player_blueprints.first_mut() {
+                    bp.sprint_multiplier = v as f32;
+                }
             } else {
                 return EngineResponse::error(
                     "INVALID_VALUE",
@@ -1238,6 +1256,7 @@ fn execute_add_spawn_point(
         SpawnPoint {
             is_default,
             label: label.clone(),
+            player_blueprint: String::new(),
         },
     );
 

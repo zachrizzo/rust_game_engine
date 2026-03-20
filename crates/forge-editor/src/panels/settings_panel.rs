@@ -1,7 +1,9 @@
 //! Settings panel — rendering, environment, and game mode settings.
 
 use crate::theme;
-use forge_physics::{character_controller::CameraMode, GameModeConfig, PlayerClass, SpawnBehavior};
+use forge_physics::{
+    character_controller::CameraMode, GameModeConfig, PlayerBlueprint, SpawnBehavior,
+};
 use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
 use forge_renderer::{
     RendererDebugView, RendererSettings, ShadowConfig as RendererShadowConfig,
@@ -176,21 +178,13 @@ pub struct SettingsPanel {
 
     // ── Game mode settings ──────────────────────────────────────────
     pub gravity: [f32; 3],
-    pub default_camera_mode: u32,
     pub spawn_behavior: u32,
     pub cursor_lock_on_play: bool,
     pub show_crosshair: bool,
-    pub player_move_speed: f32,
-    pub player_jump_force: f32,
-    pub player_sprint_multiplier: f32,
 
-    // ── Player class settings ────────────────────────────────────────
-    /// 0 = Default, 1 = Custom
-    pub player_class_type: u32,
-    pub player_class_mesh: String,
-    pub player_class_move_speed: f32,
-    pub player_class_jump_force: f32,
-    pub player_class_sprint_multiplier: f32,
+    // ── Player Blueprint settings ───────────────────────────────────
+    pub player_blueprints: Vec<PlayerBlueprint>,
+    pub default_player_index: usize,
 }
 
 impl Default for SettingsPanel {
@@ -228,20 +222,13 @@ impl Default for SettingsPanel {
 
             // Game mode defaults
             gravity: [0.0, -9.81, 0.0],
-            default_camera_mode: 0, // FirstPerson
-            spawn_behavior: 0,      // Auto
+            spawn_behavior: 0, // Auto
             cursor_lock_on_play: true,
             show_crosshair: true,
-            player_move_speed: 6.0,
-            player_jump_force: 8.0,
-            player_sprint_multiplier: 1.8,
 
-            // Player class defaults
-            player_class_type: 0, // Default
-            player_class_mesh: "capsule".into(),
-            player_class_move_speed: 6.0,
-            player_class_jump_force: 8.0,
-            player_class_sprint_multiplier: 1.8,
+            // Player Blueprint defaults
+            player_blueprints: vec![PlayerBlueprint::default()],
+            default_player_index: 0,
         }
     }
 }
@@ -363,11 +350,6 @@ impl SettingsPanel {
     pub fn game_mode_config(&self) -> GameModeConfig {
         GameModeConfig {
             gravity: glam::Vec3::new(self.gravity[0], self.gravity[1], self.gravity[2]),
-            default_camera_mode: if self.default_camera_mode == 0 {
-                CameraMode::FirstPerson
-            } else {
-                CameraMode::ThirdPerson
-            },
             spawn_behavior: match self.spawn_behavior {
                 1 => SpawnBehavior::AtEditorCamera,
                 2 => SpawnBehavior::AtSpawnPoint,
@@ -376,30 +358,14 @@ impl SettingsPanel {
             },
             cursor_lock_on_play: self.cursor_lock_on_play,
             show_crosshair: self.show_crosshair,
-            player_move_speed: self.player_move_speed,
-            player_jump_force: self.player_jump_force,
-            player_sprint_multiplier: self.player_sprint_multiplier,
-            player_class: if self.player_class_type == 1 {
-                PlayerClass::Custom {
-                    mesh: self.player_class_mesh.clone(),
-                    move_speed: self.player_class_move_speed,
-                    jump_force: self.player_class_jump_force,
-                    sprint_multiplier: self.player_class_sprint_multiplier,
-                }
-            } else {
-                PlayerClass::Default
-            },
+            player_blueprints: self.player_blueprints.clone(),
+            default_player_index: self.default_player_index,
         }
     }
 
     /// Update panel state from an existing `GameModeConfig`.
     pub fn sync_from_game_mode_config(&mut self, config: &GameModeConfig) {
         self.gravity = [config.gravity.x, config.gravity.y, config.gravity.z];
-        self.default_camera_mode = if config.default_camera_mode == CameraMode::FirstPerson {
-            0
-        } else {
-            1
-        };
         self.spawn_behavior = match config.spawn_behavior {
             SpawnBehavior::Auto => 0,
             SpawnBehavior::AtEditorCamera => 1,
@@ -408,26 +374,8 @@ impl SettingsPanel {
         };
         self.cursor_lock_on_play = config.cursor_lock_on_play;
         self.show_crosshair = config.show_crosshair;
-        self.player_move_speed = config.player_move_speed;
-        self.player_jump_force = config.player_jump_force;
-        self.player_sprint_multiplier = config.player_sprint_multiplier;
-        match &config.player_class {
-            PlayerClass::Default => {
-                self.player_class_type = 0;
-            }
-            PlayerClass::Custom {
-                mesh,
-                move_speed,
-                jump_force,
-                sprint_multiplier,
-            } => {
-                self.player_class_type = 1;
-                self.player_class_mesh = mesh.clone();
-                self.player_class_move_speed = *move_speed;
-                self.player_class_jump_force = *jump_force;
-                self.player_class_sprint_multiplier = *sprint_multiplier;
-            }
-        }
+        self.player_blueprints = config.player_blueprints.clone();
+        self.default_player_index = config.default_player_index;
     }
 
     /// Render the settings panel UI.
@@ -742,45 +690,182 @@ impl SettingsPanel {
         .default_open(true);
 
         header.show(ui, |ui| {
-            // ── Player Class ──────────────────────────────────────────
-            ui.label(egui::RichText::new("Player Class").strong());
-            ui.horizontal(|ui| {
-                ui.label("Type");
-                egui::ComboBox::from_id_salt("settings_player_class")
-                    .selected_text(match self.player_class_type {
-                        1 => "Custom",
-                        _ => "Default",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.player_class_type, 0, "Default");
-                        ui.selectable_value(&mut self.player_class_type, 1, "Custom");
-                    });
-            });
+            // ── Player Blueprints ────────────────────────────────────
+            ui.label(egui::RichText::new("Player Blueprints").strong());
+            ui.add_space(2.0);
 
-            if self.player_class_type == 1 {
-                ui.indent("settings_player_class_custom", |ui| {
+            let mut remove_index: Option<usize> = None;
+            let bp_count = self.player_blueprints.len();
+
+            for i in 0..bp_count {
+                let bp_id = format!("settings_bp_{}", i);
+                let bp_header = egui::CollapsingHeader::new(
+                    egui::RichText::new(format!(
+                        "{}{}",
+                        self.player_blueprints[i].name,
+                        if i == self.default_player_index {
+                            " (Default)"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .color(theme::TEXT_PRIMARY),
+                )
+                .id_salt(&bp_id)
+                .default_open(i == 0 && bp_count == 1);
+
+                bp_header.show(ui, |ui| {
+                    let bp = &mut self.player_blueprints[i];
+
+                    // Name
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut bp.name);
+                    });
+
+                    // Mesh
                     ui.horizontal(|ui| {
                         ui.label("Mesh");
                         crate::widgets::mesh_picker::mesh_picker(
                             ui,
-                            "settings_player_class_mesh_picker",
-                            &mut self.player_class_mesh,
+                            &format!("settings_bp_mesh_{}", i),
+                            &mut bp.mesh,
                         );
                     });
+
+                    // Camera Mode
+                    ui.horizontal(|ui| {
+                        ui.label("Camera Mode");
+                        let cam_label = match bp.camera_mode {
+                            CameraMode::FirstPerson => "First Person",
+                            CameraMode::ThirdPerson => "Third Person",
+                        };
+                        egui::ComboBox::from_id_salt(format!("settings_bp_cam_{}", i))
+                            .selected_text(cam_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut bp.camera_mode,
+                                    CameraMode::FirstPerson,
+                                    "First Person",
+                                );
+                                ui.selectable_value(
+                                    &mut bp.camera_mode,
+                                    CameraMode::ThirdPerson,
+                                    "Third Person",
+                                );
+                            });
+                    });
+
+                    // Move Speed
                     ui.add(
-                        egui::Slider::new(&mut self.player_class_move_speed, 1.0..=20.0)
-                            .text("Move Speed"),
+                        egui::Slider::new(&mut bp.move_speed, 1.0..=20.0).text("Move Speed"),
                     );
+
+                    // Jump Force
                     ui.add(
-                        egui::Slider::new(&mut self.player_class_jump_force, 1.0..=20.0)
-                            .text("Jump Force"),
+                        egui::Slider::new(&mut bp.jump_force, 1.0..=20.0).text("Jump Force"),
                     );
+
+                    // Sprint Multiplier
                     ui.add(
-                        egui::Slider::new(&mut self.player_class_sprint_multiplier, 1.0..=5.0)
+                        egui::Slider::new(&mut bp.sprint_multiplier, 1.0..=5.0)
                             .text("Sprint Multiplier"),
                     );
+
+                    // Collider Half Height
+                    ui.horizontal(|ui| {
+                        ui.label("Collider Half Height");
+                        ui.add(
+                            egui::DragValue::new(&mut bp.collider_half_height)
+                                .speed(0.01)
+                                .range(0.1..=2.0),
+                        );
+                    });
+
+                    // Collider Radius
+                    ui.horizontal(|ui| {
+                        ui.label("Collider Radius");
+                        ui.add(
+                            egui::DragValue::new(&mut bp.collider_radius)
+                                .speed(0.01)
+                                .range(0.1..=1.0),
+                        );
+                    });
+
+                    // Mass
+                    ui.horizontal(|ui| {
+                        ui.label("Mass");
+                        ui.add(
+                            egui::DragValue::new(&mut bp.mass)
+                                .speed(0.5)
+                                .range(1.0..=200.0),
+                        );
+                    });
+
+                    // Delete button (only if more than one blueprint exists)
+                    if bp_count > 1 {
+                        ui.add_space(4.0);
+                        if ui
+                            .button(
+                                egui::RichText::new("Delete Blueprint")
+                                    .color(theme::STATUS_ERROR),
+                            )
+                            .clicked()
+                        {
+                            remove_index = Some(i);
+                        }
+                    }
                 });
             }
+
+            // Process removal
+            if let Some(idx) = remove_index {
+                self.player_blueprints.remove(idx);
+                if self.default_player_index >= self.player_blueprints.len() {
+                    self.default_player_index =
+                        self.player_blueprints.len().saturating_sub(1);
+                } else if self.default_player_index > idx {
+                    self.default_player_index -= 1;
+                }
+            }
+
+            // Add button
+            ui.add_space(4.0);
+            if ui.button("+ Add Player Blueprint").clicked() {
+                let new_name = format!("Player {}", self.player_blueprints.len() + 1);
+                self.player_blueprints.push(PlayerBlueprint {
+                    name: new_name,
+                    ..Default::default()
+                });
+            }
+
+            ui.add_space(4.0);
+
+            // ── Default Player ───────────────────────────────────────
+            let bp_names: Vec<String> = self
+                .player_blueprints
+                .iter()
+                .map(|bp| bp.name.clone())
+                .collect();
+            let default_name = bp_names
+                .get(self.default_player_index)
+                .cloned()
+                .unwrap_or_else(|| "None".to_string());
+            ui.horizontal(|ui| {
+                ui.label("Default Player");
+                egui::ComboBox::from_id_salt("settings_default_player")
+                    .selected_text(&default_name)
+                    .show_ui(ui, |ui| {
+                        for (i, name) in bp_names.iter().enumerate() {
+                            if ui
+                                .selectable_label(self.default_player_index == i, name)
+                                .clicked()
+                            {
+                                self.default_player_index = i;
+                            }
+                        }
+                    });
+            });
 
             ui.separator();
 
@@ -802,31 +887,6 @@ impl SettingsPanel {
                         ui.selectable_value(&mut self.spawn_behavior, 3, "At Origin");
                     });
             });
-
-            // ── Default Camera Mode ──────────────────────────────────
-            ui.horizontal(|ui| {
-                ui.label("Default Camera Mode");
-                egui::ComboBox::from_id_salt("settings_camera_mode")
-                    .selected_text(match self.default_camera_mode {
-                        0 => "First Person",
-                        _ => "Third Person",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.default_camera_mode, 0, "First Person");
-                        ui.selectable_value(&mut self.default_camera_mode, 1, "Third Person");
-                    });
-            });
-
-            ui.separator();
-
-            // ── Player Movement ───────────────────────────────────────
-            ui.label(egui::RichText::new("Player Movement").strong());
-            ui.add(egui::Slider::new(&mut self.player_move_speed, 1.0..=20.0).text("Move Speed"));
-            ui.add(egui::Slider::new(&mut self.player_jump_force, 1.0..=20.0).text("Jump Force"));
-            ui.add(
-                egui::Slider::new(&mut self.player_sprint_multiplier, 1.0..=5.0)
-                    .text("Sprint Multiplier"),
-            );
 
             ui.separator();
 

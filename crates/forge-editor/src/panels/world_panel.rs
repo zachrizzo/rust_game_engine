@@ -297,20 +297,16 @@ pub struct WorldPanel {
     // ── Game Mode settings ─────────────────────────────────────────
     /// Gravity vector.
     pub game_mode_gravity: [f32; 3],
-    /// Default camera mode (0=FirstPerson, 1=ThirdPerson).
-    pub game_mode_camera_mode: u8,
     /// Spawn behavior (0=Auto, 1=AtEditorCamera, 2=AtSpawnPoint, 3=AtOrigin).
     pub game_mode_spawn_behavior: u8,
     /// Whether to lock the cursor when entering play mode.
     pub game_mode_cursor_lock: bool,
     /// Whether to show a crosshair in play mode.
     pub game_mode_show_crosshair: bool,
-    /// Player movement speed.
-    pub game_mode_move_speed: f32,
-    /// Player jump force.
-    pub game_mode_jump_force: f32,
-    /// Player sprint speed multiplier.
-    pub game_mode_sprint_multiplier: f32,
+    /// Player blueprints.
+    pub game_mode_player_blueprints: Vec<forge_physics::PlayerBlueprint>,
+    /// Index of the default player blueprint.
+    pub game_mode_default_player_index: usize,
 }
 
 impl WorldPanel {
@@ -357,13 +353,11 @@ impl WorldPanel {
             debug_view: DebugViewMode::None,
 
             game_mode_gravity: [0.0, -9.81, 0.0],
-            game_mode_camera_mode: 0,
             game_mode_spawn_behavior: 0,
             game_mode_cursor_lock: true,
             game_mode_show_crosshair: true,
-            game_mode_move_speed: 6.0,
-            game_mode_jump_force: 8.0,
-            game_mode_sprint_multiplier: 1.8,
+            game_mode_player_blueprints: vec![forge_physics::PlayerBlueprint::default()],
+            game_mode_default_player_index: 0,
         }
     }
 
@@ -477,18 +471,13 @@ impl WorldPanel {
 
     /// Build a `GameModeConfig` from the current panel state.
     pub fn game_mode_config(&self) -> forge_physics::GameModeConfig {
-        use forge_physics::{CameraMode, GameModeConfig, PlayerClass, SpawnBehavior};
+        use forge_physics::{GameModeConfig, SpawnBehavior};
         GameModeConfig {
             gravity: glam::Vec3::new(
                 self.game_mode_gravity[0],
                 self.game_mode_gravity[1],
                 self.game_mode_gravity[2],
             ),
-            default_camera_mode: if self.game_mode_camera_mode == 0 {
-                CameraMode::FirstPerson
-            } else {
-                CameraMode::ThirdPerson
-            },
             spawn_behavior: match self.game_mode_spawn_behavior {
                 1 => SpawnBehavior::AtEditorCamera,
                 2 => SpawnBehavior::AtSpawnPoint,
@@ -497,22 +486,15 @@ impl WorldPanel {
             },
             cursor_lock_on_play: self.game_mode_cursor_lock,
             show_crosshair: self.game_mode_show_crosshair,
-            player_move_speed: self.game_mode_move_speed,
-            player_jump_force: self.game_mode_jump_force,
-            player_sprint_multiplier: self.game_mode_sprint_multiplier,
-            player_class: PlayerClass::Default,
+            player_blueprints: self.game_mode_player_blueprints.clone(),
+            default_player_index: self.game_mode_default_player_index,
         }
     }
 
     /// Update panel state from an existing `GameModeConfig`.
     pub fn sync_from_game_mode_config(&mut self, config: &forge_physics::GameModeConfig) {
-        use forge_physics::{CameraMode, SpawnBehavior};
+        use forge_physics::SpawnBehavior;
         self.game_mode_gravity = [config.gravity.x, config.gravity.y, config.gravity.z];
-        self.game_mode_camera_mode = if config.default_camera_mode == CameraMode::FirstPerson {
-            0
-        } else {
-            1
-        };
         self.game_mode_spawn_behavior = match config.spawn_behavior {
             SpawnBehavior::Auto => 0,
             SpawnBehavior::AtEditorCamera => 1,
@@ -521,9 +503,8 @@ impl WorldPanel {
         };
         self.game_mode_cursor_lock = config.cursor_lock_on_play;
         self.game_mode_show_crosshair = config.show_crosshair;
-        self.game_mode_move_speed = config.player_move_speed;
-        self.game_mode_jump_force = config.player_jump_force;
-        self.game_mode_sprint_multiplier = config.player_sprint_multiplier;
+        self.game_mode_player_blueprints = config.player_blueprints.clone();
+        self.game_mode_default_player_index = config.default_player_index;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -545,17 +526,6 @@ impl WorldPanel {
                 });
 
                 ui.separator();
-                ui.label("Default Camera Mode");
-                egui::ComboBox::from_id_salt("camera_mode")
-                    .selected_text(match self.game_mode_camera_mode {
-                        0 => "First Person",
-                        _ => "Third Person",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.game_mode_camera_mode, 0, "First Person");
-                        ui.selectable_value(&mut self.game_mode_camera_mode, 1, "Third Person");
-                    });
-
                 ui.label("Spawn Behavior");
                 egui::ComboBox::from_id_salt("spawn_behavior")
                     .selected_text(match self.game_mode_spawn_behavior {
@@ -585,18 +555,39 @@ impl WorldPanel {
                 ui.checkbox(&mut self.game_mode_show_crosshair, "Show Crosshair");
 
                 ui.separator();
-                ui.label("Player Defaults");
-                ui.add(
-                    egui::Slider::new(&mut self.game_mode_move_speed, 1.0..=20.0)
-                        .text("Move Speed"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut self.game_mode_jump_force, 1.0..=20.0)
-                        .text("Jump Force"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut self.game_mode_sprint_multiplier, 1.0..=5.0)
-                        .text("Sprint Multiplier"),
+
+                // Default Player Blueprint selector
+                let bp_names: Vec<String> = self
+                    .game_mode_player_blueprints
+                    .iter()
+                    .map(|bp| bp.name.clone())
+                    .collect();
+                let default_name = bp_names
+                    .get(self.game_mode_default_player_index)
+                    .cloned()
+                    .unwrap_or_else(|| "None".to_string());
+                ui.horizontal(|ui| {
+                    ui.label("Default Player");
+                    egui::ComboBox::from_id_salt("world_default_player")
+                        .selected_text(&default_name)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in bp_names.iter().enumerate() {
+                                if ui
+                                    .selectable_label(
+                                        self.game_mode_default_player_index == i,
+                                        name,
+                                    )
+                                    .clicked()
+                                {
+                                    self.game_mode_default_player_index = i;
+                                }
+                            }
+                        });
+                });
+                ui.label(
+                    egui::RichText::new("(Edit blueprints in Settings panel)")
+                        .small()
+                        .weak(),
                 );
             });
 

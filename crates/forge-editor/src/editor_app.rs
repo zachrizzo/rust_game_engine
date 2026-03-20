@@ -21,8 +21,8 @@ use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_physics::{
-    CharacterController, Collider, ColliderShape, GameModeConfig, PlayerClass, RigidBody,
-    RigidBodyType, SpawnBehavior, SpawnPoint, Velocity,
+    CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody, RigidBodyType,
+    SpawnBehavior, SpawnPoint, Velocity,
 };
 use forge_postprocess::PostProcessConfig;
 use forge_renderer::{
@@ -473,6 +473,24 @@ impl EditorApp {
                 world.insert(e, MeshRenderer::new("sphere"));
                 e
             }
+            EntityPreset::Cylinder => {
+                let e = world.spawn(EntityName("Cylinder".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, MeshRenderer::new("cylinder"));
+                e
+            }
+            EntityPreset::Cone => {
+                let e = world.spawn(EntityName("Cone".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, MeshRenderer::new("cone"));
+                e
+            }
+            EntityPreset::Torus => {
+                let e = world.spawn(EntityName("Torus".into()));
+                world.insert(e, Transform::default());
+                world.insert(e, MeshRenderer::new("torus"));
+                e
+            }
             EntityPreset::Plane => {
                 let e = world.spawn(EntityName("Plane".into()));
                 world.insert(
@@ -579,6 +597,7 @@ impl EditorApp {
                     SpawnPoint {
                         is_default: true,
                         label: "Player Start".into(),
+                        player_blueprint: String::new(),
                     },
                 );
                 // Visible capsule so you can see the spawn location in the editor.
@@ -1180,15 +1199,20 @@ impl EditorApp {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Determine spawn position based on SpawnBehavior (UE5-style).
-                    let player_start_pos = {
+                    // Determine spawn position and blueprint based on SpawnBehavior (UE5-style).
+                    let (player_start_pos, spawn_blueprint_name) = {
                         let mut sq = forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
                         let points: Vec<_> = sq.collect(world);
-                        points
+                        let chosen = points
                             .iter()
                             .find(|(sp, _)| sp.is_default)
-                            .or(points.first())
-                            .map(|(_, t)| t.translation)
+                            .or(points.first());
+                        (
+                            chosen.map(|(_, t)| t.translation),
+                            chosen
+                                .map(|(sp, _)| sp.player_blueprint.clone())
+                                .unwrap_or_default(),
+                        )
                     };
 
                     let spawn_pos = match game_config.spawn_behavior {
@@ -1220,22 +1244,15 @@ impl EditorApp {
                         SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                     };
 
-                    // Determine player movement params from player_class or global defaults.
-                    let (mesh_name, move_speed, jump_force, sprint_mult) =
-                        match &game_config.player_class {
-                            PlayerClass::Default => (
-                                "capsule".to_string(),
-                                game_config.player_move_speed,
-                                game_config.player_jump_force,
-                                game_config.player_sprint_multiplier,
-                            ),
-                            PlayerClass::Custom {
-                                mesh,
-                                move_speed,
-                                jump_force,
-                                sprint_multiplier,
-                            } => (mesh.clone(), *move_speed, *jump_force, *sprint_multiplier),
-                        };
+                    // Resolve which PlayerBlueprint to use.
+                    let blueprint = game_config.resolve_blueprint(&spawn_blueprint_name);
+                    tracing::info!(
+                        "Spawning player with blueprint '{}' (mesh={}, speed={}, mass={})",
+                        blueprint.name,
+                        blueprint.mesh,
+                        blueprint.move_speed,
+                        blueprint.mass,
+                    );
 
                     // Spawn player entity at the determined position.
                     let player = world.spawn(EntityName("Player".into()));
@@ -1244,10 +1261,10 @@ impl EditorApp {
                         player,
                         CharacterController {
                             yaw: self.editor_camera_yaw,
-                            camera_mode: game_config.default_camera_mode.clone(),
-                            move_speed,
-                            jump_force,
-                            sprint_multiplier: sprint_mult,
+                            camera_mode: blueprint.camera_mode.clone(),
+                            move_speed: blueprint.move_speed,
+                            jump_force: blueprint.jump_force,
+                            sprint_multiplier: blueprint.sprint_multiplier,
                             ..Default::default()
                         },
                     );
@@ -1255,7 +1272,7 @@ impl EditorApp {
                         player,
                         RigidBody {
                             body_type: RigidBodyType::KinematicVelocityBased,
-                            mass: 80.0,
+                            mass: blueprint.mass,
                             gravity_scale: 1.0,
                             ..Default::default()
                         },
@@ -1264,14 +1281,14 @@ impl EditorApp {
                         player,
                         Collider {
                             shape: ColliderShape::Capsule {
-                                half_height: 0.5,
-                                radius: 0.3,
+                                half_height: blueprint.collider_half_height,
+                                radius: blueprint.collider_radius,
                             },
                             ..Default::default()
                         },
                     );
                     world.insert(player, Velocity::default());
-                    world.insert(player, MeshRenderer::new(&mesh_name));
+                    world.insert(player, MeshRenderer::new(&blueprint.mesh));
                     self.play_mode.player_entity = Some(player);
 
                     // Insert input resources for the character controller system.
@@ -1607,6 +1624,33 @@ mod tests {
             .expect("new entity should be selected");
         assert!(world.has::<PointLight>(entity));
         assert!(editor.placement_panel.spawn_preset.is_none());
+    }
+
+    #[test]
+    fn test_basic_shape_presets_spawn_expected_meshes() {
+        let mut world = World::new();
+
+        let cases = [
+            (EntityPreset::Cube, "Cube", "cube"),
+            (EntityPreset::Sphere, "Sphere", "sphere"),
+            (EntityPreset::Cylinder, "Cylinder", "cylinder"),
+            (EntityPreset::Cone, "Cone", "cone"),
+            (EntityPreset::Torus, "Torus", "torus"),
+            (EntityPreset::Plane, "Plane", "plane"),
+        ];
+
+        for (preset, expected_name, expected_mesh) in cases {
+            let entity = EditorApp::spawn_preset_entity(&mut world, preset);
+            let name = world
+                .get::<EntityName>(entity)
+                .expect("preset entity should have a name");
+            let mesh = world
+                .get::<MeshRenderer>(entity)
+                .expect("preset entity should have a mesh renderer");
+
+            assert_eq!(name.0, expected_name);
+            assert_eq!(mesh.mesh, expected_mesh);
+        }
     }
 
     #[test]

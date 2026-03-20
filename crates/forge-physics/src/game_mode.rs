@@ -21,23 +21,42 @@ impl Default for SpawnBehavior {
     }
 }
 
-/// Player character configuration used when spawning during play mode.
+/// A reusable player character definition (like UE5's Pawn/Character class).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum PlayerClass {
-    /// Default FPS/TPS character with capsule collider.
-    Default,
-    /// Custom player with specific mesh and settings.
-    Custom {
-        mesh: String,
-        move_speed: f32,
-        jump_force: f32,
-        sprint_multiplier: f32,
-    },
+pub struct PlayerBlueprint {
+    /// Unique name for this blueprint.
+    pub name: String,
+    /// Mesh to render (e.g., "capsule", "cube", or imported mesh name).
+    pub mesh: String,
+    /// Movement speed (m/s).
+    pub move_speed: f32,
+    /// Jump impulse force.
+    pub jump_force: f32,
+    /// Sprint speed multiplier.
+    pub sprint_multiplier: f32,
+    /// Default camera mode.
+    pub camera_mode: CameraMode,
+    /// Capsule collider half-height.
+    pub collider_half_height: f32,
+    /// Capsule collider radius.
+    pub collider_radius: f32,
+    /// Player mass.
+    pub mass: f32,
 }
 
-impl Default for PlayerClass {
+impl Default for PlayerBlueprint {
     fn default() -> Self {
-        Self::Default
+        Self {
+            name: "Default Player".into(),
+            mesh: "capsule".into(),
+            move_speed: 6.0,
+            jump_force: 8.0,
+            sprint_multiplier: 1.8,
+            camera_mode: CameraMode::FirstPerson,
+            collider_half_height: 0.5,
+            collider_radius: 0.3,
+            mass: 80.0,
+        }
     }
 }
 
@@ -46,29 +65,55 @@ impl Default for PlayerClass {
 #[serde(default)]
 pub struct GameModeConfig {
     pub gravity: glam::Vec3,
-    pub default_camera_mode: CameraMode,
     pub spawn_behavior: SpawnBehavior,
     pub cursor_lock_on_play: bool,
     pub show_crosshair: bool,
-    pub player_move_speed: f32,
-    pub player_jump_force: f32,
-    pub player_sprint_multiplier: f32,
-    pub player_class: PlayerClass,
+    /// Available player blueprints. Users can create multiple.
+    pub player_blueprints: Vec<PlayerBlueprint>,
+    /// Index of the default player blueprint used when spawning.
+    pub default_player_index: usize,
 }
 
 impl Default for GameModeConfig {
     fn default() -> Self {
         Self {
             gravity: glam::Vec3::new(0.0, -9.81, 0.0),
-            default_camera_mode: CameraMode::FirstPerson,
             spawn_behavior: SpawnBehavior::Auto,
             cursor_lock_on_play: true,
             show_crosshair: true,
-            player_move_speed: 6.0,
-            player_jump_force: 8.0,
-            player_sprint_multiplier: 1.8,
-            player_class: PlayerClass::Default,
+            player_blueprints: vec![PlayerBlueprint::default()],
+            default_player_index: 0,
         }
+    }
+}
+
+impl GameModeConfig {
+    /// Get the default player blueprint.
+    /// Falls back to a hardcoded default if blueprints list is empty.
+    pub fn default_blueprint(&self) -> PlayerBlueprint {
+        if self.player_blueprints.is_empty() {
+            return PlayerBlueprint::default();
+        }
+        let idx = self.default_player_index.min(self.player_blueprints.len() - 1);
+        self.player_blueprints[idx].clone()
+    }
+
+    /// Find a player blueprint by name.
+    /// Returns `None` if no blueprint with the given name exists.
+    pub fn find_blueprint(&self, name: &str) -> Option<&PlayerBlueprint> {
+        self.player_blueprints.iter().find(|bp| bp.name == name)
+    }
+
+    /// Resolve which blueprint to use for a given spawn point.
+    /// If the spawn point specifies a blueprint name and it exists, use that.
+    /// Otherwise, use the default blueprint.
+    pub fn resolve_blueprint(&self, blueprint_name: &str) -> PlayerBlueprint {
+        if blueprint_name.is_empty() {
+            return self.default_blueprint();
+        }
+        self.find_blueprint(blueprint_name)
+            .cloned()
+            .unwrap_or_else(|| self.default_blueprint())
     }
 }
 
@@ -82,33 +127,42 @@ mod tests {
     fn default_values_are_sensible() {
         let config = GameModeConfig::default();
         assert_eq!(config.gravity, glam::Vec3::new(0.0, -9.81, 0.0));
-        assert_eq!(config.default_camera_mode, CameraMode::FirstPerson);
         assert_eq!(config.spawn_behavior, SpawnBehavior::Auto);
         assert!(config.cursor_lock_on_play);
         assert!(config.show_crosshair);
-        assert!(config.player_move_speed > 0.0);
-        assert!(config.player_jump_force > 0.0);
-        assert!(config.player_sprint_multiplier > 1.0);
-        assert_eq!(config.player_class, PlayerClass::Default);
+        assert_eq!(config.player_blueprints.len(), 1);
+        assert_eq!(config.default_player_index, 0);
+        let bp = config.default_blueprint();
+        assert_eq!(bp.name, "Default Player");
+        assert_eq!(bp.mesh, "capsule");
+        assert!(bp.move_speed > 0.0);
+        assert!(bp.jump_force > 0.0);
+        assert!(bp.sprint_multiplier > 1.0);
+        assert_eq!(bp.camera_mode, CameraMode::FirstPerson);
     }
 
     #[test]
     fn ron_serialization_roundtrip() {
         let config = GameModeConfig {
             gravity: glam::Vec3::new(0.0, -15.0, 0.0),
-            default_camera_mode: CameraMode::ThirdPerson,
             spawn_behavior: SpawnBehavior::AtSpawnPoint,
             cursor_lock_on_play: false,
             show_crosshair: false,
-            player_move_speed: 10.0,
-            player_jump_force: 12.0,
-            player_sprint_multiplier: 2.5,
-            player_class: PlayerClass::Custom {
-                mesh: "robot".into(),
-                move_speed: 10.0,
-                jump_force: 15.0,
-                sprint_multiplier: 2.0,
-            },
+            player_blueprints: vec![
+                PlayerBlueprint::default(),
+                PlayerBlueprint {
+                    name: "Warrior".into(),
+                    mesh: "robot".into(),
+                    move_speed: 10.0,
+                    jump_force: 15.0,
+                    sprint_multiplier: 2.0,
+                    camera_mode: CameraMode::ThirdPerson,
+                    collider_half_height: 0.6,
+                    collider_radius: 0.4,
+                    mass: 100.0,
+                },
+            ],
+            default_player_index: 1,
         };
 
         let ron_str =
@@ -116,14 +170,14 @@ mod tests {
         let config2: GameModeConfig = ron::from_str(&ron_str).unwrap();
 
         assert_eq!(config2.gravity, config.gravity);
-        assert_eq!(config2.default_camera_mode, CameraMode::ThirdPerson);
         assert_eq!(config2.spawn_behavior, SpawnBehavior::AtSpawnPoint);
-        assert_eq!(config2.cursor_lock_on_play, false);
-        assert_eq!(config2.show_crosshair, false);
-        assert_eq!(config2.player_move_speed, 10.0);
-        assert_eq!(config2.player_jump_force, 12.0);
-        assert_eq!(config2.player_sprint_multiplier, 2.5);
-        assert_eq!(config2.player_class, config.player_class);
+        assert!(!config2.cursor_lock_on_play);
+        assert!(!config2.show_crosshair);
+        assert_eq!(config2.player_blueprints.len(), 2);
+        assert_eq!(config2.default_player_index, 1);
+        let bp = config2.default_blueprint();
+        assert_eq!(bp.name, "Warrior");
+        assert_eq!(bp.mesh, "robot");
     }
 
     #[test]
@@ -147,27 +201,65 @@ mod tests {
         let config: GameModeConfig = ron::from_str(ron_str).unwrap();
         let default = GameModeConfig::default();
         assert_eq!(config.gravity, default.gravity);
-        assert_eq!(config.default_camera_mode, default.default_camera_mode);
         assert_eq!(config.spawn_behavior, default.spawn_behavior);
-        assert_eq!(config.player_move_speed, default.player_move_speed);
-        assert_eq!(config.player_class, PlayerClass::Default);
+        assert_eq!(config.player_blueprints.len(), 1);
     }
 
     #[test]
-    fn player_class_variants_serialize_correctly() {
-        let default_class = PlayerClass::Default;
-        let ron_str = ron::ser::to_string(&default_class).unwrap();
-        let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
-        assert_eq!(deserialized, PlayerClass::Default);
-
-        let custom_class = PlayerClass::Custom {
-            mesh: "hero".into(),
+    fn player_blueprint_serializes_correctly() {
+        let bp = PlayerBlueprint {
+            name: "Hero".into(),
+            mesh: "hero_mesh".into(),
             move_speed: 8.0,
             jump_force: 12.0,
             sprint_multiplier: 2.5,
+            camera_mode: CameraMode::ThirdPerson,
+            collider_half_height: 0.7,
+            collider_radius: 0.35,
+            mass: 90.0,
         };
-        let ron_str = ron::ser::to_string(&custom_class).unwrap();
-        let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
-        assert_eq!(deserialized, custom_class);
+        let ron_str = ron::ser::to_string(&bp).unwrap();
+        let deserialized: PlayerBlueprint = ron::from_str(&ron_str).unwrap();
+        assert_eq!(deserialized, bp);
+    }
+
+    #[test]
+    fn resolve_blueprint_by_name() {
+        let config = GameModeConfig {
+            player_blueprints: vec![
+                PlayerBlueprint {
+                    name: "Alpha".into(),
+                    ..Default::default()
+                },
+                PlayerBlueprint {
+                    name: "Beta".into(),
+                    mesh: "cube".into(),
+                    ..Default::default()
+                },
+            ],
+            default_player_index: 0,
+            ..Default::default()
+        };
+        let bp = config.resolve_blueprint("Beta");
+        assert_eq!(bp.name, "Beta");
+        assert_eq!(bp.mesh, "cube");
+
+        // Empty name returns default
+        let bp = config.resolve_blueprint("");
+        assert_eq!(bp.name, "Alpha");
+
+        // Unknown name returns default
+        let bp = config.resolve_blueprint("NonExistent");
+        assert_eq!(bp.name, "Alpha");
+    }
+
+    #[test]
+    fn default_blueprint_fallback_when_empty() {
+        let config = GameModeConfig {
+            player_blueprints: vec![],
+            ..Default::default()
+        };
+        let bp = config.default_blueprint();
+        assert_eq!(bp.name, "Default Player");
     }
 }

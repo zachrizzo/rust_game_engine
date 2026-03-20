@@ -4,9 +4,7 @@
 //! component cards for every component on the selected entity, and an
 //! "+ Add Component" button at the bottom.
 
-use crate::component_cards::{
-    camera, character, light, mesh, physics, script, transform,
-};
+use crate::component_cards::{camera, character, light, mesh, physics, script, spawn_point, transform};
 use crate::editor_app::VoxelWorldResource;
 use crate::selection::SelectionState;
 use crate::theme::{
@@ -15,7 +13,7 @@ use crate::theme::{
 use crate::widgets::material_picker::MaterialEntry;
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
-use forge_physics::{CharacterController, Collider, RigidBody};
+use forge_physics::{CharacterController, Collider, GameModeConfig, RigidBody, SpawnPoint};
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::EntityName;
 use forge_scripting::Script;
@@ -167,6 +165,20 @@ impl DetailsPanel {
             character::character_card_ui(ui, world, entity);
             ui.add_space(4.0);
         }
+        if world.has::<SpawnPoint>(entity) {
+            let blueprint_names: Vec<String> = world
+                .resource::<GameModeConfig>()
+                .map(|config| {
+                    config
+                        .player_blueprints
+                        .iter()
+                        .map(|bp| bp.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            spawn_point::spawn_point_card_ui(ui, world, entity, &blueprint_names);
+            ui.add_space(4.0);
+        }
         if world.has::<Script>(entity) {
             script::script_card_ui(ui, world, entity);
             ui.add_space(4.0);
@@ -284,6 +296,7 @@ impl DetailsPanel {
                 "CharacterController",
                 !world.has::<CharacterController>(entity),
             ),
+            ("SpawnPoint", !world.has::<SpawnPoint>(entity)),
             ("Script", !world.has::<Script>(entity)),
         ];
         if self.show_category(ui, "Gameplay", &gameplay_items, &filter, world, entity) {
@@ -376,6 +389,9 @@ impl DetailsPanel {
             }
             "CharacterController" => {
                 world.insert(entity, CharacterController::default());
+            }
+            "SpawnPoint" => {
+                world.insert(entity, SpawnPoint::default());
             }
             "Script" => {
                 world.insert(
