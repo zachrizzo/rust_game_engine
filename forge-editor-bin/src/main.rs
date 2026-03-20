@@ -5106,6 +5106,7 @@ impl App {
         // Set editor camera position so process_deferred can spawn the player there.
         self.ed.editor_camera_pos = self.cam.position;
         self.ed.editor_camera_yaw = self.cam.yaw;
+        self.ed.cursor_locked = self.cursor_locked;
 
         // During play mode: feed mouse delta on InputState, update InputMap.
         // NOTE: begin_frame() is called AFTER game systems have run (below) so that

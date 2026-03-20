@@ -104,6 +104,10 @@ pub struct EditorApp {
 
     /// Active drag-and-drop placement from the Place Actors panel.
     pub placement_drag: Option<PlacementDrag>,
+
+    /// Whether the cursor is currently locked (set by main.rs during play mode).
+    /// Used to block toolbar button clicks when cursor is invisible.
+    pub cursor_locked: bool,
 }
 
 impl EditorApp {
@@ -133,6 +137,7 @@ impl EditorApp {
             editor_camera_pos: forge_math::Vec3::ZERO,
             editor_camera_yaw: 0.0,
             placement_drag: None,
+            cursor_locked: false,
         }
     }
 
@@ -1037,12 +1042,16 @@ impl EditorApp {
                 let play_mode = self.play_mode.mode;
                 let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
 
-                // Handle toolbar actions
-                if let Some(play) = actions.play_requested {
-                    self.viewport.play_requested = Some(play);
-                }
-                if actions.pause_requested {
-                    self.viewport.pause_requested = true;
+                // Handle toolbar actions — but ignore clicks when cursor is
+                // locked during play mode (prevents accidental Stop on left-click).
+                // User presses Escape to unlock cursor first, then can click Stop.
+                if !self.cursor_locked {
+                    if let Some(play) = actions.play_requested {
+                        self.viewport.play_requested = Some(play);
+                    }
+                    if actions.pause_requested {
+                        self.viewport.pause_requested = true;
+                    }
                 }
 
                 // Sync gizmo mode from toolbar to viewport
