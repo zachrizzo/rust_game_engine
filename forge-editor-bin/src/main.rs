@@ -1,9 +1,11 @@
 //! Forge Engine Editor — 3D viewport + egui panels.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use clap::Parser;
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
 use egui_wgpu::wgpu;
 use forge_ecs::{Entity, QueryState, World};
@@ -11,9 +13,9 @@ use forge_editor::{EditorApp, HotReloadEvent, HotReloadState, TransformCommand};
 use forge_math::Transform;
 use forge_physics::{CharacterController, GameModeConfig};
 use forge_renderer::{
-    DirectionalLight, EditorCamera, GameCameraMode, GameCameraState, GizmoAxis, GizmoMode,
-    GizmoState, GpuLight, GridConfig, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer,
-    PointLight, SpotLight, build_material_data, extract_ambient_light, pick_entity,
+    build_material_data, extract_ambient_light, pick_entity, DirectionalLight, EditorCamera,
+    GameCameraMode, GameCameraState, GizmoAxis, GizmoMode, GizmoState, GpuLight, GridConfig,
+    LightBufferData, MaterialDesc, MeshRenderer, PointLight, SpotLight, MAX_LIGHTS,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -22,6 +24,18 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "forge-editor",
+    about = "Forge Engine Editor — 3D viewport + egui panels",
+    version
+)]
+struct Cli {
+    /// Project root to use for hot-reload and editor file dialogs.
+    #[arg(short, long, default_value = ".")]
+    project: PathBuf,
+}
 
 // Shadow depth-only shader: renders scene from light's perspective
 const SHADOW_SHADER: &str = r#"
@@ -45,8 +59,10 @@ fn vs_shadow(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @
 }
 "#;
 
-// Cook-Torrance PBR shader with shadow mapping and multi-light support
-const SHADER: &str = r#"
+// Shared PBR WGSL code: struct definitions, BRDF functions, shadow mapping,
+// Poisson disk, and multi-light storage buffer declarations. Both the standard
+// PBR shader and voxel PBR shader concatenate this at the front.
+const PBR_COMMON: &str = r#"
 const PI: f32 = 3.14159265359;
 
 struct FrameUniforms {
@@ -71,8 +87,7 @@ struct ObjectUniforms {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
 
-// Voxel texture arrays (group 2) — declared for pipeline validation;
-// actual sampling will be added in a future task.
+// Voxel texture arrays (group 2)
 @group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
 @group(2) @binding(1) var normal_array: texture_2d_array<f32>;
 @group(2) @binding(2) var arm_array: texture_2d_array<f32>;
@@ -213,7 +228,10 @@ fn calc_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
     }
     return max(shadow / 16.0, 0.05);
 }
+"#;
 
+// Standard PBR shader entry points (concatenated after PBR_COMMON at pipeline creation).
+const SHADER_ENTRY: &str = r#"
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     let world_pos = (object.model * vec4<f32>(in.position, 1.0)).xyz;
@@ -349,95 +367,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-// Voxel PBR shader: triplanar-mapped textures + Cook-Torrance BRDF + shadow mapping.
-// Used exclusively for voxel terrain chunks (material_id-driven texture lookup).
-const VOXEL_PBR_SHADER: &str = r#"
-const PI: f32 = 3.14159265359;
-
-struct FrameUniforms {
-    view_proj: mat4x4<f32>,
-    camera_pos: vec4<f32>,
-    light_dir: vec4<f32>,
-    light_color: vec4<f32>,
-    ambient: vec4<f32>,
-    light_view_proj: mat4x4<f32>,
-};
-
-struct ObjectUniforms {
-    model: mat4x4<f32>,
-    normal_matrix: mat4x4<f32>,
-    base_color: vec4<f32>,
-    material_params: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
-@group(0) @binding(2) var shadow_sampler: sampler_comparison;
-@group(1) @binding(0) var<uniform> object: ObjectUniforms;
-
-@group(2) @binding(0) var albedo_array: texture_2d_array<f32>;
-@group(2) @binding(1) var normal_array: texture_2d_array<f32>;
-@group(2) @binding(2) var arm_array: texture_2d_array<f32>;
-@group(2) @binding(3) var material_sampler: sampler;
-
-struct GpuMaterialData {
-    color: vec4<f32>,
-    metallic: f32,
-    roughness: f32,
-    texture_scale: f32,
-    has_textures: u32,
-    detail_fade_start: f32,
-    detail_fade_end: f32,
-    _pad0: f32,
-    _pad1: f32,
-};
-@group(2) @binding(4) var<storage, read> materials: array<GpuMaterialData>;
-
-// IBL textures (group 2, bindings 5-8)
-@group(2) @binding(5) var irradiance_map: texture_cube<f32>;
-@group(2) @binding(6) var prefiltered_map: texture_cube<f32>;
-@group(2) @binding(7) var brdf_lut: texture_2d<f32>;
-@group(2) @binding(8) var ibl_sampler: sampler;
-
-// Multi-light storage buffer (group 3)
-struct GpuLightData {
-    position_range: vec4<f32>,
-    direction_type: vec4<f32>,
-    color_intensity: vec4<f32>,
-    spot_params: vec4<f32>,
-};
-
-struct LightBufferHeader {
-    dir_count: u32,
-    point_count: u32,
-    spot_count: u32,
-    total_count: u32,
-};
-
-struct LightBuffer {
-    header: LightBufferHeader,
-    lights: array<GpuLightData>,
-};
-
-@group(3) @binding(0) var<storage, read> light_buffer: LightBuffer;
-
-struct VertexInput {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) color: vec3<f32>,
-    @location(4) material_id: u32,
-};
-
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) world_pos: vec3<f32>,
-    @location(1) world_normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) vert_color: vec3<f32>,
-    @location(4) @interpolate(flat) material_id: u32,
-};
-
+// Voxel PBR shader entry points: triplanar-mapped textures + Cook-Torrance BRDF.
+// Concatenated after PBR_COMMON at pipeline creation time.
+const VOXEL_SHADER_ENTRY: &str = r#"
 fn triplanar_sample(
     tex: texture_2d_array<f32>,
     tex_sampler: sampler,
@@ -524,81 +456,6 @@ fn triplanar_normal_adaptive(
 
     let t = clamp((camera_dist - fade_start) / max(fade_end - fade_start, 0.001), 0.0, 1.0);
     return mix(detail, coarse, t);
-}
-
-fn D_GGX(NdotH: f32, roughness: f32) -> f32 {
-    let a = roughness * roughness;
-    let a2 = a * a;
-    let denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
-    return a2 / (PI * denom * denom);
-}
-
-fn F_Schlick(cosTheta: f32, F0: vec3<f32>) -> vec3<f32> {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-}
-
-fn G_SmithGGX(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
-    let r = roughness + 1.0;
-    let k = (r * r) / 8.0;
-    let ggx1 = NdotV / (NdotV * (1.0 - k) + k);
-    let ggx2 = NdotL / (NdotL * (1.0 - k) + k);
-    return ggx1 * ggx2;
-}
-
-// Poisson disk samples for PCSS soft shadow sampling (16 taps)
-const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
-    vec2(-0.94201624, -0.39906216),
-    vec2(0.94558609, -0.76890725),
-    vec2(-0.09418410, -0.92938870),
-    vec2(0.34495938, 0.29387760),
-    vec2(-0.91588581, 0.45771432),
-    vec2(-0.81544232, -0.87912464),
-    vec2(-0.38277543, 0.27676845),
-    vec2(0.97484398, 0.75648379),
-    vec2(0.44323325, -0.97511554),
-    vec2(0.53742981, -0.47373420),
-    vec2(-0.26496911, -0.41893023),
-    vec2(0.79197514, 0.19090188),
-    vec2(-0.24188840, 0.99706507),
-    vec2(-0.81409955, 0.91437590),
-    vec2(0.19984126, 0.78641367),
-    vec2(0.14383161, -0.14100790),
-);
-
-// PCSS soft shadow: 16-sample Poisson disk with distance-based filter radius.
-// Shadows are sharp near contact and softer at distance from the occluder.
-fn calc_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
-    let L = normalize(-frame.light_dir.xyz);
-    let cos_theta = max(dot(world_normal, L), 0.0);
-    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
-
-    // Normal offset bias: push the sample point along the normal to prevent
-    // thin geometry (tree leaves, voxel edges) from self-shadowing.
-    let normal_offset = world_normal * sin_theta * 0.3;
-    let biased_pos = world_pos + normal_offset;
-
-    let light_clip = frame.light_view_proj * vec4<f32>(biased_pos, 1.0);
-    let light_ndc = light_clip.xyz / light_clip.w;
-    let shadow_uv = vec2<f32>(light_ndc.x * 0.5 + 0.5, -light_ndc.y * 0.5 + 0.5);
-    let depth = light_ndc.z;
-
-    if shadow_uv.x < 0.0 || shadow_uv.x > 1.0 || shadow_uv.y < 0.0 || shadow_uv.y > 1.0 {
-        return 1.0;
-    }
-
-    // PCSS soft shadows: filter radius scales with depth for contact-hardening.
-    // Fixed filter radius in shadow UV space — shadow softness is consistent
-    // regardless of camera zoom. ~3 texels at 8192 resolution.
-    let filter_radius = 0.0004;
-    // Slope-scaled depth bias on top of the normal offset.
-    let depth_bias = max(0.008 * (1.0 - cos_theta), 0.002);
-
-    var shadow = 0.0;
-    for (var i = 0; i < 16; i++) {
-        let offset = POISSON_16[i] * filter_radius;
-        shadow += textureSampleCompare(shadow_map, shadow_sampler, shadow_uv + offset, depth - depth_bias);
-    }
-    return max(shadow / 16.0, 0.05);
 }
 
 @vertex
@@ -1137,6 +994,18 @@ struct Scene3D {
     cube_vb: wgpu::Buffer,
     cube_ib: wgpu::Buffer,
     cube_cnt: u32,
+    sphere_vb: wgpu::Buffer,
+    sphere_ib: wgpu::Buffer,
+    sphere_cnt: u32,
+    cylinder_vb: wgpu::Buffer,
+    cylinder_ib: wgpu::Buffer,
+    cylinder_cnt: u32,
+    cone_vb: wgpu::Buffer,
+    cone_ib: wgpu::Buffer,
+    cone_cnt: u32,
+    torus_vb: wgpu::Buffer,
+    torus_ib: wgpu::Buffer,
+    torus_cnt: u32,
     plane_vb: wgpu::Buffer,
     plane_ib: wgpu::Buffer,
     plane_cnt: u32,
@@ -1247,9 +1116,10 @@ impl Scene3D {
             tex_res,
         );
 
+        let pbr_shader_src = format!("{}\n{}", PBR_COMMON, SHADER_ENTRY);
         let sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pbr_shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(pbr_shader_src.into()),
         });
 
         // Group 0: FrameUniforms + shadow map + shadow sampler
@@ -1380,9 +1250,10 @@ impl Scene3D {
         });
 
         // --- Voxel PBR pipeline (triplanar-mapped textures) ---
+        let voxel_shader_src = format!("{}\n{}", PBR_COMMON, VOXEL_SHADER_ENTRY);
         let voxel_sh = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("voxel_pbr_shader"),
-            source: wgpu::ShaderSource::Wgsl(VOXEL_PBR_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(voxel_shader_src.into()),
         });
         let voxel_pipe = dev.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("voxel_pbr_pipeline"),
@@ -1962,6 +1833,10 @@ impl Scene3D {
         });
 
         let (cube_vb, cube_ib, cube_cnt) = Self::make_cube(dev);
+        let (sphere_vb, sphere_ib, sphere_cnt) = Self::make_sphere(dev);
+        let (cylinder_vb, cylinder_ib, cylinder_cnt) = Self::make_cylinder(dev);
+        let (cone_vb, cone_ib, cone_cnt) = Self::make_cone(dev);
+        let (torus_vb, torus_ib, torus_cnt) = Self::make_torus(dev);
         let (plane_vb, plane_ib, plane_cnt) = Self::make_plane(dev);
         let (capsule_vb, capsule_ib, capsule_cnt) = Self::make_capsule(dev);
         let (ct, cv, dt, dv) = Self::make_rt(dev, 800, 600);
@@ -1993,6 +1868,18 @@ impl Scene3D {
             cube_vb,
             cube_ib,
             cube_cnt,
+            sphere_vb,
+            sphere_ib,
+            sphere_cnt,
+            cylinder_vb,
+            cylinder_ib,
+            cylinder_cnt,
+            cone_vb,
+            cone_ib,
+            cone_cnt,
+            torus_vb,
+            torus_ib,
+            torus_cnt,
             plane_vb,
             plane_ib,
             plane_cnt,
@@ -2946,7 +2833,11 @@ impl Scene3D {
         let shadow_center = cam.position;
         let shadow_radius = 150.0; // covers 300x300 unit area around camera
         let light_pos = shadow_center - light_dir * 200.0;
-        let up = if light_dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+        let up = if light_dir.y.abs() > 0.99 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
         let light_view = Mat4::look_at_rh(light_pos, shadow_center, up);
         let light_proj = Mat4::orthographic_rh(
             -shadow_radius,
@@ -3085,6 +2976,14 @@ impl Scene3D {
             .map(|res| res.settings.materials.clone())
             .unwrap_or_default();
 
+        // Pre-resolve materials once per frame so both shadow and scene passes
+        // can reuse the result instead of calling resolve_material() twice.
+        let resolved_materials: Vec<([f32; 4], f32, f32)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, (mr, _))| resolve_material(mr, &voxel_mats, i))
+            .collect();
+
         // =====================================================================
         // Pass 1: SHADOW DEPTH — render scene from light's perspective
         // =====================================================================
@@ -3119,8 +3018,7 @@ impl Scene3D {
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
 
-                    let (color, metallic, roughness) =
-                        resolve_material(mr, &voxel_mats, entity_index);
+                    let (color, metallic, roughness) = resolved_materials[entity_index];
 
                     let obj_uniforms = ObjectUniforms {
                         model: model.to_cols_array_2d(),
@@ -3142,13 +3040,7 @@ impl Scene3D {
                         }],
                     });
                     pass.set_bind_group(1, &obj_bg, &[]);
-                    let (vb, ib, cnt) = if mesh_name.contains("plane") {
-                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
-                    } else if mesh_name.contains("capsule") {
-                        (&self.capsule_vb, &self.capsule_ib, self.capsule_cnt)
-                    } else {
-                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
-                    };
+                    let (vb, ib, cnt) = self.mesh_buffers_for_name(mesh_name);
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..cnt, 0, 0..1);
@@ -3306,8 +3198,7 @@ impl Scene3D {
                     let normal_mat = model.inverse().transpose();
                     let mesh_name = mr.mesh.as_str();
 
-                    let (color, metallic, roughness) =
-                        resolve_material(mr, &voxel_mats, entity_index);
+                    let (color, metallic, roughness) = resolved_materials[entity_index];
 
                     let obj_uniforms = ObjectUniforms {
                         model: model.to_cols_array_2d(),
@@ -3329,13 +3220,7 @@ impl Scene3D {
                         }],
                     });
                     pass.set_bind_group(1, &obj_bg, &[]);
-                    let (vb, ib, cnt) = if mesh_name.contains("plane") {
-                        (&self.plane_vb, &self.plane_ib, self.plane_cnt)
-                    } else if mesh_name.contains("capsule") {
-                        (&self.capsule_vb, &self.capsule_ib, self.capsule_cnt)
-                    } else {
-                        (&self.cube_vb, &self.cube_ib, self.cube_cnt)
-                    };
+                    let (vb, ib, cnt) = self.mesh_buffers_for_name(mesh_name);
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..cnt, 0, 0..1);
@@ -3891,6 +3776,89 @@ impl Scene3D {
             idx_count,
         )
     }
+
+    fn make_renderer_mesh(
+        d: &wgpu::Device,
+        label: &str,
+        mesh: forge_renderer::Mesh,
+        position_scale: f32,
+    ) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        let verts: Vec<Vert> = mesh
+            .vertices
+            .iter()
+            .map(|v| Vert {
+                pos: [
+                    v.position[0] * position_scale,
+                    v.position[1] * position_scale,
+                    v.position[2] * position_scale,
+                ],
+                norm: v.normal,
+                uv: v.uv,
+                color: [0.0, 0.0, 0.0],
+                material_id: 0,
+            })
+            .collect();
+        let idx_count = mesh.indices.len() as u32;
+        (
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("{label}_vb")),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("{label}_ib")),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            idx_count,
+        )
+    }
+
+    fn make_sphere(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        Self::make_renderer_mesh(d, "sphere", forge_renderer::Mesh::sphere(32, 16), 2.0)
+    }
+
+    fn make_cylinder(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        Self::make_renderer_mesh(
+            d,
+            "cylinder",
+            forge_renderer::Mesh::cylinder(0.5, 1.0, 32),
+            2.0,
+        )
+    }
+
+    fn make_cone(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        Self::make_renderer_mesh(d, "cone", forge_renderer::Mesh::cone(0.5, 1.0, 32), 2.0)
+    }
+
+    fn make_torus(d: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer, u32) {
+        Self::make_renderer_mesh(
+            d,
+            "torus",
+            forge_renderer::Mesh::torus(0.35, 0.15, 32, 16),
+            2.0,
+        )
+    }
+
+    fn mesh_buffers_for_name(&self, mesh_name: &str) -> (&wgpu::Buffer, &wgpu::Buffer, u32) {
+        let lower = mesh_name.to_ascii_lowercase();
+
+        if lower.contains("plane") {
+            (&self.plane_vb, &self.plane_ib, self.plane_cnt)
+        } else if lower.contains("capsule") {
+            (&self.capsule_vb, &self.capsule_ib, self.capsule_cnt)
+        } else if lower.contains("sphere") {
+            (&self.sphere_vb, &self.sphere_ib, self.sphere_cnt)
+        } else if lower.contains("cylinder") {
+            (&self.cylinder_vb, &self.cylinder_ib, self.cylinder_cnt)
+        } else if lower.contains("cone") {
+            (&self.cone_vb, &self.cone_ib, self.cone_cnt)
+        } else if lower.contains("torus") {
+            (&self.torus_vb, &self.torus_ib, self.torus_cnt)
+        } else {
+            (&self.cube_vb, &self.cube_ib, self.cube_cnt)
+        }
+    }
 }
 
 /// Map a winit KeyCode to the string name expected by EditorCamera::update().
@@ -4136,7 +4104,11 @@ fn ray_triangle_hit(
         return None;
     }
     let t = f * edge2.dot(q);
-    if t > 1e-5 { Some(t) } else { None }
+    if t > 1e-5 {
+        Some(t)
+    } else {
+        None
+    }
 }
 
 fn rotation_drag_vector(
@@ -4467,7 +4439,7 @@ struct App {
     mcp_bridge: Option<forge_mcp::EngineBridgeHandle>,
 }
 impl App {
-    fn new() -> Self {
+    fn new(project_root: PathBuf) -> Self {
         let mut w = World::new();
         EditorApp::new_scene(&mut w);
 
@@ -4575,8 +4547,7 @@ impl App {
             std::thread::park();
         });
 
-        let project_root =
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let project_root = std::fs::canonicalize(&project_root).unwrap_or(project_root);
         let hot_reload = HotReloadState::new(&project_root);
 
         Self {
@@ -4788,7 +4759,9 @@ impl ApplicationHandler for App {
                         winit::event::MouseButton::Middle => forge_input::MouseButton::Middle,
                         winit::event::MouseButton::Back => forge_input::MouseButton::Back,
                         winit::event::MouseButton::Forward => forge_input::MouseButton::Forward,
-                        winit::event::MouseButton::Other(id) => forge_input::MouseButton::Other(*id),
+                        winit::event::MouseButton::Other(id) => {
+                            forge_input::MouseButton::Other(*id)
+                        }
                     };
                     let raw = match state {
                         ElementState::Pressed => {
@@ -4798,9 +4771,7 @@ impl ApplicationHandler for App {
                             forge_input::state::RawInputEvent::MouseReleased(btn)
                         }
                     };
-                    if let Some(input) =
-                        self.world.resource_mut::<forge_input::InputState>()
-                    {
+                    if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
                         input.process_event(&raw);
                     }
                 }
@@ -5417,11 +5388,7 @@ impl App {
                             (Some(h), None) | (None, Some(h)) => Some(h),
                             (None, None) => {
                                 // Fall back to ground plane (Y=0).
-                                intersect_ray_with_plane(
-                                    &ray,
-                                    glam::Vec3::ZERO,
-                                    glam::Vec3::Y,
-                                )
+                                intersect_ray_with_plane(&ray, glam::Vec3::ZERO, glam::Vec3::Y)
                             }
                         }
                     });
@@ -5459,14 +5426,11 @@ impl App {
                     if let Some(world_pos) = drag.world_position {
                         let aspect = rect.width().max(1.0) / rect.height().max(1.0);
                         let vp = self.cam.projection_matrix(aspect) * self.cam.view_matrix();
-                        let clip = vp
-                            * glam::Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
+                        let clip = vp * glam::Vec4::new(world_pos.x, world_pos.y, world_pos.z, 1.0);
                         if clip.w > 0.0 {
                             let ndc = clip.truncate() / clip.w;
-                            let screen_x =
-                                (ndc.x * 0.5 + 0.5) * rect.width() + rect.left();
-                            let screen_y =
-                                (0.5 - ndc.y * 0.5) * rect.height() + rect.top();
+                            let screen_x = (ndc.x * 0.5 + 0.5) * rect.width() + rect.left();
+                            let screen_y = (0.5 - ndc.y * 0.5) * rect.height() + rect.top();
                             let screen_pos = egui::pos2(screen_x, screen_y);
 
                             let painter = ctx
@@ -5564,6 +5528,10 @@ impl App {
 
 fn main() {
     tracing_subscriber::fmt::init();
+    let cli = Cli::parse();
     println!("Forge Editor starting...");
-    EventLoop::new().unwrap().run_app(&mut App::new()).unwrap();
+    EventLoop::new()
+        .unwrap()
+        .run_app(&mut App::new(cli.project))
+        .unwrap();
 }
