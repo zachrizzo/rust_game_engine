@@ -569,9 +569,17 @@ impl EditorApp {
                 e
             }
             EntityPreset::SpawnPoint => {
-                let e = world.spawn(EntityName("Spawn Point".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, SpawnPoint::default());
+                let e = world.spawn(EntityName("Player Start".into()));
+                world.insert(e, Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)));
+                world.insert(
+                    e,
+                    SpawnPoint {
+                        is_default: true,
+                        label: "Player Start".into(),
+                    },
+                );
+                // Visible capsule so you can see the spawn location in the editor.
+                world.insert(e, MeshRenderer::new("capsule"));
                 e
             }
             EntityPreset::Terrain => {
@@ -1178,20 +1186,28 @@ impl EditorApp {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Determine spawn position based on config.
-                    let spawn_pos = match game_config.spawn_behavior {
-                        SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
-                        SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
-                        SpawnBehavior::AtSpawnPoint => {
-                            let mut sq =
-                                forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
-                            let points: Vec<_> = sq.collect(world);
-                            points
-                                .iter()
-                                .find(|(sp, _)| sp.is_default)
-                                .or(points.first())
-                                .map(|(_, t)| t.translation)
-                                .unwrap_or(self.editor_camera_pos)
+                    // Determine spawn position. Like UE5: if a Player Start
+                    // entity exists in the scene, ALWAYS spawn there regardless
+                    // of the spawn_behavior setting. Otherwise fall back to config.
+                    let player_start_pos = {
+                        let mut sq =
+                            forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                        let points: Vec<_> = sq.collect(world);
+                        points
+                            .iter()
+                            .find(|(sp, _)| sp.is_default)
+                            .or(points.first())
+                            .map(|(_, t)| t.translation)
+                    };
+
+                    let spawn_pos = if let Some(pos) = player_start_pos {
+                        tracing::info!("Spawning player at Player Start position: {:?}", pos);
+                        pos
+                    } else {
+                        match game_config.spawn_behavior {
+                            SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
+                            SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
+                            SpawnBehavior::AtSpawnPoint => self.editor_camera_pos,
                         }
                     };
 

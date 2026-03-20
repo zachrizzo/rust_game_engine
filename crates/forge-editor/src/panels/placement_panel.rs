@@ -204,7 +204,7 @@ impl PlacementPanel {
             // Gameplay
             (EntityPreset::Camera, "Camera", PlacementCategory::Gameplay),
             (EntityPreset::Player, "Player", PlacementCategory::Gameplay),
-            (EntityPreset::SpawnPoint, "Spawn Point", PlacementCategory::Gameplay),
+            (EntityPreset::SpawnPoint, "Player Start", PlacementCategory::Gameplay),
             (EntityPreset::PhysicsCube, "Physics Cube", PlacementCategory::Gameplay),
             // Environment
             (EntityPreset::Terrain, "Terrain", PlacementCategory::Environment),

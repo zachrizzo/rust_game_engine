@@ -7,7 +7,7 @@ use crate::panels::scene_hierarchy::EntityPreset;
 use crate::selection::SelectionState;
 use crate::theme;
 use forge_ecs::{Entity, QueryState, World};
-use forge_physics::{CharacterController, RigidBody};
+use forge_physics::{CharacterController, RigidBody, SpawnPoint};
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::EntityName;
 use forge_scripting::Script;
@@ -318,6 +318,9 @@ fn entity_type_icon(world: &World, entity: Entity) -> (&'static str, egui::Color
     }
     if world.has::<Camera>(entity) {
         return ("C", theme::COMP_CAMERA);
+    }
+    if world.has::<SpawnPoint>(entity) {
+        return ("S", theme::STATUS_SUCCESS); // green "S" for Player Start
     }
     if world.has::<CharacterController>(entity) {
         return ("P", theme::COMP_CHARACTER);
