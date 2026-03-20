@@ -12,8 +12,7 @@ use crate::editor_mode::EditorMode;
 use crate::layout::LayoutConfig;
 use crate::panels::{
     ContentDrawer, DetailsPanel, EntityPreset, LandscapePanel, ModeBarPanel, OutlinerPanel,
-    OutputLog, PlacementPanel, ProfilerPanel, SettingsPanel, ViewportPanel, ViewportToolbar,
-    WorldPanel,
+    OutputLog, PlacementPanel, SettingsPanel, ViewportPanel, ViewportToolbar, WorldPanel,
 };
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
@@ -86,7 +85,6 @@ pub struct EditorApp {
     pub settings_panel: SettingsPanel,
     pub landscape_panel: LandscapePanel,
     pub placement_panel: PlacementPanel,
-    pub profiler: ProfilerPanel,
 
     // Keep old world_panel for sync methods (rendering/game mode settings)
     pub world_panel: WorldPanel,
@@ -125,7 +123,6 @@ impl EditorApp {
             settings_panel: SettingsPanel::new(),
             landscape_panel: LandscapePanel::new(),
             placement_panel: PlacementPanel::new(),
-            profiler: ProfilerPanel::new(),
             world_panel: WorldPanel::new(),
             selection: SelectionState::new(),
             undo_stack: UndoStack::new(),
