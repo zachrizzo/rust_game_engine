@@ -3,6 +3,7 @@
 use crate::component_cards::{card_body, card_header, CardAction};
 use crate::theme::COMP_MESH;
 use crate::widgets::material_picker::{material_picker, MaterialEntry};
+use crate::widgets::mesh_picker::mesh_picker;
 use forge_ecs::{Entity, World};
 use forge_renderer::MeshRenderer;
 
@@ -33,7 +34,7 @@ pub fn mesh_card_ui(
         card_body(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Mesh");
-                ui.text_edit_singleline(&mut mesh_name);
+                mesh_picker(ui, "mesh_card_mesh_picker", &mut mesh_name);
             });
             ui.horizontal(|ui| {
                 ui.label("Material");

@@ -761,7 +761,11 @@ impl SettingsPanel {
                 ui.indent("settings_player_class_custom", |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Mesh");
-                        ui.text_edit_singleline(&mut self.player_class_mesh);
+                        crate::widgets::mesh_picker::mesh_picker(
+                            ui,
+                            "settings_player_class_mesh_picker",
+                            &mut self.player_class_mesh,
+                        );
                     });
                     ui.add(
                         egui::Slider::new(&mut self.player_class_move_speed, 1.0..=20.0)
