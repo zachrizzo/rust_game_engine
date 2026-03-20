@@ -26,28 +26,37 @@ impl PlayModeState {
         }
     }
 
-    /// Enter play mode: snapshot the world as RON.
+    /// Enter play mode: snapshot the world as RON, then switch to Playing.
+    ///
+    /// If the scene snapshot fails (e.g. unserializable components), play mode
+    /// still enters — the user just won't be able to restore the scene on stop.
     pub fn enter_play(&mut self, world: &forge_ecs::World, spawner: &forge_scene::SceneSpawner) {
         if self.mode != PlayMode::Editing {
             return;
         }
+
+        // Try to snapshot for restore-on-stop, but don't block play mode entry.
         match spawner.save_world(world) {
             Ok(scene) => match forge_scene::scene_to_string(&scene) {
                 Ok(ron_str) => {
                     self.saved_scene_ron = Some(ron_str);
-                    self.mode = PlayMode::Playing;
                 }
                 Err(e) => {
-                    tracing::error!("Failed to serialize scene snapshot: {}", e);
+                    tracing::warn!("Could not snapshot scene for play mode restore: {}", e);
+                    self.saved_scene_ron = None;
                 }
             },
             Err(e) => {
-                tracing::error!("Failed to save world for play mode: {}", e);
+                tracing::warn!("Could not save world for play mode restore: {}", e);
+                self.saved_scene_ron = None;
             }
         }
+
+        // Always enter play mode regardless of snapshot success.
+        self.mode = PlayMode::Playing;
     }
 
-    /// Exit play mode: restore the snapshot.
+    /// Exit play mode: restore the snapshot if available.
     pub fn exit_play(&mut self, world: &mut forge_ecs::World, spawner: &forge_scene::SceneSpawner) {
         if self.mode != PlayMode::Playing && self.mode != PlayMode::Paused {
             return;
@@ -71,6 +80,8 @@ impl PlayModeState {
                     tracing::error!("Failed to parse scene snapshot: {}", e);
                 }
             }
+        } else {
+            tracing::warn!("No scene snapshot available — scene was not restored on play mode exit.");
         }
         self.saved_scene_ron = None;
         self.player_entity = None;

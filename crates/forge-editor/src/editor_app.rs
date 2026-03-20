@@ -643,6 +643,22 @@ impl EditorApp {
         // Apply theme
         crate::theme::apply_theme(ctx);
 
+        // Keyboard shortcuts for undo/redo (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z).
+        let (wants_undo, wants_redo) = ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            let undo = ctrl && i.key_pressed(egui::Key::Z);
+            let redo = ctrl
+                && (i.key_pressed(egui::Key::Y)
+                    || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+            (undo, redo)
+        });
+        if wants_undo {
+            self.undo_stack.undo(world);
+        }
+        if wants_redo {
+            self.undo_stack.redo(world);
+        }
+
         // Sync state from world to panels
         self.sync_world_panel_from_world(world);
         self.viewport.sync_play_state(self.play_mode.mode);
@@ -1140,8 +1156,10 @@ impl EditorApp {
         // Handle play/stop/pause requests from the viewport toolbar.
         if let Some(play) = self.viewport.play_requested.take() {
             if play {
+                tracing::info!("Play mode requested — entering play mode...");
                 self.play_mode.enter_play(world, &self.spawner);
                 self.viewport.sync_play_state(self.play_mode.mode);
+                tracing::info!("Play mode state: {:?}", self.play_mode.mode);
                 if self.play_mode.mode == PlayMode::Playing {
                     let game_config = Self::ensure_game_mode_config(world);
                     Self::apply_game_mode_config(world, &game_config);

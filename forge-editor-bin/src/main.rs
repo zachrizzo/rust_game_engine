@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
 use egui_wgpu::wgpu;
 use forge_ecs::{Entity, QueryState, World};
-use forge_editor::{EditorApp, HotReloadEvent, HotReloadState};
+use forge_editor::{EditorApp, HotReloadEvent, HotReloadState, TransformCommand};
 use forge_math::Transform;
 use forge_physics::{CharacterController, GameModeConfig};
 use forge_renderer::{
@@ -4965,6 +4965,33 @@ impl App {
         self.viewport_interaction.cursor_icon = egui::CursorIcon::Default;
 
         if left_released {
+            // If a gizmo drag just ended, record the transform change for undo.
+            if self.viewport_interaction.gizmo.is_dragging {
+                if let (Some(entity), Some(old_transform)) = (
+                    self.viewport_interaction.drag_entity,
+                    self.viewport_interaction.drag_origin_transform,
+                ) {
+                    if let Some(&new_transform) = self.world.get::<Transform>(entity) {
+                        // Only record if the transform actually changed.
+                        if (new_transform.translation - old_transform.translation).length_squared()
+                            > 1e-8
+                            || (new_transform.scale - old_transform.scale).length_squared() > 1e-8
+                            || new_transform.rotation != old_transform.rotation
+                        {
+                            let mode = self.viewport_interaction.gizmo.mode;
+                            let desc = match mode {
+                                GizmoMode::Translate => "Move entity",
+                                GizmoMode::Rotate => "Rotate entity",
+                                GizmoMode::Scale => "Scale entity",
+                            };
+                            let cmd = TransformCommand::new(entity, old_transform, new_transform)
+                                .with_description(desc);
+                            // push without re-executing (the transform is already applied)
+                            self.ed.undo_stack.push_executed(Box::new(cmd));
+                        }
+                    }
+                }
+            }
             self.clear_gizmo_drag();
         }
 
@@ -5124,6 +5151,29 @@ impl App {
         }
 
         let now_playing = self.ed.play_mode.is_playing();
+
+        // If play mode just started this frame, run the input update that was
+        // skipped above (because is_playing was false before process_deferred).
+        if now_playing && !was_playing {
+            if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
+                if self.cursor_locked {
+                    input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
+                        dx: 0.0,
+                        dy: 0.0,
+                    });
+                }
+            }
+            let mut map_taken: Option<forge_input::InputMap> = None;
+            if let Some(map) = self.world.resource_mut::<forge_input::InputMap>() {
+                map_taken = Some(std::mem::replace(map, forge_input::InputMap::new()));
+            }
+            if let Some(mut map) = map_taken {
+                if let Some(input) = self.world.resource::<forge_input::InputState>() {
+                    map.update(input);
+                }
+                self.world.insert_resource(map);
+            }
+        }
         let lock_cursor_on_play = self
             .world
             .resource::<GameModeConfig>()
