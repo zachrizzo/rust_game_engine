@@ -793,7 +793,6 @@ impl EditorApp {
             self.script_editor.new_script(&dir, &name);
             self.content_drawer.needs_refresh = true;
         }
-        self.script_editor.show(ctx);
         // ── Handle "New Material" request from the content drawer ──
         if self.content_drawer.new_material_requested {
             self.content_drawer.new_material_requested = false;
@@ -1005,6 +1004,9 @@ impl EditorApp {
                 self.details.ui(ui, &self.selection, world);
             });
 
+        // ── Script editor window (separate from viewport) ──
+        self.script_editor.show(ctx);
+
         // ── Central panel (viewport) ──
         egui::CentralPanel::default()
             .frame(
@@ -1013,132 +1015,132 @@ impl EditorApp {
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ctx, |ui| {
-                // Viewport fills the entire central area
-                let viewport_rect = ui.max_rect();
-                self.viewport.viewport_rect = Some(viewport_rect);
+                    let viewport_rect = ui.max_rect();
+                    self.viewport.viewport_rect = Some(viewport_rect);
 
-                // Show viewport texture if available
-                if let Some(tex_id) = self.viewport.texture_id {
-                    ui.put(
-                        viewport_rect,
-                        egui::Image::new(egui::load::SizedTexture::new(
-                            tex_id,
-                            viewport_rect.size(),
-                        )),
-                    );
-                } else {
-                    // Placeholder when no texture is available
-                    ui.painter().rect_filled(
-                        viewport_rect,
-                        0.0,
-                        egui::Color32::from_rgb(30, 30, 30),
-                    );
-                    ui.painter().text(
-                        viewport_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Viewport preview will appear here",
-                        egui::FontId::proportional(18.0),
-                        egui::Color32::GRAY,
-                    );
-                }
-
-                // Tint viewport border green when in play mode
-                if self.viewport.is_playing {
-                    ui.painter().rect_stroke(
-                        viewport_rect,
-                        0.0,
-                        egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-
-                // Floating toolbar overlay
-                self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
-
-                // Track whether the placement drag is over the viewport.
-                if let Some(drag) = &mut self.placement_drag {
-                    drag.over_viewport = self.viewport.is_hovered;
-                }
-
-                let play_mode = self.play_mode.mode;
-                let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
-
-                // Handle toolbar actions — but ignore clicks when cursor is
-                // locked during play mode (prevents accidental Stop on left-click).
-                // User presses Escape to unlock cursor first, then can click Stop.
-                if !self.cursor_locked {
-                    if let Some(play) = actions.play_requested {
-                        self.viewport.play_requested = Some(play);
+                    // Show viewport texture if available
+                    if let Some(tex_id) = self.viewport.texture_id {
+                        ui.put(
+                            viewport_rect,
+                            egui::Image::new(egui::load::SizedTexture::new(
+                                tex_id,
+                                viewport_rect.size(),
+                            )),
+                        );
+                    } else {
+                        // Placeholder when no texture is available
+                        ui.painter().rect_filled(
+                            viewport_rect,
+                            0.0,
+                            egui::Color32::from_rgb(30, 30, 30),
+                        );
+                        ui.painter().text(
+                            viewport_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "Viewport preview will appear here",
+                            egui::FontId::proportional(18.0),
+                            egui::Color32::GRAY,
+                        );
                     }
-                    if actions.pause_requested {
-                        self.viewport.pause_requested = true;
+
+                    // Tint viewport border green when in play mode
+                    if self.viewport.is_playing {
+                        ui.painter().rect_stroke(
+                            viewport_rect,
+                            0.0,
+                            egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
+                            egui::StrokeKind::Outside,
+                        );
                     }
-                }
 
-                // Sync gizmo mode from toolbar to viewport
-                self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
-                self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
-                self.viewport.show_grid = self.viewport_toolbar.show_grid;
+                    // Floating toolbar overlay
+                    self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
 
-                // Play mode crosshair
-                if self.viewport.is_playing && self.viewport.show_crosshair {
-                    let center = viewport_rect.center();
-                    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
-                    ui.painter().line_segment(
-                        [center - egui::vec2(8.0, 0.0), center + egui::vec2(8.0, 0.0)],
-                        stroke,
-                    );
-                    ui.painter().line_segment(
-                        [center - egui::vec2(0.0, 8.0), center + egui::vec2(0.0, 8.0)],
-                        stroke,
-                    );
-                }
+                    // Track whether the placement drag is over the viewport.
+                    if let Some(drag) = &mut self.placement_drag {
+                        drag.over_viewport = self.viewport.is_hovered;
+                    }
 
-                // FPS overlay in top-right of viewport
-                if viewport_rect.width() > 100.0 {
-                    let fps_text = format!("{:.0} FPS", fps);
-                    let fps_pos = viewport_rect.right_top() + egui::vec2(-60.0, 8.0);
-                    ui.painter().text(
-                        fps_pos,
-                        egui::Align2::RIGHT_TOP,
-                        &fps_text,
-                        egui::FontId::proportional(12.0),
-                        crate::theme::TEXT_SECONDARY,
-                    );
-                }
+                    let play_mode = self.play_mode.mode;
+                    let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
 
-                // Controls hint at bottom-left
-                if viewport_rect.width() > 240.0 && viewport_rect.height() > 120.0 {
-                    ui.painter().text(
-                        viewport_rect.left_bottom() + egui::vec2(10.0, -10.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        "RMB Look | WASD Move | F Focus",
-                        egui::FontId::proportional(11.0),
-                        egui::Color32::from_rgb(145, 145, 160),
-                    );
-                }
-
-                // (Content drawer is now a bottom panel, not a viewport overlay)
-
-                // Handle viewport hotkeys
-                let pointer_is_busy = ui.input(|i| i.pointer.any_down());
-                if self.viewport.is_hovered && !pointer_is_busy && !ui.ctx().wants_keyboard_input()
-                {
-                    ui.input(|i| {
-                        if i.key_pressed(egui::Key::W) {
-                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Translate;
+                    if !self.cursor_locked {
+                        if let Some(play) = actions.play_requested {
+                            self.viewport.play_requested = Some(play);
                         }
-                        if i.key_pressed(egui::Key::E) {
-                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Rotate;
+                        if actions.pause_requested {
+                            self.viewport.pause_requested = true;
                         }
-                        if i.key_pressed(egui::Key::R) {
-                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Scale;
-                        }
-                        if i.key_pressed(egui::Key::G) {
-                            self.viewport_toolbar.show_grid = !self.viewport_toolbar.show_grid;
-                        }
-                    });
-                }
+                    }
+
+                    // Sync gizmo mode from toolbar to viewport
+                    self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
+                    self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
+                    self.viewport.show_grid = self.viewport_toolbar.show_grid;
+
+                    // Play mode crosshair
+                    if self.viewport.is_playing && self.viewport.show_crosshair {
+                        let center = viewport_rect.center();
+                        let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+                        ui.painter().line_segment(
+                            [center - egui::vec2(8.0, 0.0), center + egui::vec2(8.0, 0.0)],
+                            stroke,
+                        );
+                        ui.painter().line_segment(
+                            [center - egui::vec2(0.0, 8.0), center + egui::vec2(0.0, 8.0)],
+                            stroke,
+                        );
+                    }
+
+                    // FPS overlay in top-right of viewport
+                    if viewport_rect.width() > 100.0 {
+                        let fps_text = format!("{:.0} FPS", fps);
+                        let fps_pos = viewport_rect.right_top() + egui::vec2(-60.0, 8.0);
+                        ui.painter().text(
+                            fps_pos,
+                            egui::Align2::RIGHT_TOP,
+                            &fps_text,
+                            egui::FontId::proportional(12.0),
+                            crate::theme::TEXT_SECONDARY,
+                        );
+                    }
+
+                    // Controls hint at bottom-left
+                    if viewport_rect.width() > 240.0 && viewport_rect.height() > 120.0 {
+                        ui.painter().text(
+                            viewport_rect.left_bottom() + egui::vec2(10.0, -10.0),
+                            egui::Align2::LEFT_BOTTOM,
+                            "RMB Look | WASD Move | F Focus",
+                            egui::FontId::proportional(11.0),
+                            egui::Color32::from_rgb(145, 145, 160),
+                        );
+                    }
+
+                    // Handle viewport hotkeys
+                    let pointer_is_busy = ui.input(|i| i.pointer.any_down());
+                    if self.viewport.is_hovered
+                        && !pointer_is_busy
+                        && !ui.ctx().wants_keyboard_input()
+                    {
+                        ui.input(|i| {
+                            if i.key_pressed(egui::Key::W) {
+                                self.viewport_toolbar.gizmo_mode =
+                                    forge_renderer::GizmoMode::Translate;
+                            }
+                            if i.key_pressed(egui::Key::E) {
+                                self.viewport_toolbar.gizmo_mode =
+                                    forge_renderer::GizmoMode::Rotate;
+                            }
+                            if i.key_pressed(egui::Key::R) {
+                                self.viewport_toolbar.gizmo_mode =
+                                    forge_renderer::GizmoMode::Scale;
+                            }
+                            if i.key_pressed(egui::Key::G) {
+                                self.viewport_toolbar.show_grid =
+                                    !self.viewport_toolbar.show_grid;
+                            }
+                        });
+                    }
             });
 
         // ── Handle global hotkeys ──
@@ -1192,113 +1194,142 @@ impl EditorApp {
                     world.insert_resource(forge_physics::PhysicsActive);
                     world.insert_resource(forge_scripting::ScriptingActive);
 
-                    // Determine spawn position and player class based on SpawnBehavior (UE5-style).
-                    let (player_start_pos, spawn_class_name) = {
-                        let mut sq = forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
-                        let points: Vec<_> = sq.collect(world);
-                        let chosen = points
-                            .iter()
-                            .find(|(sp, _)| sp.is_default)
-                            .or(points.first());
-                        (
-                            chosen.map(|(_, t)| t.translation),
-                            chosen
-                                .map(|(sp, _)| sp.player_class.clone())
-                                .unwrap_or_default(),
-                        )
+                    // ── UE5-style player resolution ──
+                    // Priority:
+                    //   1. Existing Player entity in the scene (has CharacterController)
+                    //   2. Spawn from PlayerClass at Player Start
+                    //   3. Spawn default at editor camera
+
+                    // Step 1: Check for an existing Player entity placed in the scene.
+                    let existing_player = {
+                        let mut q = forge_ecs::QueryState::<(
+                            forge_ecs::Entity,
+                            &CharacterController,
+                        )>::new(world);
+                        q.collect(world).into_iter().next().map(|(e, _)| e)
                     };
 
-                    let spawn_pos = match game_config.spawn_behavior {
-                        SpawnBehavior::Auto => {
-                            // Auto: use Player Start if one exists, otherwise editor camera.
-                            if let Some(pos) = player_start_pos {
-                                tracing::info!("Auto spawn: using Player Start at {:?}", pos);
-                                pos
-                            } else {
-                                tracing::info!(
-                                    "Auto spawn: no Player Start found, using editor camera"
-                                );
-                                self.editor_camera_pos
-                            }
-                        }
-                        SpawnBehavior::AtSpawnPoint => {
-                            if let Some(pos) = player_start_pos {
-                                tracing::info!("Spawning player at Player Start: {:?}", pos);
-                                pos
-                            } else {
-                                tracing::warn!(
-                                    "SpawnBehavior is AtSpawnPoint but no Player Start found; \
-                                     falling back to editor camera"
-                                );
-                                self.editor_camera_pos
-                            }
-                        }
-                        SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
-                        SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
-                    };
+                    let (player, player_pos) = if let Some(entity) = existing_player {
+                        // Use the entity the user placed — don't spawn a new one.
+                        tracing::info!("Using existing Player entity in scene");
 
-                    // Resolve which PlayerClass to use.
-                    let player_class = game_config.resolve_player_class(&spawn_class_name);
-                    tracing::info!(
-                        "Spawning player with class '{}' (mesh={}, speed={}, mass={})",
-                        player_class.name,
-                        player_class.mesh,
-                        player_class.move_speed,
-                        player_class.mass,
-                    );
+                        // Ensure it has Velocity (needed for the physics system).
+                        if !world.has::<Velocity>(entity) {
+                            world.insert(entity, Velocity::default());
+                        }
+                        // Ensure it has a RigidBody so physics integrates it.
+                        if !world.has::<RigidBody>(entity) {
+                            world.insert(
+                                entity,
+                                RigidBody {
+                                    body_type: RigidBodyType::KinematicVelocityBased,
+                                    mass: 80.0,
+                                    gravity_scale: 1.0,
+                                    ..Default::default()
+                                },
+                            );
+                        }
 
-                    // Spawn player entity at the determined position.
-                    let player = world.spawn(EntityName("Player".into()));
-                    world.insert(player, Transform::from_translation(spawn_pos));
-                    world.insert(
-                        player,
-                        CharacterController {
-                            yaw: self.editor_camera_yaw,
-                            camera_mode: player_class.camera_mode.clone(),
-                            move_speed: player_class.move_speed,
-                            jump_force: player_class.jump_force,
-                            sprint_multiplier: player_class.sprint_multiplier,
-                            ..Default::default()
-                        },
-                    );
-                    world.insert(
-                        player,
-                        RigidBody {
-                            body_type: RigidBodyType::KinematicVelocityBased,
-                            mass: player_class.mass,
-                            gravity_scale: 1.0,
-                            ..Default::default()
-                        },
-                    );
-                    world.insert(
-                        player,
-                        Collider {
-                            shape: ColliderShape::Capsule {
-                                half_height: player_class.collider_half_height,
-                                radius: player_class.collider_radius,
+                        let pos = world
+                            .get::<Transform>(entity)
+                            .map(|t| t.translation)
+                            .unwrap_or(self.editor_camera_pos);
+                        (entity, pos)
+                    } else {
+                        // Step 2 & 3: No existing Player — spawn one.
+                        let (player_start_pos, spawn_class_name) = {
+                            let mut sq =
+                                forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                            let points: Vec<_> = sq.collect(world);
+                            let chosen = points
+                                .iter()
+                                .find(|(sp, _)| sp.is_default)
+                                .or(points.first());
+                            (
+                                chosen.map(|(_, t)| t.translation),
+                                chosen
+                                    .map(|(sp, _)| sp.player_class.clone())
+                                    .unwrap_or_default(),
+                            )
+                        };
+
+                        let spawn_pos = match game_config.spawn_behavior {
+                            SpawnBehavior::Auto => player_start_pos
+                                .unwrap_or(self.editor_camera_pos),
+                            SpawnBehavior::AtSpawnPoint => player_start_pos
+                                .unwrap_or(self.editor_camera_pos),
+                            SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
+                            SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
+                        };
+
+                        let pc = game_config.resolve_player_class(&spawn_class_name);
+                        tracing::info!(
+                            "Spawning player '{}' (mesh={}, speed={})",
+                            pc.name, pc.mesh, pc.move_speed,
+                        );
+
+                        let e = world.spawn(EntityName("Player".into()));
+                        world.insert(e, Transform::from_translation(spawn_pos));
+                        world.insert(
+                            e,
+                            CharacterController {
+                                yaw: self.editor_camera_yaw,
+                                camera_mode: pc.camera_mode.clone(),
+                                move_speed: pc.move_speed,
+                                jump_force: pc.jump_force,
+                                sprint_multiplier: pc.sprint_multiplier,
+                                ..Default::default()
                             },
-                            ..Default::default()
-                        },
-                    );
-                    world.insert(player, Velocity::default());
-                    world.insert(player, MeshRenderer::new(&player_class.mesh));
+                        );
+                        world.insert(
+                            e,
+                            RigidBody {
+                                body_type: RigidBodyType::KinematicVelocityBased,
+                                mass: pc.mass,
+                                gravity_scale: 1.0,
+                                ..Default::default()
+                            },
+                        );
+                        world.insert(
+                            e,
+                            Collider {
+                                shape: ColliderShape::Capsule {
+                                    half_height: pc.collider_half_height,
+                                    radius: pc.collider_radius,
+                                },
+                                ..Default::default()
+                            },
+                        );
+                        world.insert(e, Velocity::default());
+                        world.insert(e, MeshRenderer::new(&pc.mesh));
+                        (e, spawn_pos)
+                    };
+
                     self.play_mode.player_entity = Some(player);
 
-                    // Insert input resources for the character controller system.
+                    // Read the player's CharacterController for camera setup.
+                    let (yaw, cam_mode) = world
+                        .get::<CharacterController>(player)
+                        .map(|cc| (cc.yaw, cc.camera_mode.clone()))
+                        .unwrap_or((
+                            self.editor_camera_yaw,
+                            forge_physics::CameraMode::FirstPerson,
+                        ));
+
+                    // Insert input + camera resources.
                     world.insert_resource(forge_input::InputState::new());
                     world.insert_resource(forge_input::default_player_bindings());
                     world.insert_resource(forge_core::Time::new());
                     world.insert_resource(GameCameraState {
                         active: true,
-                        player_position: spawn_pos,
-                        yaw: self.editor_camera_yaw,
+                        player_position: player_pos,
+                        yaw,
                         ..Default::default()
                     });
 
                     tracing::info!(
-                        "Entered play mode — player spawned at {:?} (behavior: {:?})",
-                        spawn_pos,
-                        game_config.spawn_behavior
+                        "Entered play mode — player at {:?}",
+                        player_pos,
                     );
                 }
             } else {
