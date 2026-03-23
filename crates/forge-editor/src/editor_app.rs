@@ -1,7 +1,6 @@
 //! EditorApp — main editor state with UE5-style fixed layout.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use rayon::prelude::*;
@@ -10,11 +9,11 @@ use crate::command::UndoStack;
 use crate::component_cards::light::default_directional_light_transform;
 use crate::editor_mode::EditorMode;
 use crate::layout::LayoutConfig;
+use crate::panels::script_editor::ScriptEditorPanel;
 use crate::panels::{
     ContentDrawer, DetailsPanel, EntityPreset, LandscapePanel, ModeBarPanel, OutlinerPanel,
     OutputLog, PlacementPanel, SettingsPanel, ViewportPanel, ViewportToolbar,
 };
-use crate::panels::script_editor::ScriptEditorPanel;
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 
@@ -33,7 +32,39 @@ use forge_scene::{EntityName, SceneSpawner};
 use forge_terrain::voxel::chunk::ChunkMesh;
 use forge_terrain::voxel::physics::VoxelPhysicsState;
 use forge_terrain::voxel::world::VoxelWorld;
-use forge_terrain::{VoxelWorldSettings, VOXEL_WORLD_ENTITY_NAME};
+use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
+
+/// Convert an empty string to `None`, non-empty to `Some(String)`.
+fn non_empty_string(s: &str) -> Option<String> {
+    if s.is_empty() { None } else { Some(s.to_string()) }
+}
+
+/// Compute the next available material ID from the existing list.
+fn next_material_id(materials: &[forge_terrain::VoxelMaterial]) -> u16 {
+    materials.iter().map(|m| m.id.0).max().unwrap_or(0) + 1
+}
+
+/// Create a default `VoxelMaterial` with the given ID. Used when growing the
+/// material list (e.g. "New Material" button or duplicate).
+fn default_voxel_material(id: u16) -> forge_terrain::VoxelMaterial {
+    forge_terrain::VoxelMaterial {
+        id: forge_terrain::voxel::VoxelMaterialId(id),
+        name: "New Material".into(),
+        color: [0.5, 0.5, 0.5],
+        hardness: 5.0,
+        rarity: 0.0,
+        emissive: false,
+        transparent: false,
+        albedo_texture: None,
+        normal_texture: None,
+        roughness_metallic_texture: None,
+        texture_scale: 1.0,
+        roughness: 0.5,
+        metallic: 0.0,
+        detail_fade_start: 32.0,
+        detail_fade_end: 64.0,
+    }
+}
 
 /// Resource stored in the ECS world holding the generated voxel terrain and its cached meshes.
 pub struct VoxelWorldResource {
@@ -112,8 +143,9 @@ pub struct EditorApp {
 impl EditorApp {
     /// Creates a new editor app with the default fixed layout.
     pub fn new() -> Self {
-        Self {
-            layout: LayoutConfig::default(),
+        let layout = LayoutConfig::default();
+        let mut app = Self {
+            layout,
             mode_bar: ModeBarPanel::new(),
             viewport: ViewportPanel::new(),
             viewport_toolbar: ViewportToolbar::new(),
@@ -136,7 +168,95 @@ impl EditorApp {
             editor_camera_yaw: 0.0,
             placement_drag: None,
             cursor_locked: false,
-        }
+        };
+        app.apply_layout_state();
+        app
+    }
+
+    fn apply_layout_state(&mut self) {
+        self.output_log.is_expanded = self.layout.output_log_expanded;
+        self.content_drawer.is_open = self.layout.content_drawer_open;
+    }
+
+    fn sync_layout_state(&mut self) {
+        self.layout.output_log_expanded = self.output_log.is_expanded;
+        self.layout.content_drawer_open = self.content_drawer.is_open;
+    }
+
+    fn content_drawer_overlay_ui(&mut self, ctx: &egui::Context) {
+        let Some(viewport_rect) = self.viewport.viewport_rect else {
+            return;
+        };
+
+        let handle_height = 26.0;
+        let max_body_height =
+            (viewport_rect.height() * crate::theme::CONTENT_DRAWER_HEIGHT_FRAC).clamp(140.0, 420.0);
+        let body_height = max_body_height * self.content_drawer.anim_progress;
+        let total_height = handle_height + body_height.max(0.0);
+
+        egui::Area::new(egui::Id::new("content_drawer_overlay"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::pos2(
+                viewport_rect.left(),
+                viewport_rect.bottom() - total_height,
+            ))
+            .show(ctx, |ui| {
+                ui.set_width(viewport_rect.width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                if body_height > 1.0 {
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_PANEL)
+                        .stroke(egui::Stroke::new(1.0, crate::theme::BG_HOVER))
+                        .inner_margin(egui::Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_min_height(body_height);
+                            self.content_drawer.panel_ui(ui);
+                        });
+                }
+
+                egui::Frame::new()
+                    .fill(crate::theme::BG_PANEL)
+                    .stroke(egui::Stroke::new(1.0, crate::theme::BG_HOVER))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), handle_height),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                let text_style = |s: &str, size: f32| {
+                                    egui::RichText::new(s)
+                                        .size(size)
+                                        .color(crate::theme::TEXT_SECONDARY)
+                                };
+                                let frameless_btn =
+                                    |label: &str, size: f32| egui::Button::new(text_style(label, size)).frame(false);
+
+                                if ui.add(frameless_btn("Content Browser", 11.0)).clicked() {
+                                    self.content_drawer.toggle();
+                                }
+
+                                ui.separator();
+                                let path_text = self.content_drawer.current_path.display().to_string();
+                                ui.label(text_style(&path_text, 10.0));
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let action_label = if self.content_drawer.is_open {
+                                            "Collapse"
+                                        } else {
+                                            "Expand"
+                                        };
+                                        if ui.add(frameless_btn(action_label, 10.0)).clicked() {
+                                            self.content_drawer.toggle();
+                                        }
+                                    },
+                                );
+                            },
+                        );
+                    });
+            });
     }
 
     // ── Menu bar ─────────────────────────────────────────────────────
@@ -212,6 +332,7 @@ impl EditorApp {
                 ui.separator();
                 if ui.button("Reset Layout").clicked() {
                     self.layout = LayoutConfig::default();
+                    self.apply_layout_state();
                     ui.close();
                 }
             });
@@ -272,10 +393,10 @@ impl EditorApp {
         }
         let entity = Self::ensure_voxel_world_entity(world);
         let game_mode = self.settings_panel.game_mode_config();
-        world.insert(entity, game_mode.clone());
-        world.insert_resource(game_mode.clone());
         self.viewport.show_crosshair = game_mode.show_crosshair;
         Self::apply_game_mode_config(world, &game_mode);
+        world.insert(entity, game_mode.clone());
+        world.insert_resource(game_mode);
     }
 
     // ── Scene management ─────────────────────────────────────────────
@@ -402,70 +523,26 @@ impl EditorApp {
         });
     }
 
-    // ── Entity management ────────────────────────────────────────────
-
-    #[allow(dead_code)]
-    fn next_entity_name(world: &World) -> String {
-        let mut query = forge_ecs::QueryState::<&EntityName>::new(world);
-        let existing_names: HashSet<String> = query
-            .collect(world)
-            .into_iter()
-            .map(|name| name.0.clone())
-            .collect();
-
-        let mut index = 1;
-        loop {
-            let candidate = format!("Entity {}", index);
-            if !existing_names.contains(&candidate) {
-                return candidate;
-            }
-            index += 1;
-        }
-    }
-
-    #[allow(dead_code)]
-    fn spawn_empty_entity(world: &mut World) -> forge_ecs::Entity {
-        let name = Self::next_entity_name(world);
-        let entity = world.spawn(EntityName(name));
-        world.insert(entity, Transform::default());
-        entity
-    }
-
     fn spawn_preset_entity(world: &mut World, preset: EntityPreset) -> forge_ecs::Entity {
+        // Simple mesh primitives share the same pattern: name + default transform + mesh.
+        if let Some((name, mesh)) = match preset {
+            EntityPreset::Cube => Some(("Cube", "cube")),
+            EntityPreset::Sphere => Some(("Sphere", "sphere")),
+            EntityPreset::Cylinder => Some(("Cylinder", "cylinder")),
+            EntityPreset::Cone => Some(("Cone", "cone")),
+            EntityPreset::Torus => Some(("Torus", "torus")),
+            _ => None,
+        } {
+            let e = world.spawn(EntityName(name.into()));
+            world.insert(e, Transform::default());
+            world.insert(e, MeshRenderer::new(mesh));
+            return e;
+        }
+
         match preset {
             EntityPreset::Empty => {
                 let e = world.spawn(EntityName("Empty".into()));
                 world.insert(e, Transform::default());
-                e
-            }
-            EntityPreset::Cube => {
-                let e = world.spawn(EntityName("Cube".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, MeshRenderer::new("cube"));
-                e
-            }
-            EntityPreset::Sphere => {
-                let e = world.spawn(EntityName("Sphere".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, MeshRenderer::new("sphere"));
-                e
-            }
-            EntityPreset::Cylinder => {
-                let e = world.spawn(EntityName("Cylinder".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, MeshRenderer::new("cylinder"));
-                e
-            }
-            EntityPreset::Cone => {
-                let e = world.spawn(EntityName("Cone".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, MeshRenderer::new("cone"));
-                e
-            }
-            EntityPreset::Torus => {
-                let e = world.spawn(EntityName("Torus".into()));
-                world.insert(e, Transform::default());
-                world.insert(e, MeshRenderer::new("torus"));
                 e
             }
             EntityPreset::Plane => {
@@ -535,18 +612,30 @@ impl EditorApp {
                 e
             }
             EntityPreset::Player => {
+                let game_config = Self::ensure_game_mode_config(world);
+                let pc = game_config.default_player_class_config();
+
                 let e = world.spawn(EntityName("Player".into()));
                 world.insert(
                     e,
                     Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
                 );
-                world.insert(e, MeshRenderer::new("capsule"));
-                world.insert(e, CharacterController::default());
+                world.insert(
+                    e,
+                    CharacterController {
+                        camera_mode: pc.camera_mode.clone(),
+                        move_speed: pc.move_speed,
+                        jump_force: pc.jump_force,
+                        sprint_multiplier: pc.sprint_multiplier,
+                        ..Default::default()
+                    },
+                );
                 world.insert(
                     e,
                     RigidBody {
                         body_type: RigidBodyType::KinematicVelocityBased,
-                        mass: 80.0,
+                        mass: pc.mass,
+                        gravity_scale: 1.0,
                         ..Default::default()
                     },
                 );
@@ -554,13 +643,14 @@ impl EditorApp {
                     e,
                     Collider {
                         shape: ColliderShape::Capsule {
-                            half_height: 0.5,
-                            radius: 0.3,
+                            half_height: pc.collider_half_height,
+                            radius: pc.collider_radius,
                         },
                         ..Default::default()
                     },
                 );
                 world.insert(e, Velocity::default());
+                world.insert(e, MeshRenderer::new(&pc.mesh));
                 e
             }
             EntityPreset::SpawnPoint => {
@@ -611,6 +701,12 @@ impl EditorApp {
                 world.insert(e, Transform::default());
                 e
             }
+            // Simple mesh primitives are handled by the early return above.
+            EntityPreset::Cube
+            | EntityPreset::Sphere
+            | EntityPreset::Cylinder
+            | EntityPreset::Cone
+            | EntityPreset::Torus => unreachable!(),
         }
     }
 
@@ -722,63 +818,6 @@ impl EditorApp {
             .unwrap_or_default();
         self.content_drawer.sync_materials(&voxel_materials);
 
-        if self.content_drawer.is_open {
-            egui::TopBottomPanel::bottom("content_drawer_panel")
-                .default_height(200.0)
-                .height_range(100.0..=400.0)
-                .resizable(true)
-                .frame(
-                    egui::Frame::new()
-                        .fill(crate::theme::BG_PANEL)
-                        .inner_margin(egui::Margin::same(4)),
-                )
-                .show(ctx, |ui| {
-                    self.content_drawer.panel_ui(ui);
-                });
-        } else {
-            // Collapsed: just a thin clickable bar
-            egui::TopBottomPanel::bottom("content_drawer_bar")
-                .exact_height(24.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(crate::theme::BG_PANEL)
-                        .inner_margin(egui::Margin::symmetric(8, 2)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Content Browser")
-                                        .size(11.0)
-                                        .color(crate::theme::TEXT_SECONDARY),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            self.content_drawer.is_open = true;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("Expand")
-                                            .size(10.0)
-                                            .color(crate::theme::TEXT_SECONDARY),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                self.content_drawer.is_open = true;
-                            }
-                        });
-                    });
-                });
-        }
-
-
         // Handle script editor signals from content drawer
         if let Some(path) = self.content_drawer.open_script_path.take() {
             self.script_editor.open_file(path);
@@ -787,7 +826,9 @@ impl EditorApp {
             let mut name = "new_script".to_string();
             for i in 1..=99usize {
                 let candidate = dir.join(format!("{}.rhai", name));
-                if !candidate.exists() { break; }
+                if !candidate.exists() {
+                    break;
+                }
                 name = format!("new_script_{}", i);
             }
             self.script_editor.new_script(&dir, &name);
@@ -797,32 +838,11 @@ impl EditorApp {
         if self.content_drawer.new_material_requested {
             self.content_drawer.new_material_requested = false;
             if let Some(voxel_res) = world.resource_mut::<VoxelWorldResource>() {
-                let new_id = voxel_res
+                let new_id = next_material_id(&voxel_res.settings.materials);
+                voxel_res
                     .settings
                     .materials
-                    .iter()
-                    .map(|m| m.id.0)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                let new_mat = forge_terrain::VoxelMaterial {
-                    id: forge_terrain::voxel::VoxelMaterialId(new_id),
-                    name: "New Material".into(),
-                    color: [0.5, 0.5, 0.5],
-                    hardness: 5.0,
-                    rarity: 0.0,
-                    emissive: false,
-                    transparent: false,
-                    albedo_texture: None,
-                    normal_texture: None,
-                    roughness_metallic_texture: None,
-                    texture_scale: 1.0,
-                    roughness: 0.5,
-                    metallic: 0.0,
-                    detail_fade_start: 32.0,
-                    detail_fade_end: 64.0,
-                };
-                voxel_res.settings.materials.push(new_mat);
+                    .push(default_voxel_material(new_id));
             }
             // Force re-sync so the content drawer picks up the new material.
             self.content_drawer.edit_entries.clear();
@@ -850,34 +870,11 @@ impl EditorApp {
             if let Some(voxel_res) = world.resource_mut::<VoxelWorldResource>() {
                 // Grow the materials list if editor has new entries (from duplicate)
                 while voxel_res.settings.materials.len() < self.content_drawer.edit_entries.len() {
-                    let new_id = voxel_res
-                        .settings
-                        .materials
-                        .iter()
-                        .map(|m| m.id.0)
-                        .max()
-                        .unwrap_or(0)
-                        + 1;
+                    let new_id = next_material_id(&voxel_res.settings.materials);
                     voxel_res
                         .settings
                         .materials
-                        .push(forge_terrain::VoxelMaterial {
-                            id: forge_terrain::voxel::VoxelMaterialId(new_id),
-                            name: "New Material".into(),
-                            color: [0.5, 0.5, 0.5],
-                            hardness: 5.0,
-                            rarity: 0.0,
-                            emissive: false,
-                            transparent: false,
-                            albedo_texture: None,
-                            normal_texture: None,
-                            roughness_metallic_texture: None,
-                            texture_scale: 1.0,
-                            roughness: 0.5,
-                            metallic: 0.0,
-                            detail_fade_start: 32.0,
-                            detail_fade_end: 64.0,
-                        });
+                        .push(default_voxel_material(new_id));
                 }
                 // Shrink if entries were deleted
                 while voxel_res.settings.materials.len() > self.content_drawer.edit_entries.len()
@@ -898,22 +895,10 @@ impl EditorApp {
                             mat.emissive = edited.emissive;
                             mat.transparent = edited.transparent;
                             mat.texture_scale = edited.texture_scale;
-                            mat.albedo_texture = if edited.albedo_texture.is_empty() {
-                                None
-                            } else {
-                                Some(edited.albedo_texture.clone())
-                            };
-                            mat.normal_texture = if edited.normal_texture.is_empty() {
-                                None
-                            } else {
-                                Some(edited.normal_texture.clone())
-                            };
+                            mat.albedo_texture = non_empty_string(&edited.albedo_texture);
+                            mat.normal_texture = non_empty_string(&edited.normal_texture);
                             mat.roughness_metallic_texture =
-                                if edited.roughness_metallic_texture.is_empty() {
-                                    None
-                                } else {
-                                    Some(edited.roughness_metallic_texture.clone())
-                                };
+                                non_empty_string(&edited.roughness_metallic_texture);
                             mat.detail_fade_start = edited.detail_fade_start;
                             mat.detail_fade_end = edited.detail_fade_end;
                             mat.id = forge_terrain::voxel::VoxelMaterialId(edited.id);
@@ -942,32 +927,20 @@ impl EditorApp {
             });
 
         // ── Mode-specific panel (left, after mode bar) ──
-        match self.mode_bar.active_mode {
-            EditorMode::Landscape => {
-                egui::SidePanel::left("mode_panel")
-                    .default_width(280.0)
-                    .resizable(true)
-                    .show(ctx, |ui| {
-                        self.landscape_panel.ui(ui);
-                    });
-            }
-            EditorMode::Place => {
-                egui::SidePanel::left("mode_panel")
-                    .default_width(280.0)
-                    .resizable(true)
-                    .show(ctx, |ui| {
-                        self.placement_panel.ui(ui);
-                    });
-            }
-            EditorMode::Settings => {
-                egui::SidePanel::left("mode_panel")
-                    .default_width(320.0)
-                    .resizable(true)
-                    .show(ctx, |ui| {
-                        self.settings_panel.ui(ui);
-                    });
-            }
-            EditorMode::Select => {} // No extra panel in select mode
+        if self.mode_bar.active_mode != EditorMode::Select {
+            let width = match self.mode_bar.active_mode {
+                EditorMode::Settings => 320.0,
+                _ => 280.0,
+            };
+            egui::SidePanel::left("mode_panel")
+                .default_width(width)
+                .resizable(true)
+                .show(ctx, |ui| match self.mode_bar.active_mode {
+                    EditorMode::Landscape => self.landscape_panel.ui(ui),
+                    EditorMode::Place => self.placement_panel.ui(ui),
+                    EditorMode::Settings => self.settings_panel.ui(ui),
+                    EditorMode::Select => unreachable!(),
+                });
         }
 
         // Check if the placement panel started a drag-and-drop.
@@ -1015,133 +988,129 @@ impl EditorApp {
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ctx, |ui| {
-                    let viewport_rect = ui.max_rect();
-                    self.viewport.viewport_rect = Some(viewport_rect);
+                let viewport_rect = ui.max_rect();
+                self.viewport.viewport_rect = Some(viewport_rect);
 
-                    // Show viewport texture if available
-                    if let Some(tex_id) = self.viewport.texture_id {
-                        ui.put(
-                            viewport_rect,
-                            egui::Image::new(egui::load::SizedTexture::new(
-                                tex_id,
-                                viewport_rect.size(),
-                            )),
-                        );
-                    } else {
-                        // Placeholder when no texture is available
-                        ui.painter().rect_filled(
-                            viewport_rect,
-                            0.0,
-                            egui::Color32::from_rgb(30, 30, 30),
-                        );
-                        ui.painter().text(
-                            viewport_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Viewport preview will appear here",
-                            egui::FontId::proportional(18.0),
-                            egui::Color32::GRAY,
-                        );
+                // Show viewport texture if available
+                if let Some(tex_id) = self.viewport.texture_id {
+                    ui.put(
+                        viewport_rect,
+                        egui::Image::new(egui::load::SizedTexture::new(
+                            tex_id,
+                            viewport_rect.size(),
+                        )),
+                    );
+                } else {
+                    // Placeholder when no texture is available
+                    ui.painter().rect_filled(
+                        viewport_rect,
+                        0.0,
+                        egui::Color32::from_rgb(30, 30, 30),
+                    );
+                    ui.painter().text(
+                        viewport_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Viewport preview will appear here",
+                        egui::FontId::proportional(18.0),
+                        egui::Color32::GRAY,
+                    );
+                }
+
+                // Tint viewport border green when in play mode
+                if self.viewport.is_playing {
+                    ui.painter().rect_stroke(
+                        viewport_rect,
+                        0.0,
+                        egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+
+                // Floating toolbar overlay
+                self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
+
+                // Track whether the placement drag is over the viewport.
+                if let Some(drag) = &mut self.placement_drag {
+                    drag.over_viewport = self.viewport.is_hovered;
+                }
+
+                let play_mode = self.play_mode.mode;
+                let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
+
+                if !self.cursor_locked {
+                    if let Some(play) = actions.play_requested {
+                        self.viewport.play_requested = Some(play);
                     }
-
-                    // Tint viewport border green when in play mode
-                    if self.viewport.is_playing {
-                        ui.painter().rect_stroke(
-                            viewport_rect,
-                            0.0,
-                            egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
-                            egui::StrokeKind::Outside,
-                        );
+                    if actions.pause_requested {
+                        self.viewport.pause_requested = true;
                     }
+                }
 
-                    // Floating toolbar overlay
-                    self.viewport.is_hovered = ui.rect_contains_pointer(viewport_rect);
+                // Sync gizmo mode from toolbar to viewport
+                self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
+                self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
+                self.viewport.show_grid = self.viewport_toolbar.show_grid;
 
-                    // Track whether the placement drag is over the viewport.
-                    if let Some(drag) = &mut self.placement_drag {
-                        drag.over_viewport = self.viewport.is_hovered;
-                    }
+                // Play mode crosshair
+                if self.viewport.is_playing && self.viewport.show_crosshair {
+                    let center = viewport_rect.center();
+                    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+                    ui.painter().line_segment(
+                        [center - egui::vec2(8.0, 0.0), center + egui::vec2(8.0, 0.0)],
+                        stroke,
+                    );
+                    ui.painter().line_segment(
+                        [center - egui::vec2(0.0, 8.0), center + egui::vec2(0.0, 8.0)],
+                        stroke,
+                    );
+                }
 
-                    let play_mode = self.play_mode.mode;
-                    let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
+                // FPS overlay in top-right of viewport
+                if viewport_rect.width() > 100.0 {
+                    let fps_text = format!("{:.0} FPS", fps);
+                    let fps_pos = viewport_rect.right_top() + egui::vec2(-60.0, 8.0);
+                    ui.painter().text(
+                        fps_pos,
+                        egui::Align2::RIGHT_TOP,
+                        &fps_text,
+                        egui::FontId::proportional(12.0),
+                        crate::theme::TEXT_SECONDARY,
+                    );
+                }
 
-                    if !self.cursor_locked {
-                        if let Some(play) = actions.play_requested {
-                            self.viewport.play_requested = Some(play);
+                // Controls hint at bottom-left
+                if viewport_rect.width() > 240.0 && viewport_rect.height() > 120.0 {
+                    ui.painter().text(
+                        viewport_rect.left_bottom() + egui::vec2(10.0, -10.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        "RMB Look | WASD Move | F Focus",
+                        egui::FontId::proportional(11.0),
+                        egui::Color32::from_rgb(145, 145, 160),
+                    );
+                }
+
+                // Handle viewport hotkeys
+                let pointer_is_busy = ui.input(|i| i.pointer.any_down());
+                if self.viewport.is_hovered && !pointer_is_busy && !ui.ctx().wants_keyboard_input()
+                {
+                    ui.input(|i| {
+                        if i.key_pressed(egui::Key::W) {
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Translate;
                         }
-                        if actions.pause_requested {
-                            self.viewport.pause_requested = true;
+                        if i.key_pressed(egui::Key::E) {
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Rotate;
                         }
-                    }
-
-                    // Sync gizmo mode from toolbar to viewport
-                    self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
-                    self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
-                    self.viewport.show_grid = self.viewport_toolbar.show_grid;
-
-                    // Play mode crosshair
-                    if self.viewport.is_playing && self.viewport.show_crosshair {
-                        let center = viewport_rect.center();
-                        let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
-                        ui.painter().line_segment(
-                            [center - egui::vec2(8.0, 0.0), center + egui::vec2(8.0, 0.0)],
-                            stroke,
-                        );
-                        ui.painter().line_segment(
-                            [center - egui::vec2(0.0, 8.0), center + egui::vec2(0.0, 8.0)],
-                            stroke,
-                        );
-                    }
-
-                    // FPS overlay in top-right of viewport
-                    if viewport_rect.width() > 100.0 {
-                        let fps_text = format!("{:.0} FPS", fps);
-                        let fps_pos = viewport_rect.right_top() + egui::vec2(-60.0, 8.0);
-                        ui.painter().text(
-                            fps_pos,
-                            egui::Align2::RIGHT_TOP,
-                            &fps_text,
-                            egui::FontId::proportional(12.0),
-                            crate::theme::TEXT_SECONDARY,
-                        );
-                    }
-
-                    // Controls hint at bottom-left
-                    if viewport_rect.width() > 240.0 && viewport_rect.height() > 120.0 {
-                        ui.painter().text(
-                            viewport_rect.left_bottom() + egui::vec2(10.0, -10.0),
-                            egui::Align2::LEFT_BOTTOM,
-                            "RMB Look | WASD Move | F Focus",
-                            egui::FontId::proportional(11.0),
-                            egui::Color32::from_rgb(145, 145, 160),
-                        );
-                    }
-
-                    // Handle viewport hotkeys
-                    let pointer_is_busy = ui.input(|i| i.pointer.any_down());
-                    if self.viewport.is_hovered
-                        && !pointer_is_busy
-                        && !ui.ctx().wants_keyboard_input()
-                    {
-                        ui.input(|i| {
-                            if i.key_pressed(egui::Key::W) {
-                                self.viewport_toolbar.gizmo_mode =
-                                    forge_renderer::GizmoMode::Translate;
-                            }
-                            if i.key_pressed(egui::Key::E) {
-                                self.viewport_toolbar.gizmo_mode =
-                                    forge_renderer::GizmoMode::Rotate;
-                            }
-                            if i.key_pressed(egui::Key::R) {
-                                self.viewport_toolbar.gizmo_mode =
-                                    forge_renderer::GizmoMode::Scale;
-                            }
-                            if i.key_pressed(egui::Key::G) {
-                                self.viewport_toolbar.show_grid =
-                                    !self.viewport_toolbar.show_grid;
-                            }
-                        });
-                    }
+                        if i.key_pressed(egui::Key::R) {
+                            self.viewport_toolbar.gizmo_mode = forge_renderer::GizmoMode::Scale;
+                        }
+                        if i.key_pressed(egui::Key::G) {
+                            self.viewport_toolbar.show_grid = !self.viewport_toolbar.show_grid;
+                        }
+                    });
+                }
             });
+
+        self.content_drawer_overlay_ui(ctx);
 
         // ── Handle global hotkeys ──
         ctx.input(|i| {
@@ -1156,18 +1125,15 @@ impl EditorApp {
         });
 
         // Handle placement drag completion: spawn entity when pointer is released.
-        if self.placement_drag.is_some() {
-            let released = ctx.input(|i| i.pointer.any_released());
-            if released {
-                if let Some(drag) = self.placement_drag.take() {
-                    if drag.over_viewport {
-                        if let Some(pos) = drag.world_position {
-                            self.pending.spawn_at = Some((drag.preset, pos));
-                        }
-                    }
+        if self.placement_drag.is_some() && ctx.input(|i| i.pointer.any_released()) {
+            if let Some(drag) = self.placement_drag.take() {
+                if let (true, Some(pos)) = (drag.over_viewport, drag.world_position) {
+                    self.pending.spawn_at = Some((drag.preset, pos));
                 }
             }
         }
+
+        self.sync_layout_state();
 
         // Update content drawer animation
         let dt = self.last_frame_time.as_secs_f32();
@@ -1254,10 +1220,9 @@ impl EditorApp {
                         };
 
                         let spawn_pos = match game_config.spawn_behavior {
-                            SpawnBehavior::Auto => player_start_pos
-                                .unwrap_or(self.editor_camera_pos),
-                            SpawnBehavior::AtSpawnPoint => player_start_pos
-                                .unwrap_or(self.editor_camera_pos),
+                            SpawnBehavior::Auto | SpawnBehavior::AtSpawnPoint => {
+                                player_start_pos.unwrap_or(self.editor_camera_pos)
+                            }
                             SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
                             SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                         };
@@ -1265,7 +1230,9 @@ impl EditorApp {
                         let pc = game_config.resolve_player_class(&spawn_class_name);
                         tracing::info!(
                             "Spawning player '{}' (mesh={}, speed={})",
-                            pc.name, pc.mesh, pc.move_speed,
+                            pc.name,
+                            pc.mesh,
+                            pc.move_speed,
                         );
 
                         let e = world.spawn(EntityName("Player".into()));
@@ -1308,7 +1275,7 @@ impl EditorApp {
                     self.play_mode.player_entity = Some(player);
 
                     // Read the player's CharacterController for camera setup.
-                    let (yaw, cam_mode) = world
+                    let (yaw, _cam_mode) = world
                         .get::<CharacterController>(player)
                         .map(|cc| (cc.yaw, cc.camera_mode.clone()))
                         .unwrap_or((
@@ -1327,10 +1294,7 @@ impl EditorApp {
                         ..Default::default()
                     });
 
-                    tracing::info!(
-                        "Entered play mode — player at {:?}",
-                        player_pos,
-                    );
+                    tracing::info!("Entered play mode — player at {:?}", player_pos,);
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
@@ -1700,16 +1664,6 @@ mod tests {
     }
 
     #[test]
-    fn test_next_entity_name_skips_existing_names() {
-        let mut world = World::new();
-        world.spawn(EntityName("Entity 1".to_string()));
-        world.spawn(EntityName("Entity 2".to_string()));
-        world.spawn(EntityName("Camera".to_string()));
-
-        assert_eq!(EditorApp::next_entity_name(&world), "Entity 3");
-    }
-
-    #[test]
     fn test_delete_entity_from_outliner() {
         let mut editor = EditorApp::new();
         let mut world = World::new();
@@ -1753,5 +1707,29 @@ mod tests {
         assert!((config.outliner_height_frac - 0.35).abs() < f32::EPSILON);
         assert!(!config.output_log_expanded);
         assert!(!config.content_drawer_open);
+    }
+
+    #[test]
+    fn test_apply_layout_state_syncs_bottom_panels() {
+        let mut editor = EditorApp::new();
+        editor.layout.output_log_expanded = true;
+        editor.layout.content_drawer_open = true;
+
+        editor.apply_layout_state();
+
+        assert!(editor.output_log.is_expanded);
+        assert!(editor.content_drawer.is_open);
+    }
+
+    #[test]
+    fn test_sync_layout_state_tracks_bottom_panels() {
+        let mut editor = EditorApp::new();
+        editor.output_log.is_expanded = true;
+        editor.content_drawer.is_open = true;
+
+        editor.sync_layout_state();
+
+        assert!(editor.layout.output_log_expanded);
+        assert!(editor.layout.content_drawer_open);
     }
 }

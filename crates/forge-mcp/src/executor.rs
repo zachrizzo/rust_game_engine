@@ -812,9 +812,18 @@ fn execute_spawn_player(
 ) -> EngineResponse {
     let entity_name = name.unwrap_or_else(|| "Player".to_string());
 
+    // Get the default player class from GameModeConfig (single source of truth).
+    let game_config = world
+        .resource::<GameModeConfig>()
+        .cloned()
+        .unwrap_or_default();
+    let pc = game_config.default_player_class_config();
+
+    // Allow MCP caller to override camera_mode; otherwise use the PlayerClass default.
     let cam_mode = match camera_mode.as_deref() {
         Some("third_person" | "ThirdPerson") => CameraMode::ThirdPerson,
-        _ => CameraMode::FirstPerson,
+        Some("first_person" | "FirstPerson") => CameraMode::FirstPerson,
+        _ => pc.camera_mode.clone(),
     };
 
     let entity = world.spawn(EntityName(entity_name.clone()));
@@ -830,6 +839,9 @@ fn execute_spawn_player(
         entity,
         CharacterController {
             camera_mode: cam_mode,
+            move_speed: pc.move_speed,
+            jump_force: pc.jump_force,
+            sprint_multiplier: pc.sprint_multiplier,
             ..Default::default()
         },
     );
@@ -837,7 +849,8 @@ fn execute_spawn_player(
         entity,
         RigidBody {
             body_type: RigidBodyType::KinematicVelocityBased,
-            mass: 80.0,
+            mass: pc.mass,
+            gravity_scale: 1.0,
             ..Default::default()
         },
     );
@@ -845,13 +858,14 @@ fn execute_spawn_player(
         entity,
         Collider {
             shape: ColliderShape::Capsule {
-                half_height: 0.5,
-                radius: 0.3,
+                half_height: pc.collider_half_height,
+                radius: pc.collider_radius,
             },
             ..Default::default()
         },
     );
     world.insert(entity, Velocity::default());
+    world.insert(entity, MeshRenderer::new(&pc.mesh));
     world.insert(entity, Camera::default());
 
     EngineResponse::success(serde_json::json!({
