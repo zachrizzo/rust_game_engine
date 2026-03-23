@@ -1,7 +1,8 @@
 use super::chunk::VoxelChunk;
-use super::config::WorldGenConfig;
+use super::config::{BiomeConfig, WorldGenConfig};
 use super::tree::{self, TreeConfig};
 use super::{Voxel, VoxelMaterialId};
+use std::cmp::Ordering;
 
 fn build_perm_table(seed: u64) -> [u8; 512] {
     let mut perm = [0u8; 256];
@@ -191,13 +192,13 @@ fn world_to_local_index(
 }
 
 #[inline]
-fn sample_surface_height_world(
+fn sample_surface_height_factor(
     config: &WorldGenConfig,
     perm: &[u8; 512],
     world_x: f32,
     world_z: f32,
 ) -> f32 {
-    let height_noise = fbm2d(
+    fbm2d(
         perm,
         world_x,
         world_z,
@@ -205,62 +206,129 @@ fn sample_surface_height_world(
         config.terrain_frequency,
         config.terrain_lacunarity,
         config.terrain_persistence,
-    );
-    config.base_height as f32 + height_noise * config.height_amplitude as f32
+    )
+    .clamp(0.0, 1.0)
 }
 
-/// Compute the true signed distance to the terrain surface at a world point,
-/// accounting for the surface gradient so cliffs get smooth iso-surfaces
-/// instead of horizontal stair-steps.
-///
-/// Returns `(density, slope, vertical_dist)` where:
-/// - density: 0.0 = air, 1.0 = solid, with smooth gradient at surface
-/// - slope: surface normal.y component (1.0 = flat, 0.0 = vertical cliff)
-/// - vertical_dist: raw `surface_y - world_y` for material classification
 #[inline]
-fn sample_density_3d(
+fn surface_height_world_from_factor(config: &WorldGenConfig, height_factor: f32) -> f32 {
+    config.base_height as f32 + height_factor * config.height_amplitude as f32
+}
+
+#[inline]
+fn sample_surface_height_world(
     config: &WorldGenConfig,
     perm: &[u8; 512],
     world_x: f32,
-    world_y: f32,
+    world_z: f32,
+) -> f32 {
+    surface_height_world_from_factor(
+        config,
+        sample_surface_height_factor(config, perm, world_x, world_z),
+    )
+}
+
+#[inline]
+fn sample_surface_profile(
+    config: &WorldGenConfig,
+    perm: &[u8; 512],
+    world_x: f32,
     world_z: f32,
     voxel_scale: f32,
-    blend_width: f32,
 ) -> (f32, f32, f32) {
-    let surface_y = sample_surface_height_world(config, perm, world_x, world_z);
-    let vertical_dist = surface_y - world_y;
+    let height_factor = sample_surface_height_factor(config, perm, world_x, world_z);
+    let surface_y = surface_height_world_from_factor(config, height_factor);
 
-    // Compute surface gradient for true signed distance
     let eps = voxel_scale.max(0.1);
     let h_px = sample_surface_height_world(config, perm, world_x + eps, world_z);
     let h_pz = sample_surface_height_world(config, perm, world_x, world_z + eps);
     let dh_dx = (h_px - surface_y) / eps;
     let dh_dz = (h_pz - surface_y) / eps;
 
-    // Surface normal length = sqrt(1 + dh_dx^2 + dh_dz^2)
     let normal_len = (1.0 + dh_dx * dh_dx + dh_dz * dh_dz).sqrt();
-    let slope = 1.0 / normal_len; // normal.y component
+    let slope = 1.0 / normal_len;
+    (height_factor, surface_y, slope)
+}
 
+#[inline]
+fn sample_density_from_surface(
+    surface_y: f32,
+    slope: f32,
+    world_y: f32,
+    blend_width: f32,
+) -> (f32, f32) {
+    let vertical_dist = surface_y - world_y;
     // True signed distance = vertical distance projected onto surface normal.
     // This makes the iso-surface perpendicular to the actual terrain surface,
     // eliminating horizontal shelf artifacts on cliffs.
-    let signed_dist = vertical_dist / normal_len;
+    let signed_dist = vertical_dist * slope;
 
     let density = (signed_dist / blend_width + 0.5).clamp(0.0, 1.0);
-    (density, slope, vertical_dist)
+    (density, vertical_dist)
 }
 
 /// Slope threshold below which grass is replaced by dirt/stone.
 const SLOPE_GRASS_THRESHOLD: f32 = 0.6;
 
 #[inline]
-fn classify_surface_material(dist_to_surface_world: f32, slope: f32) -> VoxelMaterialId {
+fn biome_height_range(biome: &BiomeConfig) -> (f32, f32) {
+    let min = biome.min_height.clamp(0.0, 1.0);
+    let max = biome.max_height.clamp(0.0, 1.0);
+    if min <= max {
+        (min, max)
+    } else {
+        (max, min)
+    }
+}
+
+#[inline]
+fn biome_distance_to_height(biome: &BiomeConfig, height_factor: f32) -> f32 {
+    let (min, max) = biome_height_range(biome);
+    if height_factor < min {
+        min - height_factor
+    } else if height_factor > max {
+        height_factor - max
+    } else {
+        0.0
+    }
+}
+
+fn select_biome(config: &WorldGenConfig, height_factor: f32) -> Option<&BiomeConfig> {
+    config
+        .biomes
+        .iter()
+        .find(|biome| {
+            let (min, max) = biome_height_range(biome);
+            height_factor >= min && height_factor <= max
+        })
+        .or_else(|| {
+            config.biomes.iter().min_by(|a, b| {
+                biome_distance_to_height(a, height_factor)
+                    .partial_cmp(&biome_distance_to_height(b, height_factor))
+                    .unwrap_or(Ordering::Equal)
+            })
+        })
+}
+
+#[inline]
+fn classify_surface_material(
+    dist_to_surface_world: f32,
+    slope: f32,
+    biome: Option<&BiomeConfig>,
+) -> VoxelMaterialId {
+    let surface_material = biome
+        .map(|biome| VoxelMaterialId(biome.surface_material))
+        .unwrap_or(VoxelMaterialId::GRASS);
+    let sub_surface_material = biome
+        .map(|biome| VoxelMaterialId(biome.sub_surface_material))
+        .unwrap_or(VoxelMaterialId::DIRT);
+
     if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD && slope > SLOPE_GRASS_THRESHOLD {
-        VoxelMaterialId::GRASS
+        surface_material
     } else if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD {
-        VoxelMaterialId::DIRT
+        sub_surface_material
     } else if dist_to_surface_world < SURFACE_DIRT_BAND_WORLD {
-        VoxelMaterialId::DIRT
+        sub_surface_material
     } else {
         VoxelMaterialId::STONE
     }
@@ -317,18 +385,14 @@ pub fn generate_chunk_with_resolution(
         for lz in 0..resolution {
             let world_x = local_to_world(origin.x, lx, voxel_scale);
             let world_z = local_to_world(origin.z, lz, voxel_scale);
+            let (height_factor, surface_y, slope) =
+                sample_surface_profile(config, &perm, world_x, world_z, voxel_scale);
+            let biome = select_biome(config, height_factor);
 
             for ly in 0..resolution {
                 let world_y = local_to_world(origin.y, ly, voxel_scale);
-                let (density, slope, vertical_dist) = sample_density_3d(
-                    config,
-                    &perm,
-                    world_x,
-                    world_y,
-                    world_z,
-                    voxel_scale,
-                    blend_width,
-                );
+                let (density, vertical_dist) =
+                    sample_density_from_surface(surface_y, slope, world_y, blend_width);
                 if density <= 0.01 {
                     continue;
                 }
@@ -338,7 +402,7 @@ pub fn generate_chunk_with_resolution(
                     ly,
                     lz,
                     Voxel {
-                        material: classify_surface_material(vertical_dist, slope),
+                        material: classify_surface_material(vertical_dist, slope, biome),
                         density,
                     },
                 );
@@ -346,7 +410,33 @@ pub fn generate_chunk_with_resolution(
         }
     }
 
+    // Pass 1.5: Ensure bedrock floor at Y=0 — solid stone layer that nothing
+    // can carve through. This guarantees the bottom of the world is always flat.
+    let bedrock_thickness = 2.0; // world units
+    for lx in 0..resolution {
+        for ly in 0..resolution {
+            for lz in 0..resolution {
+                let world_y = local_to_world(origin.y, ly, voxel_scale);
+                if world_y < bedrock_thickness && world_y >= 0.0 {
+                    let existing = chunk.get_voxel(lx, ly, lz);
+                    if existing.is_air() {
+                        chunk.set_voxel(
+                            lx,
+                            ly,
+                            lz,
+                            Voxel {
+                                material: VoxelMaterialId::STONE,
+                                density: 1.0,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // Pass 2: caves using world-space 3D noise.
+    // Bedrock layer (Y < bedrock_thickness) is protected from cave carving.
     let cave_perm = build_perm_table(config.seed.wrapping_add(1));
     for lx in 0..resolution {
         for ly in 0..resolution {
@@ -355,8 +445,14 @@ pub fn generate_chunk_with_resolution(
                     continue;
                 }
 
-                let world_x = local_to_world(origin.x, lx, voxel_scale);
                 let world_y = local_to_world(origin.y, ly, voxel_scale);
+
+                // Don't carve caves through the bedrock floor.
+                if world_y < bedrock_thickness {
+                    continue;
+                }
+
+                let world_x = local_to_world(origin.x, lx, voxel_scale);
                 let world_z = local_to_world(origin.z, lz, voxel_scale);
                 let cave_val = perlin3d(
                     &cave_perm,
@@ -417,7 +513,15 @@ pub fn generate_chunk_with_resolution(
 
                     if ore_val + depth_bonus > ore.threshold {
                         let existing = chunk.get_voxel(lx, ly, lz);
-                        chunk.set_voxel(lx, ly, lz, Voxel { material: ore_mat, density: existing.density });
+                        chunk.set_voxel(
+                            lx,
+                            ly,
+                            lz,
+                            Voxel {
+                                material: ore_mat,
+                                density: existing.density,
+                            },
+                        );
                     }
                 }
             }
@@ -426,15 +530,19 @@ pub fn generate_chunk_with_resolution(
 
     // Pass 4: trees placed on world-space cells using botanical tree generation.
     if !config.biomes.is_empty() {
-        let biome = &config.biomes[0];
         let default_tree_config = TreeConfig::default();
-        let tree_config = biome.tree_config.as_ref().unwrap_or(&default_tree_config);
         let margin = world_units_to_voxels(TREE_MARGIN_WORLD, voxel_scale) as usize;
         if resolution > margin.saturating_mul(2) {
             for lx in margin..(resolution - margin) {
                 for lz in margin..(resolution - margin) {
                     let world_x = local_to_world(origin.x, lx, voxel_scale);
                     let world_z = local_to_world(origin.z, lz, voxel_scale);
+                    let (height_factor, surface_y_world, _) =
+                        sample_surface_profile(config, &perm, world_x, world_z, voxel_scale);
+                    let Some(biome) = select_biome(config, height_factor) else {
+                        continue;
+                    };
+                    let tree_config = biome.tree_config.as_ref().unwrap_or(&default_tree_config);
 
                     let cell_x = (world_x / TREE_CELL_WORLD).floor() as i32;
                     let cell_z = (world_z / TREE_CELL_WORLD).floor() as i32;
@@ -444,8 +552,6 @@ pub fn generate_chunk_with_resolution(
                         continue;
                     }
 
-                    let surface_y_world =
-                        sample_surface_height_world(config, &perm, world_x, world_z);
                     let Some(local_surface_y) =
                         world_to_local_index(surface_y_world, origin.y, voxel_scale, resolution)
                     else {
@@ -629,7 +735,7 @@ pub fn replay_sculpt_sphere_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voxel::config::WorldGenConfig;
+    use crate::voxel::config::{BiomeConfig, WorldGenConfig};
 
     fn surface_world_y_for_column(
         chunk: &VoxelChunk,
@@ -682,6 +788,106 @@ mod tests {
 
         // Different sampling density should not dramatically shift world-space surface height.
         assert!((coarse_y - fine_y).abs() <= 2.5);
+    }
+
+    #[test]
+    fn test_generate_chunk_uses_matching_biome_materials() {
+        let cfg = WorldGenConfig {
+            base_height: 8,
+            height_amplitude: 0,
+            terrain_frequency: 0.0,
+            smoothness: 0.0,
+            cave_frequency: 0.0,
+            cave_threshold: 1.0,
+            ores: Vec::new(),
+            biomes: vec![
+                BiomeConfig {
+                    name: "Lowlands".into(),
+                    surface_material: VoxelMaterialId::GRASS.0,
+                    sub_surface_material: VoxelMaterialId::DIRT.0,
+                    tree_density: 0.0,
+                    min_height: 0.0,
+                    max_height: 0.4,
+                    tree_config: None,
+                },
+                BiomeConfig {
+                    name: "Midlands".into(),
+                    surface_material: VoxelMaterialId::GOLD_ORE.0,
+                    sub_surface_material: VoxelMaterialId::IRON_ORE.0,
+                    tree_density: 0.0,
+                    min_height: 0.45,
+                    max_height: 0.55,
+                    tree_config: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let chunk = generate_chunk_with_resolution(glam::IVec3::ZERO, &cfg, 16, 1.0);
+
+        assert_eq!(chunk.get_voxel(0, 8, 0).material, VoxelMaterialId::GOLD_ORE);
+        assert_eq!(chunk.get_voxel(0, 7, 0).material, VoxelMaterialId::IRON_ORE);
+        assert_eq!(chunk.get_voxel(0, 2, 0).material, VoxelMaterialId::STONE);
+    }
+
+    #[test]
+    fn test_generate_chunk_uses_selected_biome_tree_density() {
+        let cfg = WorldGenConfig {
+            base_height: 8,
+            height_amplitude: 0,
+            terrain_frequency: 0.0,
+            smoothness: 0.0,
+            cave_frequency: 0.0,
+            cave_threshold: 1.0,
+            ores: Vec::new(),
+            biomes: vec![
+                BiomeConfig {
+                    name: "Sparse".into(),
+                    surface_material: VoxelMaterialId::GRASS.0,
+                    sub_surface_material: VoxelMaterialId::DIRT.0,
+                    tree_density: 0.0,
+                    min_height: 0.0,
+                    max_height: 0.4,
+                    tree_config: Some(TreeConfig::default()),
+                },
+                BiomeConfig {
+                    name: "Forest".into(),
+                    surface_material: VoxelMaterialId::GRASS.0,
+                    sub_surface_material: VoxelMaterialId::DIRT.0,
+                    tree_density: 1.0,
+                    min_height: 0.45,
+                    max_height: 0.55,
+                    tree_config: Some(TreeConfig::default()),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let chunk = generate_chunk_with_resolution(glam::IVec3::ZERO, &cfg, 16, 1.0);
+        let mut found_tree_voxel = false;
+
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    let material = chunk.get_voxel(x, y, z).material;
+                    if material == VoxelMaterialId::WOOD || material == VoxelMaterialId::LEAVES {
+                        found_tree_voxel = true;
+                        break;
+                    }
+                }
+                if found_tree_voxel {
+                    break;
+                }
+            }
+            if found_tree_voxel {
+                break;
+            }
+        }
+
+        assert!(
+            found_tree_voxel,
+            "expected selected biome tree settings to place vegetation"
+        );
     }
 
     #[test]
