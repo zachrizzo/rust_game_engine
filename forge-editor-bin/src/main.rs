@@ -1,7 +1,8 @@
 //! Forge Engine Editor — 3D viewport + egui panels.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,9 +14,9 @@ use forge_editor::{EditorApp, HotReloadEvent, HotReloadState, TransformCommand};
 use forge_math::Transform;
 use forge_physics::{CharacterController, GameModeConfig};
 use forge_renderer::{
-    build_material_data, extract_ambient_light, pick_entity, DirectionalLight, EditorCamera,
-    GameCameraMode, GameCameraState, GizmoAxis, GizmoMode, GizmoState, GpuLight, GridConfig,
-    LightBufferData, MaterialDesc, MeshRenderer, PointLight, SpotLight, MAX_LIGHTS,
+    DirectionalLight, EditorCamera, GameCameraMode, GameCameraState, GizmoAxis, GizmoMode,
+    GizmoState, GpuLight, GridConfig, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer,
+    PointLight, SpotLight, build_material_data, extract_ambient_light, pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
@@ -35,6 +36,75 @@ struct Cli {
     /// Project root to use for hot-reload and editor file dialogs.
     #[arg(short, long, default_value = ".")]
     project: PathBuf,
+}
+
+fn open_in_new_window(path: &Path) -> std::io::Result<()> {
+    let status = open_command(path)?.status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "launcher exited with status {status}"
+        )))
+    }
+}
+
+/// Build the platform-appropriate command to open a file in a new window.
+/// For text/script files that have no default app, falls back to a text editor.
+fn open_command(path: &Path) -> std::io::Result<Command> {
+    #[cfg(target_os = "macos")]
+    {
+        // For script/text files that macOS may not know how to open,
+        // use a text editor directly.
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let use_text_editor = matches!(
+            ext.as_str(),
+            "rhai" | "ron" | "txt" | "toml" | "yaml" | "yml" | "json" | "md" | "cfg"
+        );
+
+        if use_text_editor {
+            // Try $EDITOR, then VS Code, then TextEdit as fallback
+            if let Ok(editor) = std::env::var("EDITOR") {
+                let mut cmd = Command::new(editor);
+                cmd.arg(path);
+                return Ok(cmd);
+            }
+            // Try VS Code
+            let mut cmd = Command::new("open");
+            cmd.arg("-a").arg("Visual Studio Code").arg(path);
+            return Ok(cmd);
+        }
+
+        let mut cmd = Command::new("open");
+        cmd.arg("-n").arg(path);
+        Ok(cmd)
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", ""]).arg(path);
+        Ok(cmd)
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(path);
+        Ok(cmd)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "opening files in a new window is not supported on this platform",
+        ))
+    }
 }
 
 // Shadow depth-only shader: renders scene from light's perspective
@@ -4104,11 +4174,7 @@ fn ray_triangle_hit(
         return None;
     }
     let t = f * edge2.dot(q);
-    if t > 1e-5 {
-        Some(t)
-    } else {
-        None
-    }
+    if t > 1e-5 { Some(t) } else { None }
 }
 
 fn rotation_drag_vector(
@@ -5462,6 +5528,22 @@ impl App {
                 }
             }
         });
+
+        for path in [
+            self.ed.content_drawer.open_external_script_path.take(),
+            self.ed.content_drawer.open_external_asset_path.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Err(err) = open_in_new_window(&path) {
+                tracing::error!(
+                    "Failed to open file in a new window ({}): {err}",
+                    path.display()
+                );
+            }
+        }
+
         st.handle_platform_output(w, fo.platform_output);
         let vs = self.ed.viewport_size();
         s3d.resize(&g.dev, vs.0.max(64.0) as u32, vs.1.max(64.0) as u32);
