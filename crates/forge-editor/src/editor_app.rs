@@ -20,8 +20,8 @@ use crate::selection::SelectionState;
 use forge_ecs::World;
 use forge_math::Transform;
 use forge_physics::{
-    CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody, RigidBodyType,
-    SpawnBehavior, SpawnPoint, Velocity,
+    CharacterController, GameModeConfig, SpawnBehavior, SpawnPlayerOpts, SpawnPoint,
+    spawn_player_entity,
 };
 use forge_postprocess::PostProcessConfig;
 use forge_renderer::{
@@ -36,7 +36,11 @@ use forge_terrain::{VOXEL_WORLD_ENTITY_NAME, VoxelWorldSettings};
 
 /// Convert an empty string to `None`, non-empty to `Some(String)`.
 fn non_empty_string(s: &str) -> Option<String> {
-    if s.is_empty() { None } else { Some(s.to_string()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
 }
 
 /// Compute the next available material ID from the existing list.
@@ -189,10 +193,18 @@ impl EditorApp {
         };
 
         let handle_height = 26.0;
-        let max_body_height =
-            (viewport_rect.height() * crate::theme::CONTENT_DRAWER_HEIGHT_FRAC).clamp(140.0, 420.0);
-        let body_height = max_body_height * self.content_drawer.anim_progress;
-        let total_height = handle_height + body_height.max(0.0);
+        let resize_grip_height = if self.content_drawer.anim_progress > 0.01 {
+            6.0
+        } else {
+            0.0
+        };
+        let max_body_height = (viewport_rect.height() - 120.0).max(140.0);
+        self.layout.content_drawer_height = self
+            .layout
+            .content_drawer_height
+            .clamp(140.0, max_body_height);
+        let body_height = self.layout.content_drawer_height * self.content_drawer.anim_progress;
+        let total_height = handle_height + resize_grip_height + body_height.max(0.0);
 
         egui::Area::new(egui::Id::new("content_drawer_overlay"))
             .order(egui::Order::Middle)
@@ -205,6 +217,26 @@ impl EditorApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
 
                 if body_height > 1.0 {
+                    let (grip_rect, grip_resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), resize_grip_height),
+                        egui::Sense::drag(),
+                    );
+                    if grip_resp.hovered() || grip_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                    }
+                    if grip_resp.dragged() {
+                        let dy = ui.ctx().input(|i| i.pointer.delta().y);
+                        self.layout.content_drawer_height =
+                            (self.layout.content_drawer_height - dy).clamp(140.0, max_body_height);
+                    }
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(grip_rect.center().x - 32.0, grip_rect.center().y),
+                            egui::pos2(grip_rect.center().x + 32.0, grip_rect.center().y),
+                        ],
+                        egui::Stroke::new(2.0, crate::theme::BORDER),
+                    );
+
                     egui::Frame::new()
                         .fill(crate::theme::BG_PANEL)
                         .stroke(egui::Stroke::new(1.0, crate::theme::BG_HOVER))
@@ -229,15 +261,17 @@ impl EditorApp {
                                         .size(size)
                                         .color(crate::theme::TEXT_SECONDARY)
                                 };
-                                let frameless_btn =
-                                    |label: &str, size: f32| egui::Button::new(text_style(label, size)).frame(false);
+                                let frameless_btn = |label: &str, size: f32| {
+                                    egui::Button::new(text_style(label, size)).frame(false)
+                                };
 
                                 if ui.add(frameless_btn("Content Browser", 11.0)).clicked() {
                                     self.content_drawer.toggle();
                                 }
 
                                 ui.separator();
-                                let path_text = self.content_drawer.current_path.display().to_string();
+                                let path_text =
+                                    self.content_drawer.current_path.display().to_string();
                                 ui.label(text_style(&path_text, 10.0));
 
                                 ui.with_layout(
@@ -391,11 +425,9 @@ impl EditorApp {
             world.insert_resource(post_process);
             world.insert_resource(renderer_settings);
         }
-        let entity = Self::ensure_voxel_world_entity(world);
         let game_mode = self.settings_panel.game_mode_config();
         self.viewport.show_crosshair = game_mode.show_crosshair;
         Self::apply_game_mode_config(world, &game_mode);
-        world.insert(entity, game_mode.clone());
         world.insert_resource(game_mode);
     }
 
@@ -427,11 +459,9 @@ impl EditorApp {
 
         let voxel_world = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
         world.insert(voxel_world, VoxelWorldSettings::default());
-        let game_mode = GameModeConfig::default();
-        world.insert(voxel_world, game_mode.clone());
 
-        // Insert default game mode config resource.
-        world.insert_resource(game_mode);
+        // GameModeConfig is a global resource, not per-entity data.
+        world.insert_resource(GameModeConfig::default());
     }
 
     fn voxel_world_entity(world: &World) -> Option<forge_ecs::Entity> {
@@ -468,20 +498,19 @@ impl EditorApp {
     }
 
     fn ensure_game_mode_config(world: &mut World) -> GameModeConfig {
-        let entity = Self::ensure_voxel_world_entity(world);
-
+        // Resource is the single source of truth.
         if let Some(config) = world.resource::<GameModeConfig>().cloned() {
-            world.insert(entity, config.clone());
             return config;
         }
 
+        // Backward compat: migrate from entity component (old scene files) to resource.
+        let entity = Self::ensure_voxel_world_entity(world);
         if let Some(config) = world.get::<GameModeConfig>(entity).cloned() {
             world.insert_resource(config.clone());
             return config;
         }
 
         let config = GameModeConfig::default();
-        world.insert(entity, config.clone());
         world.insert_resource(config.clone());
         config
     }
@@ -609,48 +638,6 @@ impl EditorApp {
                     },
                 );
                 world.insert(e, forge_physics::Collider::default());
-                e
-            }
-            EntityPreset::Player => {
-                let game_config = Self::ensure_game_mode_config(world);
-                let pc = game_config.default_player_class_config();
-
-                let e = world.spawn(EntityName("Player".into()));
-                world.insert(
-                    e,
-                    Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
-                );
-                world.insert(
-                    e,
-                    CharacterController {
-                        camera_mode: pc.camera_mode.clone(),
-                        move_speed: pc.move_speed,
-                        jump_force: pc.jump_force,
-                        sprint_multiplier: pc.sprint_multiplier,
-                        ..Default::default()
-                    },
-                );
-                world.insert(
-                    e,
-                    RigidBody {
-                        body_type: RigidBodyType::KinematicVelocityBased,
-                        mass: pc.mass,
-                        gravity_scale: 1.0,
-                        ..Default::default()
-                    },
-                );
-                world.insert(
-                    e,
-                    Collider {
-                        shape: ColliderShape::Capsule {
-                            half_height: pc.collider_half_height,
-                            radius: pc.collider_radius,
-                        },
-                        ..Default::default()
-                    },
-                );
-                world.insert(e, Velocity::default());
-                world.insert(e, MeshRenderer::new(&pc.mesh));
                 e
             }
             EntityPreset::SpawnPoint => {
@@ -801,14 +788,25 @@ impl EditorApp {
             });
 
         // ── Output log bar (bottom, above status) ──
-        egui::TopBottomPanel::bottom("output_log_bar").show(ctx, |ui| {
+        let output_log_panel = if self.output_log.is_expanded {
+            egui::TopBottomPanel::bottom("output_log_bar")
+                .resizable(true)
+                .default_height(self.layout.output_log_height)
+                .height_range(140.0..=420.0)
+        } else {
+            egui::TopBottomPanel::bottom("output_log_bar").exact_height(24.0)
+        };
+        let output_log_response = output_log_panel.show(ctx, |ui| {
             if self.output_log.is_expanded {
-                ui.set_min_height(200.0);
+                self.layout.output_log_height = ui.max_rect().height();
                 self.output_log.expanded_ui(ui);
             } else {
                 self.output_log.collapsed_ui(ui);
             }
         });
+        if self.output_log.is_expanded {
+            self.layout.output_log_height = output_log_response.response.rect.height();
+        }
 
         // ── Content Drawer (bottom panel, above output log) ──
         // Sync materials from voxel world so the Materials filter works.
@@ -821,6 +819,9 @@ impl EditorApp {
         // Handle script editor signals from content drawer
         if let Some(path) = self.content_drawer.open_script_path.take() {
             self.script_editor.open_file(path);
+        }
+        if let Some(path) = self.content_drawer.open_scene_path.take() {
+            self.pending.open_scene_path = Some(path);
         }
         if let Some(dir) = self.content_drawer.new_script_dir.take() {
             let mut name = "new_script".to_string();
@@ -953,12 +954,21 @@ impl EditorApp {
         }
 
         // ── Right panel (outliner + details) ──
-        egui::SidePanel::right("right_panel")
-            .default_width(300.0)
+        let right_panel = egui::SidePanel::right("right_panel")
+            .default_width(
+                (ctx.content_rect().width() * self.layout.right_panel_width_frac)
+                    .clamp(220.0, 500.0),
+            )
             .width_range(200.0..=500.0)
             .show(ctx, |ui| {
                 let available = ui.available_height();
-                let outliner_height = available * self.layout.outliner_height_frac;
+                let splitter_h = 6.0;
+                let available_for_split = (available - splitter_h).max(280.0);
+                let min_panel_height = 140.0;
+                let max_outliner_height =
+                    (available_for_split - min_panel_height).max(min_panel_height);
+                let outliner_height = (available_for_split * self.layout.outliner_height_frac)
+                    .clamp(min_panel_height, max_outliner_height);
 
                 // Outliner (top portion)
                 ui.allocate_ui_with_layout(
@@ -969,13 +979,32 @@ impl EditorApp {
                     },
                 );
 
-                ui.separator();
+                let (split_rect, split_resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), splitter_h),
+                    egui::Sense::drag(),
+                );
+                if split_resp.hovered() || split_resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                ui.painter().rect_filled(
+                    split_rect.shrink2(egui::vec2(0.0, 2.0)),
+                    0.0,
+                    crate::theme::BORDER,
+                );
+                if split_resp.dragged() {
+                    let dy = ui.ctx().input(|i| i.pointer.delta().y);
+                    self.layout.outliner_height_frac =
+                        ((outliner_height + dy) / available_for_split).clamp(0.2, 0.8);
+                }
 
                 // Details (bottom portion)
                 ui.heading("Details");
                 ui.separator();
                 self.details.ui(ui, &self.selection, world);
             });
+        self.layout.right_panel_width_frac = (right_panel.response.rect.width()
+            / ctx.content_rect().width().max(1.0))
+        .clamp(0.18, 0.5);
 
         // ── Script editor window (separate from viewport) ──
         self.script_editor.show(ctx);
@@ -1161,127 +1190,123 @@ impl EditorApp {
                     world.insert_resource(forge_scripting::ScriptingActive);
 
                     // ── UE5-style player resolution ──
-                    // Priority:
-                    //   1. Existing Player entity in the scene (has CharacterController)
-                    //   2. Spawn from PlayerClass at Player Start
-                    //   3. Spawn default at editor camera
+                    // Always spawn a NEW player from PlayerClass — no reuse of
+                    // existing entities.  The spawn position comes from:
+                    //   1. Player Start (SpawnPoint) in the scene
+                    //   2. Fallback to editor camera position
 
-                    // Step 1: Check for an existing Player entity placed in the scene.
-                    let existing_player = {
-                        let mut q = forge_ecs::QueryState::<(
-                            forge_ecs::Entity,
-                            &CharacterController,
-                        )>::new(world);
-                        q.collect(world).into_iter().next().map(|(e, _)| e)
+                    let (player_start_pos, spawn_class_name) = {
+                        let mut sq =
+                            forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                        let points: Vec<_> = sq.collect(world);
+                        let chosen = points
+                            .iter()
+                            .find(|(sp, _)| sp.is_default)
+                            .or(points.first());
+                        (
+                            chosen.map(|(_, t)| t.translation),
+                            chosen
+                                .map(|(sp, _)| sp.player_class.clone())
+                                .unwrap_or_default(),
+                        )
                     };
 
-                    let (player, player_pos) = if let Some(entity) = existing_player {
-                        // Use the entity the user placed — don't spawn a new one.
-                        tracing::info!("Using existing Player entity in scene");
-
-                        // Ensure it has Velocity (needed for the physics system).
-                        if !world.has::<Velocity>(entity) {
-                            world.insert(entity, Velocity::default());
+                    let spawn_pos = match game_config.spawn_behavior {
+                        SpawnBehavior::Auto | SpawnBehavior::AtSpawnPoint => {
+                            player_start_pos.unwrap_or(self.editor_camera_pos)
                         }
-                        // Ensure it has a RigidBody so physics integrates it.
-                        if !world.has::<RigidBody>(entity) {
-                            world.insert(
-                                entity,
-                                RigidBody {
-                                    body_type: RigidBodyType::KinematicVelocityBased,
-                                    mass: 80.0,
-                                    gravity_scale: 1.0,
-                                    ..Default::default()
-                                },
-                            );
-                        }
-
-                        let pos = world
-                            .get::<Transform>(entity)
-                            .map(|t| t.translation)
-                            .unwrap_or(self.editor_camera_pos);
-                        (entity, pos)
-                    } else {
-                        // Step 2 & 3: No existing Player — spawn one.
-                        let (player_start_pos, spawn_class_name) = {
-                            let mut sq =
-                                forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
-                            let points: Vec<_> = sq.collect(world);
-                            let chosen = points
-                                .iter()
-                                .find(|(sp, _)| sp.is_default)
-                                .or(points.first());
-                            (
-                                chosen.map(|(_, t)| t.translation),
-                                chosen
-                                    .map(|(sp, _)| sp.player_class.clone())
-                                    .unwrap_or_default(),
-                            )
-                        };
-
-                        let spawn_pos = match game_config.spawn_behavior {
-                            SpawnBehavior::Auto | SpawnBehavior::AtSpawnPoint => {
-                                player_start_pos.unwrap_or(self.editor_camera_pos)
-                            }
-                            SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
-                            SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
-                        };
-
-                        let pc = game_config.resolve_player_class(&spawn_class_name);
-                        tracing::info!(
-                            "Spawning player '{}' (mesh={}, speed={})",
-                            pc.name,
-                            pc.mesh,
-                            pc.move_speed,
-                        );
-
-                        let e = world.spawn(EntityName("Player".into()));
-                        world.insert(e, Transform::from_translation(spawn_pos));
-                        world.insert(
-                            e,
-                            CharacterController {
-                                yaw: self.editor_camera_yaw,
-                                camera_mode: pc.camera_mode.clone(),
-                                move_speed: pc.move_speed,
-                                jump_force: pc.jump_force,
-                                sprint_multiplier: pc.sprint_multiplier,
-                                ..Default::default()
-                            },
-                        );
-                        world.insert(
-                            e,
-                            RigidBody {
-                                body_type: RigidBodyType::KinematicVelocityBased,
-                                mass: pc.mass,
-                                gravity_scale: 1.0,
-                                ..Default::default()
-                            },
-                        );
-                        world.insert(
-                            e,
-                            Collider {
-                                shape: ColliderShape::Capsule {
-                                    half_height: pc.collider_half_height,
-                                    radius: pc.collider_radius,
-                                },
-                                ..Default::default()
-                            },
-                        );
-                        world.insert(e, Velocity::default());
-                        world.insert(e, MeshRenderer::new(&pc.mesh));
-                        (e, spawn_pos)
+                        SpawnBehavior::AtEditorCamera => self.editor_camera_pos,
+                        SpawnBehavior::AtOrigin => glam::Vec3::ZERO,
                     };
+
+                    let pc = game_config.resolve_player_class(&spawn_class_name);
+                    tracing::info!(
+                        "Spawning player '{}' (mesh={}, speed={})",
+                        pc.name,
+                        pc.mesh,
+                        pc.move_speed,
+                    );
+
+                    let player = spawn_player_entity(
+                        world,
+                        spawn_pos,
+                        &pc,
+                        &SpawnPlayerOpts {
+                            yaw: self.editor_camera_yaw,
+                            ..Default::default()
+                        },
+                    );
+                    world.insert(player, EntityName("Player".into()));
+                    let player_pos = spawn_pos;
 
                     self.play_mode.player_entity = Some(player);
+                    self.play_mode.spawned_player = true;
+
+                    // ── Ensure an active Camera entity exists ──
+                    // Priority:
+                    //   1. Player entity already has an active Camera
+                    //   2. Any entity in the scene with an active Camera
+                    //   3. Any entity with an inactive Camera — activate it
+                    //   4. Spawn a new Camera entity at the player position
+
+                    let active_camera_entity = {
+                        let mut q = forge_ecs::QueryState::<(
+                            forge_ecs::Entity,
+                            &Camera,
+                        )>::new(world);
+                        let cameras: Vec<_> = q.collect(world);
+                        // Prefer the player's own camera if it has one and it's active.
+                        cameras
+                            .iter()
+                            .find(|(e, c)| *e == player && c.is_active)
+                            .or_else(|| cameras.iter().find(|(_, c)| c.is_active))
+                            .map(|(e, _)| *e)
+                    };
+
+                    let camera_entity = if let Some(cam_ent) = active_camera_entity {
+                        cam_ent
+                    } else {
+                        // No active camera — try to activate an existing inactive one.
+                        let inactive_camera = {
+                            let mut q = forge_ecs::QueryState::<(
+                                forge_ecs::Entity,
+                                &Camera,
+                            )>::new(world);
+                            q.collect(world).into_iter().next().map(|(e, _)| e)
+                        };
+
+                        if let Some(entity) = inactive_camera {
+                            if let Some(cam) = world.get_mut::<Camera>(entity) {
+                                cam.is_active = true;
+                            }
+                            tracing::info!(
+                                "No active camera found — activated camera on entity {:?}",
+                                entity
+                            );
+                            entity
+                        } else {
+                            // No Camera entity at all — create one at the player position.
+                            let cam_ent = world.spawn(EntityName("PlayCamera".into()));
+                            world.insert(cam_ent, Transform::from_translation(player_pos));
+                            world.insert(cam_ent, Camera::default());
+                            tracing::info!(
+                                "No camera entity in scene — spawned PlayCamera at {:?}",
+                                player_pos
+                            );
+                            cam_ent
+                        }
+                    };
+
+                    self.play_mode.camera_entity = Some(camera_entity);
 
                     // Read the player's CharacterController for camera setup.
-                    let (yaw, _cam_mode) = world
+                    let yaw = world
                         .get::<CharacterController>(player)
-                        .map(|cc| (cc.yaw, cc.camera_mode.clone()))
-                        .unwrap_or((
-                            self.editor_camera_yaw,
-                            forge_physics::CameraMode::FirstPerson,
-                        ));
+                        .map(|cc| cc.yaw)
+                        .unwrap_or(self.editor_camera_yaw);
+
+                    // Reset the no-camera warning flag for this play session.
+                    forge_renderer::reset_no_camera_warning();
 
                     // Insert input + camera resources.
                     world.insert_resource(forge_input::InputState::new());
@@ -1294,7 +1319,11 @@ impl EditorApp {
                         ..Default::default()
                     });
 
-                    tracing::info!("Entered play mode — player at {:?}", player_pos,);
+                    tracing::info!(
+                        "Entered play mode — player at {:?}, camera entity {:?}",
+                        player_pos,
+                        camera_entity,
+                    );
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
@@ -1405,11 +1434,7 @@ impl EditorApp {
             self.landscape_panel.generate_requested = false;
 
             if let Some(resource) = world.resource::<VoxelWorldResource>() {
-                let synced_settings = resource.settings.clone();
-                self.landscape_panel.sync_from_settings(&synced_settings);
-            }
-
-            if let Some(resource) = world.resource::<VoxelWorldResource>() {
+                self.landscape_panel.sync_from_settings(&resource.settings);
                 let mesh_count = resource.chunk_meshes.len();
                 let total_verts: usize = resource
                     .chunk_meshes
@@ -1563,7 +1588,7 @@ mod tests {
         assert_eq!(world.entity_count(), 4);
         let voxel_world = EditorApp::voxel_world_entity(&world).expect("voxel world should exist");
         assert!(world.has::<VoxelWorldSettings>(voxel_world));
-        assert!(world.has::<GameModeConfig>(voxel_world));
+        // GameModeConfig is only stored as a resource, not as a component on entities.
         assert!(world.has_resource::<GameModeConfig>());
 
         let mut query = forge_ecs::QueryState::<(&DirectionalLight, &Transform)>::new(&world);
@@ -1706,7 +1731,9 @@ mod tests {
         assert!((config.right_panel_width_frac - 0.22).abs() < f32::EPSILON);
         assert!((config.outliner_height_frac - 0.35).abs() < f32::EPSILON);
         assert!(!config.output_log_expanded);
+        assert!((config.output_log_height - 200.0).abs() < f32::EPSILON);
         assert!(!config.content_drawer_open);
+        assert!((config.content_drawer_height - 260.0).abs() < f32::EPSILON);
     }
 
     #[test]
