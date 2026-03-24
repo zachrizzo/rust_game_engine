@@ -1,13 +1,14 @@
 //! Forge Engine Editor — 3D viewport + egui panels.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke};
+use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke, ViewportId};
 use egui_wgpu::wgpu;
 use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState, TransformCommand};
@@ -25,6 +26,242 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
+
+// ---------------------------------------------------------------------------
+// Multi-viewport (multi-window) support
+// ---------------------------------------------------------------------------
+
+// Thread-local storage for the ActiveEventLoop reference.  We set this at the
+// start of `window_event` / `about_to_wait` and clear it afterward so the
+// immediate-viewport renderer callback can create OS windows on demand.
+thread_local! {
+    static ACTIVE_EVENT_LOOP: RefCell<Option<*const ActiveEventLoop>> = const { RefCell::new(None) };
+}
+
+/// Per-child-viewport GPU + egui state.
+struct ChildViewport {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+}
+
+/// Shared state that the immediate-viewport renderer callback can access.
+/// Protected by a Mutex so the `Fn` callback can borrow it.
+/// Fields are `Option` because they cannot be populated until `resumed()`.
+struct ViewportSharedState {
+    /// wgpu device (shared with main window).
+    device: Option<Arc<wgpu::Device>>,
+    /// wgpu queue (shared with main window).
+    queue: Option<Arc<wgpu::Queue>>,
+    /// wgpu instance — needed to create surfaces for new windows.
+    instance: Option<Arc<wgpu::Instance>>,
+    /// Surface format used by all viewports (same as main window).
+    surface_format: wgpu::TextureFormat,
+    /// All child viewports keyed by egui ViewportId.
+    children: HashMap<ViewportId, ChildViewport>,
+    /// Reverse map: winit WindowId -> egui ViewportId.
+    window_to_viewport: HashMap<WindowId, ViewportId>,
+}
+
+impl ViewportSharedState {
+    /// Get or create the child viewport for the given `ViewportId`.
+    /// Returns `true` if the viewport already existed or was successfully created.
+    fn ensure_child(
+        &mut self,
+        viewport_id: ViewportId,
+        builder: &egui::ViewportBuilder,
+        egui_ctx: &egui::Context,
+    ) -> bool {
+        if self.children.contains_key(&viewport_id) {
+            return true;
+        }
+
+        let (Some(device), Some(instance)) = (&self.device, &self.instance) else {
+            return false;
+        };
+        let device = device.clone();
+        let instance = instance.clone();
+        let fmt = self.surface_format;
+
+        // We need the ActiveEventLoop to create the OS window.
+        let created = ACTIVE_EVENT_LOOP.with(|el_cell| {
+            let el_ptr = el_cell.borrow();
+            let Some(el_ptr) = *el_ptr else {
+                return false;
+            };
+            // SAFETY: The pointer is valid for the duration of the event-loop callback
+            // that set it. We only read it here, synchronously, and clear it at the
+            // end of the callback that set it.
+            let el: &ActiveEventLoop = unsafe { &*el_ptr };
+
+            let title = builder.title.as_deref().unwrap_or("Forge Editor");
+            let inner_size = builder.inner_size.unwrap_or(egui::vec2(800.0, 600.0));
+            let mut attrs = WindowAttributes::default()
+                .with_title(title)
+                .with_inner_size(winit::dpi::LogicalSize::new(
+                    inner_size.x as f64,
+                    inner_size.y as f64,
+                ));
+            if builder.resizable != Some(false) {
+                attrs = attrs.with_resizable(true);
+            }
+
+            let Ok(window) = el.create_window(attrs) else {
+                return false;
+            };
+            let window = Arc::new(window);
+            let win_id = window.id();
+
+            // Create wgpu surface for this window.
+            let Ok(surface) = instance.create_surface(window.clone()) else {
+                return false;
+            };
+            let sz = window.inner_size();
+            let surface_config = wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: fmt,
+                width: sz.width.max(1),
+                height: sz.height.max(1),
+                present_mode: wgpu::PresentMode::AutoVsync,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+                desired_maximum_frame_latency: 2,
+            };
+            surface.configure(&device, &surface_config);
+
+            let egui_state = egui_winit::State::new(
+                egui_ctx.clone(),
+                viewport_id,
+                &window,
+                Some(window.scale_factor() as f32),
+                None,
+                Some(2048),
+            );
+            let mut egui_renderer = egui_wgpu::Renderer::new(
+                &device,
+                fmt,
+                egui_wgpu::RendererOptions::default(),
+            );
+
+            // Upload the current font atlas texture so the child renderer can
+            // render text. Without this, the renderer panics with "texture not
+            // allocated" because the font atlas was uploaded to the main
+            // renderer on a previous frame but this renderer is brand new.
+            let font_image = egui_ctx.fonts(|fonts| fonts.image());
+            egui_renderer.update_texture(
+                &device,
+                self.queue.as_ref().unwrap(),
+                egui::TextureId::default(),
+                &egui::epaint::ImageDelta::full(font_image, egui::TextureOptions::LINEAR),
+            );
+
+            self.children.insert(
+                viewport_id,
+                ChildViewport {
+                    window,
+                    surface,
+                    surface_config,
+                    egui_state,
+                    egui_renderer,
+                },
+            );
+            self.window_to_viewport.insert(win_id, viewport_id);
+            true
+        });
+        created
+    }
+
+    /// Paint a child viewport with already-tessellated primitives.
+    fn paint_child_tessellated(
+        &mut self,
+        viewport_id: ViewportId,
+        primitives: &[egui::epaint::ClippedPrimitive],
+        textures_delta: &egui::TexturesDelta,
+        pixels_per_point: f32,
+    ) {
+        let (Some(device), Some(queue)) = (&self.device, &self.queue) else {
+            return;
+        };
+        let Some(child) = self.children.get_mut(&viewport_id) else {
+            return;
+        };
+
+        // Update textures.
+        for (id, delta) in &textures_delta.set {
+            child
+                .egui_renderer
+                .update_texture(device, queue, *id, delta);
+        }
+
+        let screen_descriptor = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [child.surface_config.width, child.surface_config.height],
+            pixels_per_point,
+        };
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("child_viewport_encoder"),
+        });
+
+        child.egui_renderer.update_buffers(
+            device,
+            queue,
+            &mut encoder,
+            primitives,
+            &screen_descriptor,
+        );
+
+        let surface_texture = match child.surface.get_current_texture() {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let view = surface_texture
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        {
+            let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("child_viewport_egui_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.12,
+                            g: 0.12,
+                            b: 0.14,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            let mut render_pass = render_pass.forget_lifetime();
+            child
+                .egui_renderer
+                .render(&mut render_pass, primitives, &screen_descriptor);
+        }
+
+        queue.submit(std::iter::once(encoder.finish()));
+        surface_texture.present();
+
+        // Free textures.
+        for id in &textures_delta.free {
+            child.egui_renderer.free_texture(id);
+        }
+    }
+
+    /// Remove a child viewport and destroy its resources.
+    fn remove_child(&mut self, viewport_id: ViewportId) {
+        if let Some(child) = self.children.remove(&viewport_id) {
+            let win_id = child.window.id();
+            self.window_to_viewport.remove(&win_id);
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -4503,6 +4740,10 @@ struct App {
     hot_reload: HotReloadState,
     cursor_locked: bool,
     mcp_bridge: Option<forge_mcp::EngineBridgeHandle>,
+    /// Shared state for child viewports (multi-window support).
+    viewport_shared: Arc<Mutex<ViewportSharedState>>,
+    /// Whether the immediate viewport renderer has been registered.
+    viewport_renderer_registered: bool,
 }
 impl App {
     fn new(project_root: PathBuf) -> Self {
@@ -4639,6 +4880,15 @@ impl App {
             hot_reload,
             cursor_locked: false,
             mcp_bridge: Some(engine_handle),
+            viewport_shared: Arc::new(Mutex::new(ViewportSharedState {
+                device: None,
+                queue: None,
+                instance: None,
+                surface_format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                children: HashMap::new(),
+                window_to_viewport: HashMap::new(),
+            })),
+            viewport_renderer_registered: false,
         }
     }
 }
@@ -4655,10 +4905,10 @@ impl ApplicationHandler for App {
             )
             .unwrap(),
         );
-        let inst = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let inst = Arc::new(wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
             ..Default::default()
-        });
+        }));
         let sf = inst.create_surface(w.clone()).unwrap();
         let ad = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -4708,18 +4958,185 @@ impl ApplicationHandler for App {
         ));
         self.s3d = Some(Scene3D::new(&dv, &qu));
         self.gpu = Some(Gpu {
-            dev: dv,
-            queue: qu,
+            dev: dv.clone(),
+            queue: qu.clone(),
             surf: sf,
             scfg: sc,
         });
+
+        // ── Multi-viewport setup ──────────────────────────────────────────
+        // Populate the shared viewport state now that GPU resources exist.
+        {
+            let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.device = Some(dv);
+            shared.queue = Some(qu);
+            shared.instance = Some(inst);
+            shared.surface_format = fmt;
+        }
+
+        // Register the immediate-viewport renderer once.
+        if !self.viewport_renderer_registered {
+            let shared = Arc::clone(&self.viewport_shared);
+            egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+                let viewport_id = viewport.ids.this;
+                let builder = viewport.builder.clone();
+
+                // Ensure the child OS window + GPU surface exist.
+                {
+                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if !state.ensure_child(viewport_id, &builder, ctx) {
+                        // Could not create the window — fall back to embedded.
+                        (viewport.viewport_ui_cb)(ctx);
+                        return;
+                    }
+                }
+
+                // Take egui input for this child viewport's window.
+                let raw_input = {
+                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let child = state.children.get_mut(&viewport_id).unwrap();
+                    let mut info = egui::ViewportInfo::default();
+                    egui_winit::update_viewport_info(&mut info, ctx, &child.window, true);
+                    let mut input = child.egui_state.take_egui_input(&child.window);
+                    input.viewports.insert(viewport_id, info);
+                    input
+                };
+
+                // Run the egui UI for this viewport.
+                let full_output = ctx.run(raw_input, |ctx| {
+                    (viewport.viewport_ui_cb)(ctx);
+                });
+
+                // Handle platform output (cursors, IME, clipboard, etc).
+                {
+                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let child = state.children.get_mut(&viewport_id).unwrap();
+                    child.egui_state.handle_platform_output(
+                        &child.window,
+                        full_output.platform_output.clone(),
+                    );
+                }
+
+                // Tessellate and paint.
+                let ppp = ctx.pixels_per_point();
+                let primitives = ctx.tessellate(full_output.shapes, ppp);
+                {
+                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    state.paint_child_tessellated(
+                        viewport_id,
+                        &primitives,
+                        &full_output.textures_delta,
+                        ppp,
+                    );
+                }
+
+                // Process viewport commands (close, resize, etc).
+                for (vid, output) in &full_output.viewport_output {
+                    if *vid == viewport_id {
+                        let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(child) = state.children.get(&viewport_id) {
+                            let mut info = egui::ViewportInfo::default();
+                            egui_winit::update_viewport_info(
+                                &mut info,
+                                ctx,
+                                &child.window,
+                                true,
+                            );
+                            let mut actions = Vec::new();
+                            egui_winit::process_viewport_commands(
+                                ctx,
+                                &mut info,
+                                output.commands.clone(),
+                                &child.window,
+                                &mut actions,
+                            );
+                        }
+                    }
+                }
+            });
+
+            // Tell egui to use native windows for viewports instead of embedding.
+            self.ectx.set_embed_viewports(false);
+            self.viewport_renderer_registered = true;
+        }
+
         apply_forge_theme(&self.ectx);
         self.next_redraw_at = Instant::now();
         w.request_redraw();
         self.win = Some(w);
     }
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
-        let Some(w) = self.win.as_ref() else { return };
+    fn window_event(&mut self, el: &ActiveEventLoop, wid: WindowId, ev: WindowEvent) {
+        // Set the event loop pointer so child-viewport creation can work.
+        ACTIVE_EVENT_LOOP.with(|cell| {
+            *cell.borrow_mut() = Some(el as *const ActiveEventLoop);
+        });
+
+        // ── Route events to child viewports ───────────────────────────────
+        let is_child_event = {
+            let shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.window_to_viewport.contains_key(&wid)
+        };
+        if is_child_event {
+            // Forward the event to the child viewport's egui_winit::State.
+            let viewport_id = {
+                let shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                *shared.window_to_viewport.get(&wid).unwrap()
+            };
+            match &ev {
+                WindowEvent::CloseRequested => {
+                    // Signal the egui viewport that a close was requested.
+                    // The UI callback will detect `close_requested()` and set the
+                    // panel's `is_open = false`. On the next frame the viewport will
+                    // no longer appear in `viewport_output` and will be cleaned up.
+                    self.ectx.send_viewport_cmd_to(
+                        viewport_id,
+                        egui::ViewportCommand::Close,
+                    );
+                    // Request a main window repaint so the next frame runs promptly.
+                    if let Some(main_win) = self.win.as_ref() {
+                        main_win.request_redraw();
+                    }
+                    ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
+                    return;
+                }
+                WindowEvent::Resized(size) => {
+                    if size.width > 0 && size.height > 0 {
+                        let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                        let device = shared.device.clone();
+                        if let Some(child) = shared.children.get_mut(&viewport_id) {
+                            child.surface_config.width = size.width;
+                            child.surface_config.height = size.height;
+                            if let Some(ref device) = device {
+                                child.surface.configure(device, &child.surface_config);
+                            }
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    // Child viewport redraws are driven by the immediate renderer
+                    // during the main window's frame(). Request a main-window repaint
+                    // so the child gets re-rendered next frame.
+                    if let Some(main_win) = self.win.as_ref() {
+                        main_win.request_redraw();
+                    }
+                }
+                _ => {}
+            }
+            // Forward to egui_winit for the child.
+            {
+                let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(child) = shared.children.get_mut(&viewport_id) {
+                    let _ = child.egui_state.on_window_event(&child.window, &ev);
+                }
+            }
+            ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
+            return;
+        }
+
+        let Some(w) = self.win.as_ref() else {
+            ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
+            return;
+        };
 
         // Capture input events BEFORE passing to egui
         match &ev {
@@ -4851,11 +5268,20 @@ impl ApplicationHandler for App {
 
         if let Some(s) = self.es.as_mut() {
             if s.on_window_event(w, &ev).consumed {
+                ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
                 return;
             }
         }
         match ev {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                // Close all child viewports before exiting.
+                {
+                    let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                    shared.children.clear();
+                    shared.window_to_viewport.clear();
+                }
+                el.exit();
+            }
             WindowEvent::Resized(s) => {
                 if let Some(g) = self.gpu.as_mut() {
                     g.scfg.width = s.width.max(1);
@@ -4869,6 +5295,7 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+        ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
@@ -4876,6 +5303,12 @@ impl ApplicationHandler for App {
             self.next_redraw_at = now + TARGET_FRAME_TIME;
             if let Some(w) = self.win.as_ref() {
                 w.request_redraw();
+            }
+            // Also request redraws for all child viewports.
+            if let Ok(shared) = self.viewport_shared.lock() {
+                for child in shared.children.values() {
+                    child.window.request_redraw();
+                }
             }
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_redraw_at));
@@ -5334,22 +5767,22 @@ impl App {
                         cc.yaw,
                         cc.pitch,
                         cc.camera_mode.clone(),
+                        cc.eye_height,
                         cc.camera_distance,
                         cc.camera_height_offset,
                     )
                 });
                 let pos = self.world.get::<Transform>(player).map(|t| t.translation);
-                if let (Some((yaw, pitch, mode, dist, height_off)), Some(pos)) = (cc_data, pos) {
-                    let cam_mode = match mode {
-                        forge_physics::CameraMode::FirstPerson => GameCameraMode::FirstPerson,
-                        forge_physics::CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
-                    };
+                if let (Some((yaw, pitch, mode, eye_h, dist, height_off)), Some(pos)) =
+                    (cc_data, pos)
+                {
                     if let Some(state) = self.world.resource_mut::<GameCameraState>() {
                         state.active = true;
                         state.player_position = pos;
                         state.yaw = yaw;
                         state.pitch = pitch;
-                        state.mode = cam_mode;
+                        state.mode = mode.into();
+                        state.eye_height = eye_h;
                         state.distance = dist;
                         state.height_offset = height_off;
                     }
@@ -5604,6 +6037,23 @@ impl App {
         st2.present();
         for id in &fo.textures_delta.free {
             er.free_texture(id);
+        }
+
+        // ── Multi-viewport cleanup ────────────────────────────────────────
+        // Remove child viewports that are no longer referenced in the output.
+        {
+            let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+            let active_ids: HashSet<ViewportId> =
+                fo.viewport_output.keys().cloned().collect();
+            let stale: Vec<ViewportId> = shared
+                .children
+                .keys()
+                .filter(|id| !active_ids.contains(id))
+                .cloned()
+                .collect();
+            for id in stale {
+                shared.remove_child(id);
+            }
         }
     }
 }
