@@ -176,52 +176,22 @@ impl ScriptEditorPanel {
 
     /// Show in a separate native OS window via egui's immediate viewport API.
     fn show_as_viewport(&mut self, ctx: &egui::Context, label: &str) {
-        let viewport_id = egui::ViewportId::from_hash_of("script_editor_viewport");
-        let builder = egui::ViewportBuilder::default()
-            .with_title(format!("Script Editor — {}", label))
-            .with_inner_size(egui::vec2(1200.0, 800.0))
-            .with_min_inner_size(egui::vec2(600.0, 400.0));
-
-        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
-            // Check if the user requested to close this viewport.
-            let close_requested = ctx.input(|i| i.viewport().close_requested());
-            if close_requested {
-                self.is_open = false;
-                return;
-            }
-
-            // Fill the entire viewport with a CentralPanel.
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(crate::theme::BG_PANEL)
-                        .inner_margin(egui::Margin::same(6)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if crate::panels::helpers::dock_button(
-                            ui,
-                            "Move this panel back inside the main editor window",
-                        ) {
-                            self.use_separate_window = false;
-                        }
-                        ui.separator();
-                        // Explicit close button (works even if OS close button doesn't propagate)
-                        if ui
-                            .button(
-                                egui::RichText::new("Close")
-                                    .size(11.0)
-                                    .color(crate::theme::STATUS_ERROR),
-                            )
-                            .clicked()
-                        {
-                            self.is_open = false;
-                        }
-                    });
-                    ui.separator();
-                    self.panel_ui(ui);
-                });
-        });
+        let result = crate::panels::helpers::show_in_viewport(
+            ctx,
+            "script_editor_viewport",
+            &format!("Script Editor \u{2014} {}", label),
+            egui::vec2(1200.0, 800.0),
+            egui::vec2(600.0, 400.0),
+            "Move this panel back inside the main editor window",
+            |ui| {
+                self.panel_ui(ui);
+            },
+        );
+        match result {
+            1 => self.use_separate_window = false, // dock back to embedded
+            2 => self.is_open = false,              // fully close
+            _ => {}
+        }
     }
 
     /// Show as a floating `egui::Window` embedded inside the main editor.
@@ -269,29 +239,24 @@ impl ScriptEditorPanel {
         // ── Toolbar ──────────────────────────────────────────────────────────
         ui.horizontal(|ui| {
             // View mode tabs.
-            let code_btn = egui::Button::new(egui::RichText::new("Code").size(12.0));
-            let graph_btn = egui::Button::new(egui::RichText::new("Graph").size(12.0));
-
-            if ui
-                .add(code_btn.fill(if self.view_mode == ViewMode::Code {
-                    theme::ACCENT
-                } else {
-                    egui::Color32::TRANSPARENT
-                }))
-                .clicked()
-            {
+            if crate::panels::helpers::active_toggle_button(
+                ui,
+                "Code",
+                self.view_mode == ViewMode::Code,
+                egui::vec2(0.0, 0.0),
+                None,
+            ) {
                 self.view_mode = ViewMode::Code;
                 // Sync from graph before switching to code.
                 self.sync_source_from_graph();
             }
-            if ui
-                .add(graph_btn.fill(if self.view_mode == ViewMode::Graph {
-                    theme::ACCENT
-                } else {
-                    egui::Color32::TRANSPARENT
-                }))
-                .clicked()
-            {
+            if crate::panels::helpers::active_toggle_button(
+                ui,
+                "Graph",
+                self.view_mode == ViewMode::Graph,
+                egui::vec2(0.0, 0.0),
+                None,
+            ) {
                 self.view_mode = ViewMode::Graph;
                 // Re-parse source into graph when switching to graph view.
                 self.graph = converter::from_source(&self.source);
@@ -449,7 +414,7 @@ impl ScriptEditorPanel {
         let mut start_wire: Option<PendingWire> = None;
         let mut complete_wire_on: Option<(usize, usize)> = None; // (node_id, pin_idx)
         let mut remove_wire: Option<(usize, usize)> = None; // (connection index)
-        let mut commit_param: Option<(usize, usize, String)> = None; // (node_id, param_idx, val)
+        let commit_param: Option<(usize, usize, String)> = None; // (node_id, param_idx, val)
         let mut open_param_edit: Option<(usize, usize, String)> = None;
 
         // ── Draw connections ───────────────────────────────────────────────
@@ -581,35 +546,10 @@ impl ScriptEditorPanel {
             let inputs = node.kind.inputs();
             for (i, pin_def) in inputs.iter().enumerate() {
                 let pin_pos = node.input_pin_screen_pos(i, origin, self.pan);
-                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(24.0, 24.0));
-                let pin_color = pin_def.pin_type.color();
-
-                // Highlight pin on hover
-                let pin_resp = ui.interact(
-                    pin_rect,
+                let pin_resp = draw_pin(
+                    ui, &painter, pin_pos, pin_def,
                     node_id_base.with("ip").with(i),
-                    egui::Sense::click_and_drag(),
-                );
-                let hovered = pin_resp.hovered() || pin_resp.dragged();
-                let radius = if hovered { 7.0 } else { 5.0 };
-
-                painter.circle_filled(pin_pos, radius, pin_color);
-                painter.circle_stroke(
-                    pin_pos,
-                    radius,
-                    egui::Stroke::new(
-                        if hovered { 2.0 } else { 1.0 },
-                        if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(180) },
-                    ),
-                );
-
-                let label_pos = egui::pos2(pin_pos.x + 10.0, pin_pos.y);
-                painter.text(
-                    label_pos,
-                    egui::Align2::LEFT_CENTER,
-                    pin_def.label,
-                    egui::FontId::proportional(9.5),
-                    theme::TEXT_SECONDARY,
+                    PinSide::Input,
                 );
 
                 // Complete a pending wire by clicking or releasing drag on input pin.
@@ -634,34 +574,10 @@ impl ScriptEditorPanel {
             let outputs = node.kind.outputs();
             for (i, pin_def) in outputs.iter().enumerate() {
                 let pin_pos = node.output_pin_screen_pos(i, origin, self.pan);
-                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(24.0, 24.0));
-                let pin_color = pin_def.pin_type.color();
-
-                let pin_resp = ui.interact(
-                    pin_rect,
+                let pin_resp = draw_pin(
+                    ui, &painter, pin_pos, pin_def,
                     node_id_base.with("op").with(i),
-                    egui::Sense::click_and_drag(),
-                );
-                let hovered = pin_resp.hovered() || pin_resp.dragged();
-                let radius = if hovered { 7.0 } else { 5.0 };
-
-                painter.circle_filled(pin_pos, radius, pin_color);
-                painter.circle_stroke(
-                    pin_pos,
-                    radius,
-                    egui::Stroke::new(
-                        if hovered { 2.0 } else { 1.0 },
-                        if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(180) },
-                    ),
-                );
-
-                let label_pos = egui::pos2(pin_pos.x - 10.0, pin_pos.y);
-                painter.text(
-                    label_pos,
-                    egui::Align2::RIGHT_CENTER,
-                    pin_def.label,
-                    egui::FontId::proportional(9.5),
-                    theme::TEXT_SECONDARY,
+                    PinSide::Output,
                 );
 
                 // Start wire drag from output pin (click or drag).
@@ -771,12 +687,7 @@ impl ScriptEditorPanel {
             graph_changed = true;
         }
         if let Some((node_id, param_idx, ref val)) = commit_param {
-            if let Some(n) = self.graph.nodes.iter_mut().find(|n| n.id == node_id) {
-                while n.params.len() <= param_idx {
-                    n.params.push(String::new());
-                }
-                n.params[param_idx] = val.clone();
-            }
+            set_node_param(&mut self.graph, node_id, param_idx, val.clone());
             graph_changed = true;
         }
 
@@ -796,6 +707,7 @@ impl ScriptEditorPanel {
         // ── Param edit popup ───────────────────────────────────────────────
         if self.editing_param.open {
             let mut open = true;
+            let mut popup_commit: Option<(usize, usize, String)> = None;
             egui::Window::new("Edit Value")
                 .id(egui::Id::new("param_edit_popup"))
                 .open(&mut open)
@@ -810,7 +722,7 @@ impl ScriptEditorPanel {
                                 .desired_width(200.0),
                         );
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            commit_param = Some((
+                            popup_commit = Some((
                                 self.editing_param.node_id,
                                 self.editing_param.param_idx,
                                 self.editing_param.buffer.clone(),
@@ -819,7 +731,7 @@ impl ScriptEditorPanel {
                         }
                     });
                     if ui.button("OK").clicked() {
-                        commit_param = Some((
+                        popup_commit = Some((
                             self.editing_param.node_id,
                             self.editing_param.param_idx,
                             self.editing_param.buffer.clone(),
@@ -831,13 +743,8 @@ impl ScriptEditorPanel {
                 self.editing_param.open = false;
             }
             // Apply the committed param from the popup.
-            if let Some((node_id, param_idx, val)) = commit_param {
-                if let Some(n) = self.graph.nodes.iter_mut().find(|n| n.id == node_id) {
-                    while n.params.len() <= param_idx {
-                        n.params.push(String::new());
-                    }
-                    n.params[param_idx] = val;
-                }
+            if let Some((node_id, param_idx, val)) = popup_commit {
+                set_node_param(&mut self.graph, node_id, param_idx, val);
                 self.sync_source_from_graph();
             }
         }
@@ -845,6 +752,79 @@ impl ScriptEditorPanel {
 }
 
 // ── Canvas drawing helpers ────────────────────────────────────────────────────
+
+/// Set a literal param value on a graph node, extending the params vec if
+/// needed. Extracted to eliminate the identical block that appeared both in
+/// the main mutation phase and inside the param-edit popup.
+fn set_node_param(graph: &mut ScriptGraph, node_id: usize, param_idx: usize, value: String) {
+    if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node_id) {
+        while n.params.len() <= param_idx {
+            n.params.push(String::new());
+        }
+        n.params[param_idx] = value;
+    }
+}
+
+/// Which side of a node a pin sits on (determines label alignment).
+#[derive(Clone, Copy, PartialEq)]
+enum PinSide {
+    Input,
+    Output,
+}
+
+/// Draw a single node pin (circle + label) and return the interaction response.
+///
+/// This eliminates the near-identical rendering code that was duplicated
+/// between the input-pin and output-pin loops.
+fn draw_pin(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    pin_pos: egui::Pos2,
+    pin_def: &crate::script_graph::nodes::PinDef,
+    id: egui::Id,
+    side: PinSide,
+) -> egui::Response {
+    let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(24.0, 24.0));
+    let pin_color = pin_def.pin_type.color();
+
+    let pin_resp = ui.interact(pin_rect, id, egui::Sense::click_and_drag());
+    let hovered = pin_resp.hovered() || pin_resp.dragged();
+    let radius = if hovered { 7.0 } else { 5.0 };
+
+    painter.circle_filled(pin_pos, radius, pin_color);
+    painter.circle_stroke(
+        pin_pos,
+        radius,
+        egui::Stroke::new(
+            if hovered { 2.0 } else { 1.0 },
+            if hovered {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_gray(180)
+            },
+        ),
+    );
+
+    let (label_pos, align) = match side {
+        PinSide::Input => (
+            egui::pos2(pin_pos.x + 10.0, pin_pos.y),
+            egui::Align2::LEFT_CENTER,
+        ),
+        PinSide::Output => (
+            egui::pos2(pin_pos.x - 10.0, pin_pos.y),
+            egui::Align2::RIGHT_CENTER,
+        ),
+    };
+    painter.text(
+        label_pos,
+        align,
+        pin_def.label,
+        egui::FontId::proportional(9.5),
+        theme::TEXT_SECONDARY,
+    );
+
+    pin_resp
+}
 
 fn draw_grid(painter: &egui::Painter, rect: egui::Rect, pan: egui::Vec2) {
     let grid_size = 40.0;

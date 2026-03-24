@@ -1,5 +1,6 @@
 //! Output Log — collapsible log panel with level filtering and search.
 
+use crate::panels::helpers::matches_search;
 use crate::theme::{
     BG_CARD, CORNER_RADIUS, STATUS_ERROR, STATUS_SUCCESS, STATUS_WARNING, TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -80,6 +81,8 @@ pub struct OutputLog {
     pub search_filter: String,
     /// Maximum number of entries to keep (oldest are trimmed).
     pub max_entries: usize,
+    /// When `true`, the output log is shown in a separate OS window.
+    pub use_separate_window: bool,
 }
 
 impl Default for OutputLog {
@@ -91,6 +94,7 @@ impl Default for OutputLog {
             auto_scroll: true,
             search_filter: String::new(),
             max_entries: 1000,
+            use_separate_window: false,
         }
     }
 }
@@ -112,6 +116,33 @@ impl OutputLog {
     /// Remove all entries.
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Show the output log in a separate OS window (viewport).
+    /// Called each frame; renders nothing if `use_separate_window` is `false`.
+    pub fn show_as_viewport(&mut self, ctx: &egui::Context) {
+        if !self.use_separate_window || !self.is_expanded {
+            return;
+        }
+        let result = crate::panels::helpers::show_in_viewport(
+            ctx,
+            "output_log_viewport",
+            "Output Log",
+            egui::vec2(900.0, 400.0),
+            egui::vec2(400.0, 200.0),
+            "Move back inside the main editor window",
+            |ui| {
+                self.expanded_ui(ui);
+            },
+        );
+        match result {
+            1 => self.use_separate_window = false,  // dock
+            2 => {
+                self.use_separate_window = false;
+                self.is_expanded = false;
+            }
+            _ => {}
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -211,9 +242,7 @@ impl OutputLog {
                         continue;
                     }
                     // Text search filter.
-                    if !search_lower.is_empty()
-                        && !entry.message.to_lowercase().contains(&search_lower)
-                    {
+                    if !matches_search(&entry.message, &search_lower) {
                         continue;
                     }
 
@@ -259,9 +288,7 @@ impl OutputLog {
                         }
 
                         // Message.
-                        ui.label(
-                            egui::RichText::new(&entry.message).color(TEXT_PRIMARY),
-                        );
+                        ui.label(egui::RichText::new(&entry.message).color(TEXT_PRIMARY));
                     });
                 }
             });
