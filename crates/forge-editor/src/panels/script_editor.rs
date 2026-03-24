@@ -1,7 +1,7 @@
 //! Blueprint-style visual script editor panel.
 //!
-//! Opens as a floating window when a `.rhai` file is double-clicked in the
-//! Content Browser.  Provides two tabs:
+//! Opens as a floating window when a `.rhai` file is edited from the
+//! Content Browser. Provides two tabs:
 //!
 //! - **Code** — a plain text editor for the Rhai source.
 //! - **Graph** — a visual node graph where nodes can be added, connected,
@@ -10,8 +10,7 @@
 use std::path::PathBuf;
 
 use crate::script_graph::{
-    codegen,
-    converter,
+    codegen, converter,
     nodes::{Connection, NodeKind, ScriptGraph},
 };
 use crate::theme;
@@ -30,6 +29,8 @@ struct PendingWire {
     from_node: usize,
     from_pin: usize,
     from_pos: egui::Pos2,
+    /// True if the wire started from an input pin (reverse direction).
+    is_input: bool,
 }
 
 // ── Param editing state ───────────────────────────────────────────────────────
@@ -59,9 +60,9 @@ pub struct ScriptEditorPanel {
     pending_wire: Option<PendingWire>,
     editing_param: EditingParam,
 
-    // AI generation state.
-    ai_prompt: String,
-    show_ai_popup: bool,
+    /// When `true`, the script editor opens in a separate OS window (viewport).
+    /// When `false`, it opens as a floating egui::Window inside the main editor.
+    pub use_separate_window: bool,
 }
 
 impl Default for ScriptEditorPanel {
@@ -76,8 +77,7 @@ impl Default for ScriptEditorPanel {
             pan: egui::Vec2::ZERO,
             pending_wire: None,
             editing_param: EditingParam::default(),
-            ai_prompt: String::new(),
-            show_ai_popup: false,
+            use_separate_window: true,
         }
     }
 }
@@ -88,7 +88,12 @@ impl ScriptEditorPanel {
     }
 
     /// Open a `.rhai` file in the editor. Parses the source into the graph.
+    /// If the same file is already open, just brings the window to front.
     pub fn open_file(&mut self, path: PathBuf) {
+        if self.is_open && self.file_path.as_ref() == Some(&path) {
+            // Already open — just make sure window is visible.
+            return;
+        }
         let source = std::fs::read_to_string(&path).unwrap_or_default();
         self.load_source(source);
         self.file_path = Some(path);
@@ -130,47 +135,137 @@ impl ScriptEditorPanel {
         }
     }
 
-    // ── Main UI ───────────────────────────────────────────────────────────────
+    /// Short label for use in the tab bar (e.g. "enemy.rhai*").
+    pub fn tab_label(&self) -> String {
+        let name = self
+            .file_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled.rhai".into());
+        if self.modified {
+            format!("{}*", name)
+        } else {
+            name
+        }
+    }
 
+    /// Returns true when there is a file open and ready to display.
+    pub fn has_content(&self) -> bool {
+        self.file_path.is_some()
+    }
+
+    // ── Main UI ────────────────────────────────────────────────────────────
+
+    /// Show the script editor — either in a native OS window (viewport) or as
+    /// a floating `egui::Window` inside the main editor, depending on
+    /// `use_separate_window`.
     pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.is_open {
+        if !self.is_open || self.file_path.is_none() {
             return;
         }
 
-        let title = if let Some(p) = &self.file_path {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if self.modified {
-                format!("Script Editor — {}*", name)
-            } else {
-                format!("Script Editor — {}", name)
-            }
-        } else {
-            "Script Editor".to_string()
-        };
+        let label = self.tab_label();
 
-        let mut open = self.is_open;
-        egui::Window::new(&title)
-            .id(egui::Id::new("script_editor_window"))
-            .open(&mut open)
-            .default_size([900.0, 600.0])
-            .min_size([500.0, 300.0])
-            .resizable(true)
-            .show(ctx, |ui| {
-                self.window_contents(ui);
-            });
-        self.is_open = open;
+        if self.use_separate_window {
+            self.show_as_viewport(ctx, &label);
+        } else {
+            self.show_as_embedded(ctx, &label);
+        }
     }
 
-    fn window_contents(&mut self, ui: &mut egui::Ui) {
+    /// Show in a separate native OS window via egui's immediate viewport API.
+    fn show_as_viewport(&mut self, ctx: &egui::Context, label: &str) {
+        let viewport_id = egui::ViewportId::from_hash_of("script_editor_viewport");
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("Script Editor — {}", label))
+            .with_inner_size(egui::vec2(1200.0, 800.0))
+            .with_min_inner_size(egui::vec2(600.0, 400.0));
+
+        ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
+            // Check if the user requested to close this viewport.
+            let close_requested = ctx.input(|i| i.viewport().close_requested());
+            if close_requested {
+                self.is_open = false;
+                return;
+            }
+
+            // Fill the entire viewport with a CentralPanel.
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_PANEL)
+                        .inner_margin(egui::Margin::same(6)),
+                )
+                .show(ctx, |ui| {
+                    // Toggle button to switch back to embedded mode.
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(
+                                egui::RichText::new("Dock into Editor")
+                                    .size(11.0)
+                                    .color(crate::theme::TEXT_SECONDARY),
+                            )
+                            .on_hover_text("Move this panel back inside the main editor window")
+                            .clicked()
+                        {
+                            self.use_separate_window = false;
+                        }
+                        ui.separator();
+                    });
+                    ui.separator();
+                    self.panel_ui(ui);
+                });
+        });
+    }
+
+    /// Show as a floating `egui::Window` embedded inside the main editor.
+    fn show_as_embedded(&mut self, ctx: &egui::Context, label: &str) {
+        let mut open = true;
+
+        egui::Window::new(format!("Script Editor — {}", label))
+            .id(egui::Id::new("script_editor_window"))
+            .open(&mut open)
+            .default_size([1200.0, 800.0])
+            .min_size([600.0, 400.0])
+            .resizable(true)
+            .collapsible(true)
+            .frame(
+                egui::Frame::new()
+                    .fill(crate::theme::BG_PANEL)
+                    .inner_margin(egui::Margin::same(4)),
+            )
+            .show(ctx, |ui| {
+                // Toggle button to pop out into a separate window.
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(
+                            egui::RichText::new("Pop Out")
+                                .size(11.0)
+                                .color(crate::theme::TEXT_SECONDARY),
+                        )
+                        .on_hover_text("Open in a separate OS window")
+                        .clicked()
+                    {
+                        self.use_separate_window = true;
+                    }
+                    ui.separator();
+                });
+                ui.separator();
+                self.panel_ui(ui);
+            });
+
+        if !open {
+            self.is_open = false;
+        }
+    }
+
+    fn panel_ui(&mut self, ui: &mut egui::Ui) {
         // ── Toolbar ──────────────────────────────────────────────────────────
         ui.horizontal(|ui| {
             // View mode tabs.
-            let code_btn = egui::Button::new(
-                egui::RichText::new("Code").size(12.0),
-            );
-            let graph_btn = egui::Button::new(
-                egui::RichText::new("Graph").size(12.0),
-            );
+            let code_btn = egui::Button::new(egui::RichText::new("Code").size(12.0));
+            let graph_btn = egui::Button::new(egui::RichText::new("Graph").size(12.0));
 
             if ui
                 .add(code_btn.fill(if self.view_mode == ViewMode::Code {
@@ -203,20 +298,9 @@ impl ScriptEditorPanel {
                 self.sync_source_from_graph();
                 self.save();
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✨ AI Generate").clicked() {
-                    self.show_ai_popup = true;
-                }
-            });
         });
 
         ui.separator();
-
-        // ── AI prompt popup ───────────────────────────────────────────────────
-        if self.show_ai_popup {
-            self.ai_popup_ui(ui.ctx());
-        }
 
         // ── Content view ──────────────────────────────────────────────────────
         match self.view_mode {
@@ -228,38 +312,47 @@ impl ScriptEditorPanel {
     // ── Code view ─────────────────────────────────────────────────────────────
 
     fn code_view(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::both().id_salt("script_code_scroll").show(ui, |ui| {
-            let response = ui.add(
-                egui::TextEdit::multiline(&mut self.source)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(30),
-            );
-            if response.changed() {
-                self.modified = true;
-            }
-        });
+        egui::ScrollArea::both()
+            .id_salt("script_code_scroll")
+            .show(ui, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut self.source)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(30),
+                );
+                if response.changed() {
+                    self.modified = true;
+                }
+            });
     }
 
     // ── Graph view ────────────────────────────────────────────────────────────
 
     fn graph_view(&mut self, ui: &mut egui::Ui) {
-        // Split: narrow palette on the left, canvas on the right.
-        ui.horizontal(|ui| {
-            // Left palette.
-            egui::ScrollArea::vertical().id_salt("palette_scroll").max_width(140.0).show(
-                ui,
-                |ui| {
-                    self.palette_ui(ui);
-                },
-            );
+        // Force the graph area to take ALL remaining height.
+        let available = ui.available_size();
 
-            ui.separator();
+        ui.allocate_ui_with_layout(
+            available,
+            egui::Layout::left_to_right(egui::Align::TOP),
+            |ui| {
+                // Left palette — fixed width, full height.
+                ui.allocate_ui(egui::vec2(130.0, available.y), |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("palette_scroll")
+                        .show(ui, |ui| {
+                            self.palette_ui(ui);
+                        });
+                });
 
-            // Graph canvas.
-            let available = ui.available_size();
-            self.graph_canvas(ui, available);
-        });
+                ui.separator();
+
+                // Graph canvas — takes all remaining space.
+                let canvas_size = egui::vec2((available.x - 140.0).max(200.0), available.y);
+                self.graph_canvas(ui, canvas_size);
+            },
+        );
     }
 
     // ── Node palette ──────────────────────────────────────────────────────────
@@ -272,18 +365,18 @@ impl ScriptEditorPanel {
 
         for (category, tags) in NodeKind::palette_entries() {
             egui::CollapsingHeader::new(
-                egui::RichText::new(*category).size(10.0).color(theme::TEXT_SECONDARY),
+                egui::RichText::new(*category)
+                    .size(10.0)
+                    .color(theme::TEXT_SECONDARY),
             )
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 for tag in *tags {
                     let label = tag.title();
                     let kind = tag.to_kind();
                     let color = kind.header_color();
-                    let btn = egui::Button::new(
-                        egui::RichText::new(label).size(10.0),
-                    )
-                    .fill(color.gamma_multiply(0.6));
+                    let btn = egui::Button::new(egui::RichText::new(label).size(10.0))
+                        .fill(color.gamma_multiply(0.6));
                     if ui.add(btn).clicked() {
                         add_node = Some(kind);
                     }
@@ -302,8 +395,7 @@ impl ScriptEditorPanel {
     // ── Graph canvas ──────────────────────────────────────────────────────────
 
     fn graph_canvas(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
-        let (canvas_resp, painter) =
-            ui.allocate_painter(size, egui::Sense::click_and_drag());
+        let (canvas_resp, painter) = ui.allocate_painter(size, egui::Sense::click_and_drag());
         let origin = canvas_resp.rect.min;
 
         // ── Background ────────────────────────────────────────────────────────
@@ -335,8 +427,9 @@ impl ScriptEditorPanel {
         });
 
         if let Some(kind) = add_at_cursor {
-            let cursor_canvas =
-                canvas_resp.hover_pos().unwrap_or(origin + egui::vec2(200.0, 150.0));
+            let cursor_canvas = canvas_resp
+                .hover_pos()
+                .unwrap_or(origin + egui::vec2(200.0, 150.0));
             let pos = egui::pos2(
                 cursor_canvas.x - origin.x - self.pan.x,
                 cursor_canvas.y - origin.y - self.pan.y,
@@ -370,7 +463,10 @@ impl ScriptEditorPanel {
                 draw_wire(&painter, from_pos, to_pos, from_type);
 
                 // Right-click on wire area to disconnect.
-                let wire_id = egui::Id::new("wire").with(conn.from_node).with(conn.from_pin).with(conn.to_node);
+                let wire_id = egui::Id::new("wire")
+                    .with(conn.from_node)
+                    .with(conn.from_pin)
+                    .with(conn.to_node);
                 let mid = egui::pos2((from_pos.x + to_pos.x) * 0.5, (from_pos.y + to_pos.y) * 0.5);
                 let wire_hit = egui::Rect::from_center_size(mid, egui::vec2(14.0, 14.0));
                 let wire_resp = ui.interact(wire_hit, wire_id, egui::Sense::click());
@@ -388,9 +484,7 @@ impl ScriptEditorPanel {
             let end = canvas_resp.hover_pos().unwrap_or(pw.from_pos);
             draw_wire(&painter, pw.from_pos, end, egui::Color32::from_gray(200));
         }
-        if canvas_resp.clicked() && self.pending_wire.is_some() {
-            self.pending_wire = None;
-        }
+        // Escape always cancels.
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.pending_wire = None;
         }
@@ -407,8 +501,11 @@ impl ScriptEditorPanel {
             // Node drag (header area).
             let header_rect =
                 egui::Rect::from_min_size(screen_rect.min, egui::vec2(screen_rect.width(), 28.0));
-            let header_resp =
-                ui.interact(header_rect, node_id_base.with("h"), egui::Sense::click_and_drag());
+            let header_resp = ui.interact(
+                header_rect,
+                node_id_base.with("h"),
+                egui::Sense::click_and_drag(),
+            );
             if header_resp.dragged() {
                 deltas.push((node.id, header_resp.drag_delta()));
             }
@@ -457,7 +554,16 @@ impl ScriptEditorPanel {
             );
 
             // ── Header ─────────────────────────────────────────────────────
-            painter.rect_filled(header_rect, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, node.kind.header_color());
+            painter.rect_filled(
+                header_rect,
+                egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                node.kind.header_color(),
+            );
             painter.text(
                 header_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -470,13 +576,29 @@ impl ScriptEditorPanel {
             let inputs = node.kind.inputs();
             for (i, pin_def) in inputs.iter().enumerate() {
                 let pin_pos = node.input_pin_screen_pos(i, origin, self.pan);
-                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(18.0, 18.0));
+                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(24.0, 24.0));
                 let pin_color = pin_def.pin_type.color();
 
-                painter.circle_filled(pin_pos, 5.0, pin_color);
-                painter.circle_stroke(pin_pos, 5.0, egui::Stroke::new(1.0, egui::Color32::from_gray(180)));
+                // Highlight pin on hover
+                let pin_resp = ui.interact(
+                    pin_rect,
+                    node_id_base.with("ip").with(i),
+                    egui::Sense::click_and_drag(),
+                );
+                let hovered = pin_resp.hovered() || pin_resp.dragged();
+                let radius = if hovered { 7.0 } else { 5.0 };
 
-                let label_pos = egui::pos2(pin_pos.x + 9.0, pin_pos.y);
+                painter.circle_filled(pin_pos, radius, pin_color);
+                painter.circle_stroke(
+                    pin_pos,
+                    radius,
+                    egui::Stroke::new(
+                        if hovered { 2.0 } else { 1.0 },
+                        if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(180) },
+                    ),
+                );
+
+                let label_pos = egui::pos2(pin_pos.x + 10.0, pin_pos.y);
                 painter.text(
                     label_pos,
                     egui::Align2::LEFT_CENTER,
@@ -485,12 +607,21 @@ impl ScriptEditorPanel {
                     theme::TEXT_SECONDARY,
                 );
 
-                // Drop wire here.
-                let pin_resp = ui.interact(pin_rect, node_id_base.with("ip").with(i), egui::Sense::click());
-                if pin_resp.clicked() {
-                    if self.pending_wire.is_some() {
-                        complete_wire_on = Some((node.id, i));
-                    }
+                // Complete a pending wire by clicking or releasing drag on input pin.
+                if (pin_resp.clicked() || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
+                    && self.pending_wire.is_some()
+                {
+                    complete_wire_on = Some((node.id, i));
+                }
+
+                // Also allow starting a wire FROM an input pin (for reverse wiring).
+                if pin_resp.drag_started() && self.pending_wire.is_none() {
+                    start_wire = Some(PendingWire {
+                        from_node: node.id,
+                        from_pin: i,
+                        from_pos: pin_pos,
+                        is_input: true,
+                    });
                 }
             }
 
@@ -498,13 +629,28 @@ impl ScriptEditorPanel {
             let outputs = node.kind.outputs();
             for (i, pin_def) in outputs.iter().enumerate() {
                 let pin_pos = node.output_pin_screen_pos(i, origin, self.pan);
-                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(18.0, 18.0));
+                let pin_rect = egui::Rect::from_center_size(pin_pos, egui::vec2(24.0, 24.0));
                 let pin_color = pin_def.pin_type.color();
 
-                painter.circle_filled(pin_pos, 5.0, pin_color);
-                painter.circle_stroke(pin_pos, 5.0, egui::Stroke::new(1.0, egui::Color32::from_gray(180)));
+                let pin_resp = ui.interact(
+                    pin_rect,
+                    node_id_base.with("op").with(i),
+                    egui::Sense::click_and_drag(),
+                );
+                let hovered = pin_resp.hovered() || pin_resp.dragged();
+                let radius = if hovered { 7.0 } else { 5.0 };
 
-                let label_pos = egui::pos2(pin_pos.x - 9.0, pin_pos.y);
+                painter.circle_filled(pin_pos, radius, pin_color);
+                painter.circle_stroke(
+                    pin_pos,
+                    radius,
+                    egui::Stroke::new(
+                        if hovered { 2.0 } else { 1.0 },
+                        if hovered { egui::Color32::WHITE } else { egui::Color32::from_gray(180) },
+                    ),
+                );
+
+                let label_pos = egui::pos2(pin_pos.x - 10.0, pin_pos.y);
                 painter.text(
                     label_pos,
                     egui::Align2::RIGHT_CENTER,
@@ -513,23 +659,29 @@ impl ScriptEditorPanel {
                     theme::TEXT_SECONDARY,
                 );
 
-                // Start wire drag from this pin.
-                let pin_resp = ui.interact(pin_rect, node_id_base.with("op").with(i), egui::Sense::click());
-                if pin_resp.clicked() {
-                    if self.pending_wire.is_none() {
-                        start_wire = Some(PendingWire {
-                            from_node: node.id,
-                            from_pin: i,
-                            from_pos: pin_pos,
-                        });
-                    }
+                // Start wire drag from output pin (click or drag).
+                if (pin_resp.clicked() || pin_resp.drag_started()) && self.pending_wire.is_none() {
+                    start_wire = Some(PendingWire {
+                        from_node: node.id,
+                        from_pin: i,
+                        from_pos: pin_pos,
+                        is_input: false,
+                    });
+                }
+
+                // Complete a pending wire on output pin (if started from input).
+                if (pin_resp.clicked() || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
+                    && self.pending_wire.as_ref().map_or(false, |pw| pw.is_input)
+                {
+                    complete_wire_on = Some((node.id, i));
                 }
             }
 
             // ── Editable literal params ─────────────────────────────────────
             let param_count = node.kind.param_count();
             if param_count > 0 {
-                let params_y = screen_rect.top() + 28.0 + inputs.len().max(outputs.len()) as f32 * 22.0 + 4.0;
+                let params_y =
+                    screen_rect.top() + 28.0 + inputs.len().max(outputs.len()) as f32 * 22.0 + 4.0;
                 for pi in 0..param_count {
                     let label = node.kind.param_label(pi);
                     let value = node.params.get(pi).map(|s| s.as_str()).unwrap_or("");
@@ -540,7 +692,12 @@ impl ScriptEditorPanel {
 
                     // Draw param row.
                     painter.rect_filled(param_rect, 3.0, egui::Color32::from_rgb(30, 30, 36));
-                    painter.rect_stroke(param_rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_gray(55)), egui::epaint::StrokeKind::Outside);
+                    painter.rect_stroke(
+                        param_rect,
+                        3.0,
+                        egui::Stroke::new(1.0, egui::Color32::from_gray(55)),
+                        egui::epaint::StrokeKind::Outside,
+                    );
                     painter.text(
                         egui::pos2(param_rect.left() + 4.0, param_rect.center().y),
                         egui::Align2::LEFT_CENTER,
@@ -578,17 +735,34 @@ impl ScriptEditorPanel {
         }
         if let Some((node_id, pin_idx)) = complete_wire_on {
             if let Some(pw) = self.pending_wire.take() {
-                self.graph.add_connection(Connection {
-                    from_node: pw.from_node,
-                    from_pin: pw.from_pin,
-                    to_node: node_id,
-                    to_pin: pin_idx,
-                });
+                let connection = if pw.is_input {
+                    // Wire started from input, completed on output → reverse direction.
+                    Connection {
+                        from_node: node_id,
+                        from_pin: pin_idx,
+                        to_node: pw.from_node,
+                        to_pin: pw.from_pin,
+                    }
+                } else {
+                    // Wire started from output, completed on input → normal direction.
+                    Connection {
+                        from_node: pw.from_node,
+                        from_pin: pw.from_pin,
+                        to_node: node_id,
+                        to_pin: pin_idx,
+                    }
+                };
+                self.graph.add_connection(connection);
                 graph_changed = true;
             }
+        } else if self.pending_wire.is_some() && ui.input(|i| i.pointer.any_released()) {
+            // Mouse released without hitting a pin — cancel the wire.
+            self.pending_wire = None;
         }
         if let Some((from_node, from_pin)) = remove_wire {
-            self.graph.connections.retain(|c| !(c.from_node == from_node && c.from_pin == from_pin));
+            self.graph
+                .connections
+                .retain(|c| !(c.from_node == from_node && c.from_pin == from_pin));
             graph_changed = true;
         }
         if let Some((node_id, param_idx, ref val)) = commit_param {
@@ -602,7 +776,12 @@ impl ScriptEditorPanel {
         }
 
         if let Some((node_id, param_idx, val)) = open_param_edit {
-            self.editing_param = EditingParam { node_id, param_idx, buffer: val, open: true };
+            self.editing_param = EditingParam {
+                node_id,
+                param_idx,
+                buffer: val,
+                open: true,
+            };
         }
 
         if graph_changed {
@@ -625,9 +804,7 @@ impl ScriptEditorPanel {
                             egui::TextEdit::singleline(&mut self.editing_param.buffer)
                                 .desired_width(200.0),
                         );
-                        if resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             commit_param = Some((
                                 self.editing_param.node_id,
                                 self.editing_param.param_idx,
@@ -660,102 +837,6 @@ impl ScriptEditorPanel {
             }
         }
     }
-
-    // ── AI prompt popup ───────────────────────────────────────────────────────
-
-    fn ai_popup_ui(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_ai_popup;
-        egui::Window::new("Generate Script with AI")
-            .id(egui::Id::new("ai_gen_popup"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.label("Describe the behavior you want:");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.ai_prompt)
-                        .desired_rows(4)
-                        .desired_width(400.0)
-                        .hint_text("e.g. patrol back and forth on the X axis at speed 3"),
-                );
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Generate").clicked() {
-                        // For now, insert a placeholder template.
-                        // In a full implementation this would call the MCP bridge.
-                        let prompt_lower = self.ai_prompt.to_lowercase();
-                        let source = generate_from_prompt(&prompt_lower);
-                        self.load_source(source);
-                        self.modified = true;
-                        self.show_ai_popup = false;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.show_ai_popup = false;
-                    }
-                });
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(
-                        "Tip: Connect an MCP server to use a real LLM for generation.",
-                    )
-                    .size(10.0)
-                    .color(egui::Color32::from_gray(140)),
-                );
-            });
-        self.show_ai_popup = open;
-    }
-}
-
-// ── Helper: generate stub from prompt keywords ────────────────────────────────
-
-fn generate_from_prompt(prompt: &str) -> String {
-    if prompt.contains("patrol") || prompt.contains("back and forth") {
-        return r#"fn on_init(id) {
-    log("patrol started");
-}
-
-fn on_update(id, dt) {
-    let pos = get_translation(id);
-    let new_x = pos[0] + 2.0 * dt;
-    set_translation(id, new_x, pos[1], pos[2]);
-}
-"#
-        .to_string();
-    }
-    if prompt.contains("jump") || prompt.contains("impulse") {
-        return r#"fn on_init(id) {
-}
-
-fn on_update(id, dt) {
-    let pressed = is_key_pressed("space");
-    if pressed {
-        apply_impulse(id, 0.0, 8.0, 0.0);
-    }
-}
-"#
-        .to_string();
-    }
-    if prompt.contains("log") || prompt.contains("print") {
-        return r#"fn on_init(id) {
-    log("entity ready");
-}
-
-fn on_update(id, dt) {
-}
-"#
-        .to_string();
-    }
-    // Default template.
-    r#"fn on_init(id) {
-}
-
-fn on_update(id, dt) {
-    let pos = get_translation(id);
-    set_translation(id, pos[0], pos[1], pos[2]);
-}
-"#
-    .to_string()
 }
 
 // ── Canvas drawing helpers ────────────────────────────────────────────────────
@@ -769,7 +850,10 @@ fn draw_grid(painter: &egui::Painter, rect: egui::Rect, pan: egui::Vec2) {
     let x_start = rect.left() + (pan.x % grid_size);
     let mut x = x_start;
     while x <= rect.right() {
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, line_color));
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0, line_color),
+        );
         x += grid_size;
     }
 
@@ -777,7 +861,10 @@ fn draw_grid(painter: &egui::Painter, rect: egui::Rect, pan: egui::Vec2) {
     let y_start = rect.top() + (pan.y % grid_size);
     let mut y = y_start;
     while y <= rect.bottom() {
-        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(1.0, line_color));
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(1.0, line_color),
+        );
         y += grid_size;
     }
 
@@ -807,8 +894,10 @@ fn draw_wire(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: e
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let u = 1.0 - t;
-        let bx = u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
-        let by = u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
+        let (u2, t2) = (u * u, t * t);
+        let (u3, t3) = (u2 * u, t2 * t);
+        let bx = u3 * p0.x + 3.0 * u2 * t * p1.x + 3.0 * u * t2 * p2.x + t3 * p3.x;
+        let by = u3 * p0.y + 3.0 * u2 * t * p1.y + 3.0 * u * t2 * p2.y + t3 * p3.y;
         pts.push(egui::pos2(bx, by));
     }
 

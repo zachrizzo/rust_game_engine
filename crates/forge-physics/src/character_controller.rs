@@ -1,14 +1,24 @@
 //! Character controller component for player movement and camera control.
 
 use forge_ecs::Component;
+use forge_renderer::GameCameraMode;
 use serde::{Deserialize, Serialize};
 
 /// Camera perspective mode for the player character.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum CameraMode {
     #[default]
     FirstPerson,
     ThirdPerson,
+}
+
+impl From<CameraMode> for GameCameraMode {
+    fn from(mode: CameraMode) -> Self {
+        match mode {
+            CameraMode::FirstPerson => GameCameraMode::FirstPerson,
+            CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
+        }
+    }
 }
 
 /// Player character controller with movement, ground detection, and camera settings.
@@ -33,6 +43,10 @@ pub struct CharacterController {
     pub pitch_min: f32,
     pub pitch_max: f32,
 
+    // Eye height
+    /// First-person eye height above entity origin.
+    pub eye_height: f32,
+
     // Third-person
     pub camera_distance: f32,
     pub camera_height_offset: f32,
@@ -52,6 +66,31 @@ pub struct CharacterController {
     pub vertical_velocity: f32,
 }
 
+impl CharacterController {
+    /// Compute the current speed multiplier based on sprint/crouch state.
+    ///
+    /// Returns `sprint_multiplier` when sprinting, `crouch_multiplier` when
+    /// crouching, or `1.0` for normal movement.
+    pub fn speed_multiplier(&self) -> f32 {
+        if self.is_sprinting {
+            self.sprint_multiplier
+        } else if self.is_crouching {
+            self.crouch_multiplier
+        } else {
+            1.0
+        }
+    }
+
+    /// Compute the forward and right direction vectors from the current yaw.
+    ///
+    /// Returns `(forward, right)` where both are unit vectors in the XZ plane.
+    pub fn facing_vectors(&self) -> (glam::Vec3, glam::Vec3) {
+        let forward = glam::Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin()).normalize_or_zero();
+        let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
+        (forward, right)
+    }
+}
+
 impl Component for CharacterController {}
 
 impl Default for CharacterController {
@@ -68,6 +107,7 @@ impl Default for CharacterController {
             mouse_sensitivity: 0.003,
             pitch_min: -89.0_f32.to_radians(),
             pitch_max: 89.0_f32.to_radians(),
+            eye_height: 1.6,
             camera_distance: 5.0,
             camera_height_offset: 1.5,
             is_grounded: false,

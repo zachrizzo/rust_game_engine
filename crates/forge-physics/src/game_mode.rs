@@ -2,13 +2,14 @@
 
 use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::character_controller::CameraMode;
 
 /// How the player is spawned when entering play mode.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SpawnBehavior {
-    /// Automatically detect: use Player Start if one exists, otherwise editor camera.
+    /// Automatically detect: use Spawn Point if one exists, otherwise editor camera.
     Auto,
     AtEditorCamera,
     AtSpawnPoint,
@@ -34,14 +35,81 @@ pub struct PlayerClass {
     pub jump_force: f32,
     /// Sprint speed multiplier.
     pub sprint_multiplier: f32,
+    /// Crouch speed multiplier (0..1).
+    #[serde(default = "default_crouch_multiplier")]
+    pub crouch_multiplier: f32,
+    /// First-person eye height above entity origin.
+    #[serde(default = "default_eye_height")]
+    pub eye_height: f32,
     /// Default camera mode.
     pub camera_mode: CameraMode,
+    /// Mouse look sensitivity.
+    #[serde(default = "default_mouse_sensitivity")]
+    pub mouse_sensitivity: f32,
+    /// Third-person camera distance.
+    #[serde(default = "default_camera_distance")]
+    pub camera_distance: f32,
+    /// Camera height offset above the character pivot.
+    #[serde(default = "default_camera_height_offset")]
+    pub camera_height_offset: f32,
     /// Capsule collider half-height.
     pub collider_half_height: f32,
     /// Capsule collider radius.
     pub collider_radius: f32,
     /// Player mass.
     pub mass: f32,
+}
+
+/// Serde default helpers that delegate to `PlayerClass::default()` to keep a
+/// single source of truth for every default value.
+fn default_eye_height() -> f32 {
+    PlayerClass::DEFAULT_EYE_HEIGHT
+}
+fn default_crouch_multiplier() -> f32 {
+    PlayerClass::DEFAULT_CROUCH_MULTIPLIER
+}
+fn default_mouse_sensitivity() -> f32 {
+    PlayerClass::DEFAULT_MOUSE_SENSITIVITY
+}
+fn default_camera_distance() -> f32 {
+    PlayerClass::DEFAULT_CAMERA_DISTANCE
+}
+fn default_camera_height_offset() -> f32 {
+    PlayerClass::DEFAULT_CAMERA_HEIGHT_OFFSET
+}
+
+impl PlayerClass {
+    // Canonical default values — used by both `Default` and serde defaults.
+    pub const DEFAULT_EYE_HEIGHT: f32 = 1.6;
+    pub const DEFAULT_CROUCH_MULTIPLIER: f32 = 0.5;
+    pub const DEFAULT_MOUSE_SENSITIVITY: f32 = 0.003;
+    pub const DEFAULT_CAMERA_DISTANCE: f32 = 5.0;
+    pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 2.0;
+
+    /// Build a [`CharacterController`] pre-configured from this player class.
+    ///
+    /// `yaw` sets the initial facing direction. If `camera_mode_override` is
+    /// `Some`, it replaces the class's default camera mode.
+    pub fn to_character_controller(
+        &self,
+        yaw: f32,
+        camera_mode_override: Option<CameraMode>,
+    ) -> crate::character_controller::CharacterController {
+        let cam_mode = camera_mode_override.unwrap_or_else(|| self.camera_mode.clone());
+        crate::character_controller::CharacterController {
+            yaw,
+            camera_mode: cam_mode,
+            move_speed: self.move_speed,
+            jump_force: self.jump_force,
+            sprint_multiplier: self.sprint_multiplier,
+            crouch_multiplier: self.crouch_multiplier,
+            mouse_sensitivity: self.mouse_sensitivity,
+            eye_height: self.eye_height,
+            camera_distance: self.camera_distance,
+            camera_height_offset: self.camera_height_offset,
+            ..Default::default()
+        }
+    }
 }
 
 impl Default for PlayerClass {
@@ -52,7 +120,12 @@ impl Default for PlayerClass {
             move_speed: 6.0,
             jump_force: 8.0,
             sprint_multiplier: 1.8,
+            crouch_multiplier: Self::DEFAULT_CROUCH_MULTIPLIER,
+            eye_height: Self::DEFAULT_EYE_HEIGHT,
             camera_mode: CameraMode::FirstPerson,
+            mouse_sensitivity: Self::DEFAULT_MOUSE_SENSITIVITY,
+            camera_distance: Self::DEFAULT_CAMERA_DISTANCE,
+            camera_height_offset: Self::DEFAULT_CAMERA_HEIGHT_OFFSET,
             collider_half_height: 0.5,
             collider_radius: 0.3,
             mass: 80.0,
@@ -77,7 +150,7 @@ pub struct GameModeConfig {
 impl Default for GameModeConfig {
     fn default() -> Self {
         Self {
-            gravity: glam::Vec3::new(0.0, -9.81, 0.0),
+            gravity: crate::physics_world::DEFAULT_GRAVITY,
             spawn_behavior: SpawnBehavior::Auto,
             cursor_lock_on_play: true,
             show_crosshair: true,
@@ -93,6 +166,13 @@ impl GameModeConfig {
     pub fn default_player_class_config(&self) -> PlayerClass {
         if self.player_classes.is_empty() {
             return PlayerClass::default();
+        }
+        if self.default_player_class >= self.player_classes.len() {
+            warn!(
+                "default_player_class index {} out of bounds (only {} classes), using last",
+                self.default_player_class,
+                self.player_classes.len()
+            );
         }
         let idx = self.default_player_class.min(self.player_classes.len() - 1);
         self.player_classes[idx].clone()
@@ -111,9 +191,16 @@ impl GameModeConfig {
         if player_class_name.is_empty() {
             return self.default_player_class_config();
         }
-        self.find_player_class(player_class_name)
-            .cloned()
-            .unwrap_or_else(|| self.default_player_class_config())
+        match self.find_player_class(player_class_name) {
+            Some(pc) => pc.clone(),
+            None => {
+                warn!(
+                    "SpawnPoint references player class '{}' which doesn't exist, falling back to default",
+                    player_class_name
+                );
+                self.default_player_class_config()
+            }
+        }
     }
 }
 
@@ -156,7 +243,12 @@ mod tests {
                     move_speed: 10.0,
                     jump_force: 15.0,
                     sprint_multiplier: 2.0,
+                    crouch_multiplier: 0.5,
+                    eye_height: 1.8,
                     camera_mode: CameraMode::ThirdPerson,
+                    mouse_sensitivity: 0.003,
+                    camera_distance: 8.0,
+                    camera_height_offset: 2.5,
                     collider_half_height: 0.6,
                     collider_radius: 0.4,
                     mass: 100.0,
@@ -213,7 +305,12 @@ mod tests {
             move_speed: 8.0,
             jump_force: 12.0,
             sprint_multiplier: 2.5,
+            crouch_multiplier: 0.4,
+            eye_height: 1.7,
             camera_mode: CameraMode::ThirdPerson,
+            mouse_sensitivity: 0.005,
+            camera_distance: 6.0,
+            camera_height_offset: 2.0,
             collider_half_height: 0.7,
             collider_radius: 0.35,
             mass: 90.0,
