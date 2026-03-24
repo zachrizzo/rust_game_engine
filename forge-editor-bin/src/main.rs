@@ -5085,13 +5085,17 @@ impl ApplicationHandler for App {
             match &ev {
                 WindowEvent::CloseRequested => {
                     // Signal the egui viewport that a close was requested.
-                    // The UI callback will detect `close_requested()` and set the
-                    // panel's `is_open = false`. On the next frame the viewport will
-                    // no longer appear in `viewport_output` and will be cleaned up.
                     self.ectx.send_viewport_cmd_to(
                         viewport_id,
                         egui::ViewportCommand::Close,
                     );
+                    // Also immediately destroy the child window so it disappears now
+                    // (don't wait for the next frame's UI callback to detect close_requested).
+                    {
+                        let mut shared = self.viewport_shared.lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        shared.remove_child(viewport_id);
+                    }
                     // Request a main window repaint so the next frame runs promptly.
                     if let Some(main_win) = self.win.as_ref() {
                         main_win.request_redraw();

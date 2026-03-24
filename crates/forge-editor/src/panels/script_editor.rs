@@ -198,20 +198,25 @@ impl ScriptEditorPanel {
                         .inner_margin(egui::Margin::same(6)),
                 )
                 .show(ctx, |ui| {
-                    // Toggle button to switch back to embedded mode.
                     ui.horizontal(|ui| {
-                        if ui
-                            .button(
-                                egui::RichText::new("Dock into Editor")
-                                    .size(11.0)
-                                    .color(crate::theme::TEXT_SECONDARY),
-                            )
-                            .on_hover_text("Move this panel back inside the main editor window")
-                            .clicked()
-                        {
+                        if crate::panels::helpers::dock_button(
+                            ui,
+                            "Move this panel back inside the main editor window",
+                        ) {
                             self.use_separate_window = false;
                         }
                         ui.separator();
+                        // Explicit close button (works even if OS close button doesn't propagate)
+                        if ui
+                            .button(
+                                egui::RichText::new("Close")
+                                    .size(11.0)
+                                    .color(crate::theme::STATUS_ERROR),
+                            )
+                            .clicked()
+                        {
+                            self.is_open = false;
+                        }
                     });
                     ui.separator();
                     self.panel_ui(ui);
