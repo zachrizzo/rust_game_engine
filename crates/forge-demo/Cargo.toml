@@ -1,0 +1,22 @@
+[package]
+name = "forge-demo"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "forge-demo"
+path = "src/main.rs"
+
+[dependencies]
+forge-app = { workspace = true }
+forge-window = { workspace = true }
+forge-renderer = { workspace = true }
+forge-physics = { workspace = true }
+forge-input = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-core = { workspace = true }
+forge-audio = { workspace = true }
+glam = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -27,6 +27,9 @@ pub struct RaycastHit {
     pub distance: f32,
 }
 
+/// Default Earth-like gravity (0, -9.81, 0) m/s².
+pub const DEFAULT_GRAVITY: glam::Vec3 = glam::Vec3::new(0.0, -9.81, 0.0);
+
 /// Wraps the Rapier3D physics simulation state.
 pub struct PhysicsWorld {
     pub rigid_body_set: RigidBodySet,

@@ -27,6 +27,7 @@ members = [
     "crates/forge-mcp",
     "crates/forge-cli",
     "forge-editor-bin",
+    "crates/forge-demo",
 ]
 resolver = "2"
 exclude = ["examples/hello_cube"]

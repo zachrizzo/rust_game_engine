@@ -12,7 +12,7 @@ pub mod app;
 pub mod plugin;
 pub mod runner;
 
-pub use app::App;
+pub use app::{App, AppExit};
 pub use plugin::{Plugin, PluginGroup};
 pub use runner::{DefaultRunner, Runner};
 

@@ -30,10 +30,13 @@ pub struct PlayerClass {
     /// Mesh to render (e.g., "capsule", "cube", or imported mesh name).
     pub mesh: String,
     /// Movement speed (m/s).
+    #[serde(default = "default_move_speed")]
     pub move_speed: f32,
     /// Jump impulse force.
+    #[serde(default = "default_jump_force")]
     pub jump_force: f32,
     /// Sprint speed multiplier.
+    #[serde(default = "default_sprint_multiplier")]
     pub sprint_multiplier: f32,
     /// Crouch speed multiplier (0..1).
     #[serde(default = "default_crouch_multiplier")]
@@ -53,38 +56,79 @@ pub struct PlayerClass {
     #[serde(default = "default_camera_height_offset")]
     pub camera_height_offset: f32,
     /// Capsule collider half-height.
+    #[serde(default = "default_collider_half_height")]
     pub collider_half_height: f32,
     /// Capsule collider radius.
+    #[serde(default = "default_collider_radius")]
     pub collider_radius: f32,
     /// Player mass.
+    #[serde(default = "default_mass")]
     pub mass: f32,
 }
 
-/// Serde default helpers that delegate to `PlayerClass::default()` to keep a
-/// single source of truth for every default value.
-fn default_eye_height() -> f32 {
-    PlayerClass::DEFAULT_EYE_HEIGHT
-}
-fn default_crouch_multiplier() -> f32 {
-    PlayerClass::DEFAULT_CROUCH_MULTIPLIER
-}
-fn default_mouse_sensitivity() -> f32 {
-    PlayerClass::DEFAULT_MOUSE_SENSITIVITY
-}
-fn default_camera_distance() -> f32 {
-    PlayerClass::DEFAULT_CAMERA_DISTANCE
-}
-fn default_camera_height_offset() -> f32 {
-    PlayerClass::DEFAULT_CAMERA_HEIGHT_OFFSET
+/// DRY FIX #4: Generates serde `#[serde(default = "...")]` helper functions
+/// that each return a `PlayerClass::DEFAULT_*` constant. Eliminates 11
+/// copy-pasted one-line functions.
+macro_rules! serde_default_fn {
+    ($fn_name:ident, $const_name:ident) => {
+        fn $fn_name() -> f32 {
+            PlayerClass::$const_name
+        }
+    };
 }
 
+serde_default_fn!(default_move_speed, DEFAULT_MOVE_SPEED);
+serde_default_fn!(default_jump_force, DEFAULT_JUMP_FORCE);
+serde_default_fn!(default_sprint_multiplier, DEFAULT_SPRINT_MULTIPLIER);
+serde_default_fn!(default_crouch_multiplier, DEFAULT_CROUCH_MULTIPLIER);
+serde_default_fn!(default_eye_height, DEFAULT_EYE_HEIGHT);
+serde_default_fn!(default_mouse_sensitivity, DEFAULT_MOUSE_SENSITIVITY);
+serde_default_fn!(default_camera_distance, DEFAULT_CAMERA_DISTANCE);
+serde_default_fn!(default_camera_height_offset, DEFAULT_CAMERA_HEIGHT_OFFSET);
+serde_default_fn!(default_collider_half_height, DEFAULT_COLLIDER_HALF_HEIGHT);
+serde_default_fn!(default_collider_radius, DEFAULT_COLLIDER_RADIUS);
+serde_default_fn!(default_mass, DEFAULT_MASS);
+
 impl PlayerClass {
-    // Canonical default values — used by both `Default` and serde defaults.
-    pub const DEFAULT_EYE_HEIGHT: f32 = 1.6;
+    // Canonical default values — used by both `Default` and serde defaults,
+    // as well as `CharacterController::default()` for consistency.
+    pub const DEFAULT_MOVE_SPEED: f32 = 6.0;
+    pub const DEFAULT_JUMP_FORCE: f32 = 8.0;
+    pub const DEFAULT_SPRINT_MULTIPLIER: f32 = 1.8;
     pub const DEFAULT_CROUCH_MULTIPLIER: f32 = 0.5;
+    pub const DEFAULT_EYE_HEIGHT: f32 = 1.6;
     pub const DEFAULT_MOUSE_SENSITIVITY: f32 = 0.003;
     pub const DEFAULT_CAMERA_DISTANCE: f32 = 5.0;
     pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 2.0;
+    pub const DEFAULT_COLLIDER_HALF_HEIGHT: f32 = 0.5;
+    pub const DEFAULT_COLLIDER_RADIUS: f32 = 0.3;
+    pub const DEFAULT_MASS: f32 = 80.0;
+
+    /// Build a [`RigidBody`] configured for this player class.
+    ///
+    /// The body is kinematic-velocity-based (Rapier does not own position)
+    /// with mass from `self.mass` and default damping.
+    pub fn to_rigid_body(&self) -> crate::components::RigidBody {
+        crate::components::RigidBody {
+            body_type: crate::components::RigidBodyType::KinematicVelocityBased,
+            mass: self.mass,
+            gravity_scale: 1.0,
+            ..Default::default()
+        }
+    }
+
+    /// Build a [`Collider`] configured for this player class.
+    ///
+    /// Uses a capsule shape with `collider_half_height` and `collider_radius`.
+    pub fn to_collider(&self) -> crate::components::Collider {
+        crate::components::Collider {
+            shape: crate::components::ColliderShape::Capsule {
+                half_height: self.collider_half_height,
+                radius: self.collider_radius,
+            },
+            ..Default::default()
+        }
+    }
 
     /// Build a [`CharacterController`] pre-configured from this player class.
     ///
@@ -95,7 +139,7 @@ impl PlayerClass {
         yaw: f32,
         camera_mode_override: Option<CameraMode>,
     ) -> crate::character_controller::CharacterController {
-        let cam_mode = camera_mode_override.unwrap_or_else(|| self.camera_mode.clone());
+        let cam_mode = camera_mode_override.unwrap_or(self.camera_mode);
         crate::character_controller::CharacterController {
             yaw,
             camera_mode: cam_mode,
@@ -117,18 +161,18 @@ impl Default for PlayerClass {
         Self {
             name: "Default Player".into(),
             mesh: "capsule".into(),
-            move_speed: 6.0,
-            jump_force: 8.0,
-            sprint_multiplier: 1.8,
+            move_speed: Self::DEFAULT_MOVE_SPEED,
+            jump_force: Self::DEFAULT_JUMP_FORCE,
+            sprint_multiplier: Self::DEFAULT_SPRINT_MULTIPLIER,
             crouch_multiplier: Self::DEFAULT_CROUCH_MULTIPLIER,
             eye_height: Self::DEFAULT_EYE_HEIGHT,
             camera_mode: CameraMode::FirstPerson,
             mouse_sensitivity: Self::DEFAULT_MOUSE_SENSITIVITY,
             camera_distance: Self::DEFAULT_CAMERA_DISTANCE,
             camera_height_offset: Self::DEFAULT_CAMERA_HEIGHT_OFFSET,
-            collider_half_height: 0.5,
-            collider_radius: 0.3,
-            mass: 80.0,
+            collider_half_height: Self::DEFAULT_COLLIDER_HALF_HEIGHT,
+            collider_radius: Self::DEFAULT_COLLIDER_RADIUS,
+            mass: Self::DEFAULT_MASS,
         }
     }
 }
@@ -161,11 +205,15 @@ impl Default for GameModeConfig {
 }
 
 impl GameModeConfig {
-    /// Get the default player class config.
-    /// Falls back to a hardcoded default if player classes list is empty.
-    pub fn default_player_class_config(&self) -> PlayerClass {
+    /// DRY FIX #8: Resolve the clamped index for the default player class.
+    ///
+    /// Returns `None` when the player classes list is empty, and warns if
+    /// `self.default_player_class` is out of bounds. Used by both
+    /// `default_player_class_config` and `default_player_class_mut` to
+    /// avoid duplicating the bounds-check + clamp logic.
+    fn resolved_default_index(&self) -> Option<usize> {
         if self.player_classes.is_empty() {
-            return PlayerClass::default();
+            return None;
         }
         if self.default_player_class >= self.player_classes.len() {
             warn!(
@@ -174,8 +222,23 @@ impl GameModeConfig {
                 self.player_classes.len()
             );
         }
-        let idx = self.default_player_class.min(self.player_classes.len() - 1);
-        self.player_classes[idx].clone()
+        Some(self.default_player_class.min(self.player_classes.len() - 1))
+    }
+
+    /// Get the default player class config.
+    /// Falls back to a hardcoded default if player classes list is empty.
+    pub fn default_player_class_config(&self) -> PlayerClass {
+        match self.resolved_default_index() {
+            Some(idx) => self.player_classes[idx].clone(),
+            None => PlayerClass::default(),
+        }
+    }
+
+    /// Get a mutable reference to the default player class.
+    /// Returns `None` if the player classes list is empty.
+    pub fn default_player_class_mut(&mut self) -> Option<&mut PlayerClass> {
+        let idx = self.resolved_default_index()?;
+        self.player_classes.get_mut(idx)
     }
 
     /// Find a player class by name.
