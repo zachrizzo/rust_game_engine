@@ -1,24 +1,17 @@
 //! Character controller component for player movement and camera control.
 
 use forge_ecs::Component;
-use forge_renderer::GameCameraMode;
 use serde::{Deserialize, Serialize};
 
 /// Camera perspective mode for the player character.
+///
+/// Mirrors `forge_renderer::GameCameraMode` to avoid a circular dependency
+/// between forge-physics and forge-renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum CameraMode {
     #[default]
     FirstPerson,
     ThirdPerson,
-}
-
-impl From<CameraMode> for GameCameraMode {
-    fn from(mode: CameraMode) -> Self {
-        match mode {
-            CameraMode::FirstPerson => GameCameraMode::FirstPerson,
-            CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
-        }
-    }
 }
 
 /// Player character controller with movement, ground detection, and camera settings.

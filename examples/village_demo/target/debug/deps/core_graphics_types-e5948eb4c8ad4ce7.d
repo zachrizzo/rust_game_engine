@@ -1,0 +1,9 @@
+/Users/zachrizzo/Desktop/programming/rust_game_engine/.claude/worktrees/confident-satoshi/examples/village_demo/target/debug/deps/core_graphics_types-e5948eb4c8ad4ce7.d: /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/lib.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/base.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/geometry.rs
+
+/Users/zachrizzo/Desktop/programming/rust_game_engine/.claude/worktrees/confident-satoshi/examples/village_demo/target/debug/deps/libcore_graphics_types-e5948eb4c8ad4ce7.rlib: /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/lib.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/base.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/geometry.rs
+
+/Users/zachrizzo/Desktop/programming/rust_game_engine/.claude/worktrees/confident-satoshi/examples/village_demo/target/debug/deps/libcore_graphics_types-e5948eb4c8ad4ce7.rmeta: /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/lib.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/base.rs /Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/geometry.rs
+
+/Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/lib.rs:
+/Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/base.rs:
+/Users/zachrizzo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/core-graphics-types-0.1.3/src/geometry.rs:

@@ -1,0 +1,1 @@
+/Users/zachrizzo/Desktop/programming/rust_game_engine/.claude/worktrees/confident-satoshi/examples/village_demo/target/debug/village_demo: /Users/zachrizzo/Desktop/programming/rust_game_engine/.claude/worktrees/confident-satoshi/examples/village_demo/src/main.rs
