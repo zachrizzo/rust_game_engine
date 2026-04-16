@@ -2,6 +2,7 @@
 
 use crate::component_cards::{card_frame, checkbox_row, label_row};
 use crate::theme;
+use crate::widgets::ui as forge_ui;
 use forge_ecs::{Entity, World};
 use forge_physics::SpawnPoint;
 
@@ -36,8 +37,7 @@ pub fn spawn_point_card_ui(
             let class_is_invalid = !sp.player_class.is_empty()
                 && !player_classes.iter().any(|n| n == &sp.player_class);
 
-            ui.horizontal(|ui| {
-                ui.label("Player Class");
+            forge_ui::labeled_row(ui, "Player Class", |ui| {
                 let selected_text = if sp.player_class.is_empty() {
                     "(Game Mode Default)".to_string()
                 } else {
@@ -66,16 +66,13 @@ pub fn spawn_point_card_ui(
             });
 
             if class_is_invalid {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Warning: player class '{}' not found",
-                            sp.player_class
-                        ))
-                        .color(theme::STATUS_WARNING)
-                        .small(),
-                    );
-                });
+                forge_ui::hint(
+                    ui,
+                    &format!(
+                        "Warning: player class '{}' not found",
+                        sp.player_class
+                    ),
+                );
             }
 
             changed

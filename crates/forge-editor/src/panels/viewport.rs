@@ -2,10 +2,13 @@
 
 use crate::play_mode::PlayMode;
 use crate::theme;
+use crate::widgets::ui::tooltip_with_shortcut;
 use forge_renderer::GizmoMode;
 
 fn toolbar_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let mut button = egui::Button::new(label).min_size(egui::vec2(74.0, 24.0));
+    let mut button = egui::Button::new(label)
+        .min_size(egui::vec2(74.0, 24.0))
+        .corner_radius(theme::CORNER_ROUNDING);
     if selected {
         button = button.fill(theme::ACCENT);
     }
@@ -76,31 +79,52 @@ impl ViewportPanel {
             let e_selected = self.gizmo_mode == GizmoMode::Rotate;
             let r_selected = self.gizmo_mode == GizmoMode::Scale;
 
-            ui.label("Tools");
-            if toolbar_button(ui, "Translate", w_selected)
-                .on_hover_text("Translate (W)")
-                .clicked()
+            ui.label(egui::RichText::new("Tools").color(theme::TEXT_SECONDARY));
+            if tooltip_with_shortcut(
+                toolbar_button(ui, "Translate", w_selected),
+                "Translate",
+                "W",
+            )
+            .clicked()
             {
                 self.gizmo_mode = GizmoMode::Translate;
             }
-            if toolbar_button(ui, "Rotate", e_selected)
-                .on_hover_text("Rotate (E)")
-                .clicked()
+            if tooltip_with_shortcut(
+                toolbar_button(ui, "Rotate", e_selected),
+                "Rotate",
+                "E",
+            )
+            .clicked()
             {
                 self.gizmo_mode = GizmoMode::Rotate;
             }
-            if toolbar_button(ui, "Scale", r_selected)
-                .on_hover_text("Scale (R)")
-                .clicked()
+            if tooltip_with_shortcut(
+                toolbar_button(ui, "Scale", r_selected),
+                "Scale",
+                "R",
+            )
+            .clicked()
             {
                 self.gizmo_mode = GizmoMode::Scale;
             }
 
             ui.separator();
-            if toolbar_button(ui, "Gizmos", self.show_gizmos).clicked() {
+            if tooltip_with_shortcut(
+                toolbar_button(ui, "Gizmos", self.show_gizmos),
+                "Toggle gizmo handles",
+                "",
+            )
+            .clicked()
+            {
                 self.show_gizmos = !self.show_gizmos;
             }
-            if toolbar_button(ui, "Grid", self.show_grid).clicked() {
+            if tooltip_with_shortcut(
+                toolbar_button(ui, "Grid", self.show_grid),
+                "Toggle ground grid",
+                "G",
+            )
+            .clicked()
+            {
                 self.show_grid = !self.show_grid;
             }
 
@@ -118,17 +142,43 @@ impl ViewportPanel {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_playing {
-                    if ui.button("Stop").clicked() {
+                    let stop_btn = egui::Button::new(
+                        egui::RichText::new("Stop")
+                            .color(egui::Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(theme::STATUS_ERROR)
+                    .corner_radius(theme::CORNER_ROUNDING)
+                    .min_size(egui::vec2(64.0, 24.0));
+                    if tooltip_with_shortcut(ui.add(stop_btn), "Stop Play mode", "Shift+F5")
+                        .clicked()
+                    {
                         self.play_requested = Some(false);
                     }
                     let pause_label = if self.is_paused { "Resume" } else { "Pause" };
-                    if ui.button(pause_label).clicked() {
+                    let pause_btn = egui::Button::new(pause_label)
+                        .corner_radius(theme::CORNER_ROUNDING)
+                        .min_size(egui::vec2(64.0, 24.0));
+                    if tooltip_with_shortcut(
+                        ui.add(pause_btn),
+                        if self.is_paused { "Resume simulation" } else { "Pause simulation" },
+                        "F6",
+                    )
+                    .clicked()
+                    {
                         self.pause_requested = true;
                     }
                 } else {
-                    let play_btn =
-                        egui::Button::new("Play").fill(theme::STATUS_SUCCESS.linear_multiply(0.5));
-                    if ui.add(play_btn).clicked() {
+                    // Bold accent Play button — white-on-green.
+                    let play_btn = egui::Button::new(
+                        egui::RichText::new("Play")
+                            .color(egui::Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(theme::STATUS_SUCCESS)
+                    .corner_radius(theme::CORNER_ROUNDING)
+                    .min_size(egui::vec2(64.0, 24.0));
+                    if tooltip_with_shortcut(ui.add(play_btn), "Start Play mode", "F5").clicked() {
                         self.play_requested = Some(true);
                     }
                 }
@@ -161,7 +211,8 @@ impl ViewportPanel {
             });
         }
 
-        // If we have an offscreen texture, display it; otherwise draw a placeholder.
+        // If we have an offscreen texture, display it; otherwise draw an
+        // empty-state placeholder.
         if let Some(tex_id) = self.texture_id {
             ui.painter().image(
                 tex_id,
@@ -170,13 +221,33 @@ impl ViewportPanel {
                 egui::Color32::WHITE,
             );
         } else {
+            // Empty-state style placeholder — icon on top, primary message,
+            // small hint underneath. Matches the look of `widgets::ui::empty_state`
+            // but rendered via `Painter` because this path only has a rect.
             ui.painter()
                 .rect_filled(rect, 0.0, theme::VIEWPORT_PLACEHOLDER_BG);
+
+            let center = rect.center();
+            let icon_pos = egui::pos2(center.x, center.y - 28.0);
             ui.painter().text(
-                rect.center(),
+                icon_pos,
+                egui::Align2::CENTER_CENTER,
+                "\u{1F39E}", // film-frames emoji as the viewport icon
+                egui::FontId::proportional(32.0),
+                theme::TEXT_DISABLED,
+            );
+            ui.painter().text(
+                egui::pos2(center.x, center.y + 4.0),
+                egui::Align2::CENTER_CENTER,
+                "Waiting for renderer",
+                egui::FontId::proportional(theme::FONT_BODY),
+                theme::TEXT_SECONDARY,
+            );
+            ui.painter().text(
+                egui::pos2(center.x, center.y + 24.0),
                 egui::Align2::CENTER_CENTER,
                 "Viewport preview will appear here",
-                egui::FontId::proportional(18.0),
+                egui::FontId::proportional(theme::FONT_CAPTION),
                 theme::TEXT_DISABLED,
             );
         }
@@ -210,7 +281,7 @@ impl ViewportPanel {
             );
         }
 
-        // FPS overlay in top-right corner
+        // FPS overlay in top-right corner — FONT_CAPTION / VIEWPORT_HINT_TEXT.
         if rect.width() > 100.0 {
             let fps_text = format!("{:.0} FPS", self.display_fps);
             let fps_pos = rect.right_top() + egui::vec2(-8.0, 8.0);
@@ -218,17 +289,18 @@ impl ViewportPanel {
                 fps_pos,
                 egui::Align2::RIGHT_TOP,
                 &fps_text,
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(theme::FONT_CAPTION),
                 theme::VIEWPORT_HINT_TEXT,
             );
         }
 
+        // Controls hint overlay in bottom-left — VIEWPORT_HINT_TEXT / FONT_CAPTION.
         if rect.width() > 240.0 && rect.height() > 120.0 {
             ui.painter().text(
                 rect.left_bottom() + egui::vec2(10.0, -10.0),
                 egui::Align2::LEFT_BOTTOM,
-                "RMB Look | WASD Move | F Focus",
-                egui::FontId::proportional(11.0),
+                "RMB Look  |  WASD Move  |  F Focus",
+                egui::FontId::proportional(theme::FONT_CAPTION),
                 theme::VIEWPORT_HINT_TEXT,
             );
         }

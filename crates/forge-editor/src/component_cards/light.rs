@@ -4,6 +4,7 @@ use crate::component_cards::{
     card_frame, checkbox_row, color_row, drag_value_row, light_common_rows, slider_row,
 };
 use crate::theme::COMP_LIGHT;
+use crate::widgets::ui as forge_ui;
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
 use forge_renderer::{DirectionalLight, PointLight, SpotLight};
@@ -92,9 +93,10 @@ pub fn directional_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: E
             changed |= color_row(ui, "Color", &mut color);
             changed |= drag_value_row(ui, "Intensity", &mut intensity, 0.01, None, None);
             changed |= checkbox_row(ui, "Shadows", &mut shadows);
-            ui.separator();
-            ui.label("Sun Position");
-            ui.small(
+            forge_ui::divider(ui);
+            forge_ui::section_header(ui, "Sun Position", Some("\u{2600}"));
+            forge_ui::hint(
+                ui,
                 "Directional lights use rotation for sky placement. \
                  Position only moves the editor handle.",
             );

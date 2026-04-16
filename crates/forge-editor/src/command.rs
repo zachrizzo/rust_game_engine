@@ -163,12 +163,24 @@ impl EditorCommand for TransformCommand {
     fn execute(&mut self, world: &mut World) {
         if let Some(t) = world.get_mut::<Transform>(self.entity) {
             *t = self.new_transform;
+        } else {
+            tracing::warn!(
+                entity = ?self.entity,
+                desc = %self.desc,
+                "TransformCommand::execute — entity missing or lacks Transform; skipping"
+            );
         }
     }
 
     fn undo(&mut self, world: &mut World) {
         if let Some(t) = world.get_mut::<Transform>(self.entity) {
             *t = self.old_transform;
+        } else {
+            tracing::warn!(
+                entity = ?self.entity,
+                desc = %self.desc,
+                "TransformCommand::undo — entity missing or lacks Transform; skipping"
+            );
         }
     }
 }

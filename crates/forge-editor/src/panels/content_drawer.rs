@@ -10,6 +10,7 @@ use crate::theme::{
     ACCENT, ACCENT_ACTIVE, BG_CARD, BG_HOVER, BORDER, CARD_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::widgets::material_editor::{self, MaterialEditorAction, MaterialEditorState};
+use crate::widgets::ui as ui_helpers;
 
 // ---------------------------------------------------------------------------
 // Asset type
@@ -60,6 +61,20 @@ impl AssetType {
             Self::Script => "Script",
             Self::Sound => "Sound",
             Self::Unknown => "File",
+        }
+    }
+
+    /// Short uppercase tag used on asset-tile badges (≤ 4 chars).
+    pub fn short_tag(&self) -> &'static str {
+        match self {
+            Self::Directory => "DIR",
+            Self::Scene => "SCENE",
+            Self::Material => "MAT",
+            Self::Texture => "TEX",
+            Self::Mesh => "MESH",
+            Self::Script => "SCPT",
+            Self::Sound => "SND",
+            Self::Unknown => "FILE",
         }
     }
 
@@ -659,18 +674,13 @@ impl ContentDrawer {
             crate::panels::helpers::panel_title(ui, "Content Browser", 13.0);
             ui.separator();
 
-            let import_btn = egui::Button::new(
-                egui::RichText::new("  Import  ")
-                    .color(TEXT_PRIMARY)
-                    .size(11.0),
-            )
-            .fill(ACCENT_ACTIVE)
-            .corner_radius(crate::theme::CORNER_RADIUS);
-            if ui
-                .add(import_btn)
-                .on_hover_text("Import files from disk into the current folder")
-                .clicked()
-            {
+            let import_resp = ui_helpers::primary_button(ui, "+ Import");
+            let import_resp = ui_helpers::tooltip_with_shortcut(
+                import_resp,
+                "Import files from disk into the current folder",
+                "",
+            );
+            if import_resp.clicked() {
                 self.import_files();
             }
 
@@ -681,11 +691,13 @@ impl ContentDrawer {
             )
             .fill(BG_CARD)
             .corner_radius(crate::theme::CORNER_RADIUS);
-            if ui
-                .add(folder_btn)
-                .on_hover_text("Create a new folder here")
-                .clicked()
-            {
+            let folder_resp = ui.add(folder_btn);
+            let folder_resp = ui_helpers::tooltip_with_shortcut(
+                folder_resp,
+                "Create a new folder here",
+                "",
+            );
+            if folder_resp.clicked() {
                 self.creating_folder = true;
                 self.new_folder_name = "NewFolder".to_string();
             }
@@ -711,10 +723,14 @@ impl ContentDrawer {
                 if ui.small_button(view_label).clicked() {
                     self.grid_view = !self.grid_view;
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_filter)
-                        .hint_text("Search assets...")
-                        .desired_width(160.0),
+                // Reserve a fixed-width slot for the search box so it sits
+                // nicely next to the view-toggle in the right-to-left layout.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(200.0, ui.available_height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui_helpers::search_box(ui, &mut self.search_filter, "Search assets...");
+                    },
                 );
             });
         });
@@ -919,13 +935,18 @@ impl ContentDrawer {
         }
 
         let mut navigate_to: Option<PathBuf> = None;
+        let crumb_count = crumbs.len();
         ui.horizontal(|ui| {
             for (i, (label, path)) in crumbs.iter().enumerate() {
                 if i > 0 {
-                    ui.colored_label(TEXT_SECONDARY, "/");
+                    ui_helpers::hint(ui, "›");
                 }
+                // The last crumb is the current folder — show it in the
+                // primary color so the user's location stands out.
+                let is_last = i + 1 == crumb_count;
+                let color = if is_last { TEXT_PRIMARY } else { TEXT_SECONDARY };
                 let crumb =
-                    egui::Label::new(egui::RichText::new(label).size(11.0).color(TEXT_SECONDARY))
+                    egui::Label::new(egui::RichText::new(label).size(11.0).color(color))
                         .sense(egui::Sense::click());
                 if ui.add(crumb).clicked() {
                     navigate_to = Some(path.clone());
@@ -985,7 +1006,12 @@ impl ContentDrawer {
                     .collect();
 
                 if filtered.is_empty() {
-                    ui.colored_label(TEXT_SECONDARY, "(empty directory)");
+                    ui_helpers::empty_state(
+                        ui,
+                        "\u{1F4C1}",
+                        "No assets here",
+                        Some("Drop files into the assets/ folder"),
+                    );
                     return;
                 }
 
@@ -1026,16 +1052,14 @@ impl ContentDrawer {
                             );
 
                             // Card background.
-                            let bg = if response.hovered() {
-                                BG_HOVER
-                            } else {
-                                BG_CARD
-                            };
                             ui.painter().rect_filled(
                                 rect,
                                 egui::CornerRadius::same(CARD_RADIUS),
-                                bg,
+                                BG_CARD,
                             );
+
+                            // Subtle hover highlight on top of the base card.
+                            ui_helpers::paint_hover_background(ui, &response);
 
                             // Selection border.
                             if is_selected {
@@ -1056,6 +1080,26 @@ impl ContentDrawer {
                                 egui::FontId::proportional(28.0),
                                 entry.asset_type.color(),
                             );
+
+                            // Asset-type badge in the top-left corner (skipped
+                            // for directories — the folder icon already speaks
+                            // for itself).
+                            if !entry.is_directory {
+                                let badge_rect = egui::Rect::from_min_size(
+                                    rect.min + egui::vec2(4.0, 4.0),
+                                    egui::vec2(card_w - 8.0, 16.0),
+                                );
+                                let mut badge_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(badge_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::TOP)),
+                                );
+                                ui_helpers::badge(
+                                    &mut badge_ui,
+                                    entry.asset_type.short_tag(),
+                                    entry.asset_type.color(),
+                                );
+                            }
 
                             // Name — or rename TextEdit.
                             if is_renaming {
@@ -1172,6 +1216,22 @@ impl ContentDrawer {
                     delete_path = self.selected_path.clone();
                 }
 
+                let any_visible = self.entries.iter().any(|e| {
+                    let name_ok = filter_lower.is_empty()
+                        || e.name.to_lowercase().contains(&filter_lower);
+                    let type_ok = e.is_directory || type_filter.matches_asset_type(e.asset_type);
+                    name_ok && type_ok
+                });
+                if !any_visible {
+                    ui_helpers::empty_state(
+                        ui,
+                        "\u{1F4C1}",
+                        "No assets here",
+                        Some("Drop files into the assets/ folder"),
+                    );
+                    return;
+                }
+
                 for (i, entry) in self.entries.iter().enumerate() {
                     if !filter_lower.is_empty()
                         && !entry.name.to_lowercase().contains(&filter_lower)
@@ -1213,23 +1273,31 @@ impl ContentDrawer {
                         }
                         r.inner
                     } else {
-                        let label_text = format!(
-                            "{}  {}  {}",
-                            entry.asset_type.icon(),
-                            entry.asset_type.label(),
-                            entry.name
-                        );
-                        let text_color = if is_selected {
-                            TEXT_PRIMARY
-                        } else {
-                            TEXT_SECONDARY
-                        };
-                        ui.selectable_label(
-                            is_selected,
-                            egui::RichText::new(&label_text)
-                                .color(text_color)
-                                .size(11.0),
-                        )
+                        let row = ui.horizontal(|ui| {
+                            ui.colored_label(entry.asset_type.color(), entry.asset_type.icon());
+                            if !entry.is_directory {
+                                ui_helpers::badge(
+                                    ui,
+                                    entry.asset_type.short_tag(),
+                                    entry.asset_type.color(),
+                                );
+                            }
+                            let text_color = if is_selected {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            ui.selectable_label(
+                                is_selected,
+                                egui::RichText::new(&entry.name)
+                                    .color(text_color)
+                                    .size(11.0),
+                            )
+                        });
+                        // Subtle hover highlight across the full row, not just
+                        // the selectable_label.
+                        ui_helpers::paint_hover_background(ui, &row.response);
+                        row.inner
                     };
 
                     if resp.clicked() {
@@ -1296,8 +1364,14 @@ impl ContentDrawer {
         duplicate_path: &mut Option<PathBuf>,
         delete_path: &mut Option<PathBuf>,
     ) {
-        ui.set_min_width(150.0);
-        if ui.button(open_label).clicked() {
+        ui.set_min_width(160.0);
+        let open_resp = ui.button(open_label);
+        let open_resp = ui_helpers::tooltip_with_shortcut(
+            open_resp,
+            "Open the selected asset",
+            "Double-click",
+        );
+        if open_resp.clicked() {
             if entry_is_directory {
                 *navigate_to = Some(entry_path.to_path_buf());
             } else {
@@ -1312,21 +1386,41 @@ impl ContentDrawer {
             }
             ui.separator();
         }
-        if ui.button("Rename  (F2)").clicked() {
+        let rename_resp = ui.button("Rename");
+        let rename_resp =
+            ui_helpers::tooltip_with_shortcut(rename_resp, "Rename this asset", "F2");
+        if rename_resp.clicked() {
             *start_rename = Some(entry_index);
             ui.close();
         }
-        if !entry_is_directory && ui.button("Duplicate").clicked() {
-            *duplicate_path = Some(entry_path.to_path_buf());
-            ui.close();
+        if !entry_is_directory {
+            let dup_resp = ui.button("Duplicate");
+            let dup_resp = ui_helpers::tooltip_with_shortcut(
+                dup_resp,
+                "Create a copy alongside the original",
+                "",
+            );
+            if dup_resp.clicked() {
+                *duplicate_path = Some(entry_path.to_path_buf());
+                ui.close();
+            }
         }
-        ui.separator();
-        if crate::panels::helpers::danger_button(ui, "Delete  (Del)") {
+        ui_helpers::divider(ui);
+        if crate::panels::helpers::danger_button(ui, "Delete") {
             *delete_path = Some(entry_path.to_path_buf());
             ui.close();
         }
-        ui.separator();
-        if ui.button("Copy Path").clicked() {
+        // Danger buttons don't return a Response, so attach the shortcut hint
+        // via a dedicated caption row underneath.
+        ui_helpers::hint(ui, "Del");
+        ui_helpers::divider(ui);
+        let copy_resp = ui.button("Copy Path");
+        let copy_resp = ui_helpers::tooltip_with_shortcut(
+            copy_resp,
+            "Copy the absolute path to the clipboard",
+            "",
+        );
+        if copy_resp.clicked() {
             ui.ctx().copy_text(entry_path.display().to_string());
             ui.close();
         }

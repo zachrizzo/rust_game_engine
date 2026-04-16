@@ -1,6 +1,7 @@
 pub mod material_editor;
 pub mod material_picker;
 pub mod mesh_picker;
+pub mod ui;
 pub use material_picker::{MaterialEntry, material_id_picker, material_picker};
 
 // ---------------------------------------------------------------------------

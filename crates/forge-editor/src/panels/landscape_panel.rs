@@ -2,10 +2,10 @@
 
 use crate::panels::helpers::{
     apply_deferred_delete, labeled_color_row, labeled_drag_row, labeled_slider_row,
-    range_drag_row, selectable_enum_combo, themed_collapsing_header,
+    range_drag_row, selectable_enum_combo,
 };
-use crate::theme;
 use crate::widgets::material_picker::{MaterialEntry, material_id_picker};
+use crate::widgets::ui;
 use forge_terrain::voxel::config::{BiomeConfig, MeshingMode, OreConfig};
 use forge_terrain::voxel::tree::{TreeConfig, TreeSpecies};
 use forge_terrain::{VoxelMaterialId, VoxelWorldSettings};
@@ -102,19 +102,20 @@ impl LandscapePanel {
 
     /// Render the landscape panel UI.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        ui::panel_title(ui, "Landscape");
+        ui::hint(
+            ui,
+            "Sculpt voxel terrain, tune generation parameters, and manage biomes, ores, and materials.",
+        );
+        ui.add_space(4.0);
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.tool_selection(ui);
-            ui.add_space(4.0);
             self.brush_settings(ui);
-            ui.add_space(4.0);
             self.terrain_generation(ui);
-            ui.add_space(4.0);
             self.biomes_section(ui);
-            ui.add_space(4.0);
             self.ores_section(ui);
-            ui.add_space(4.0);
             self.materials_section(ui);
-            ui.add_space(4.0);
             self.voxel_physics_section(ui);
         });
     }
@@ -129,80 +130,100 @@ impl LandscapePanel {
     // ── Tool Selection ──────────────────────────────────────────────
 
     fn tool_selection(&mut self, ui: &mut egui::Ui) {
-        crate::panels::helpers::panel_title(ui, "Sculpt Tools", 12.0);
-        ui.add_space(2.0);
-
-        ui.horizontal_wrapped(|ui| {
-            for tool in SculptTool::all() {
-                let is_active = self.active_tool == *tool;
-                if crate::panels::helpers::active_toggle_button(
-                    ui,
-                    tool.label(),
-                    is_active,
-                    egui::vec2(0.0, 0.0),
-                    None,
-                ) {
-                    self.active_tool = *tool;
-                }
-            }
-        });
+        ui::persisted_collapsing(
+            ui,
+            "landscape_tools",
+            "Sculpt Tools",
+            Some("\u{1F58C}"),
+            true,
+            |ui| {
+                ui::hint(ui, "Choose a brush to modify terrain in the viewport.");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for tool in SculptTool::all() {
+                        let is_active = self.active_tool == *tool;
+                        if crate::panels::helpers::active_toggle_button(
+                            ui,
+                            tool.label(),
+                            is_active,
+                            egui::vec2(0.0, 0.0),
+                            None,
+                        ) {
+                            self.active_tool = *tool;
+                        }
+                    }
+                });
+            },
+        );
     }
 
     // ── Brush Settings ──────────────────────────────────────────────
 
     fn brush_settings(&mut self, ui: &mut egui::Ui) {
-        crate::panels::helpers::panel_title(ui, "Brush Settings", 12.0);
-        ui.add_space(2.0);
-
-        labeled_slider_row(ui, "Size", egui::Slider::new(&mut self.brush_size, 1.0..=50.0));
-        labeled_slider_row(
+        ui::persisted_collapsing(
             ui,
-            "Strength",
-            egui::Slider::new(&mut self.brush_strength, 0.01..=1.0),
-        );
+            "landscape_brush",
+            "Brush Settings",
+            Some("\u{1F3A8}"),
+            true,
+            |ui| {
+                ui::labeled_row(ui, "Size", |ui| {
+                    ui.add(egui::Slider::new(&mut self.brush_size, 1.0..=50.0))
+                });
+                ui::labeled_row(ui, "Strength", |ui| {
+                    ui.add(egui::Slider::new(&mut self.brush_strength, 0.01..=1.0))
+                });
 
-        // Paint material selector — shown when the Paint tool is active.
-        if self.active_tool == SculptTool::Paint && !self.settings.materials.is_empty() {
-            ui.add_space(4.0);
-            crate::panels::helpers::panel_title(ui, "Paint Material", 12.0);
+                // Paint material selector — shown when the Paint tool is active.
+                if self.active_tool == SculptTool::Paint && !self.settings.materials.is_empty() {
+                    ui::divider(ui);
+                    ui::section_header(ui, "Paint Material", Some("\u{1F58C}"));
 
-            let mat_entries = self.material_entries();
+                    let mat_entries = self.material_entries();
 
-            // Convert index-based selection to id-based for the picker.
-            let mut current_id = self
-                .settings
-                .materials
-                .get(self.paint_material_index)
-                .map(|m| m.id.0)
-                .unwrap_or(0);
+                    // Convert index-based selection to id-based for the picker.
+                    let mut current_id = self
+                        .settings
+                        .materials
+                        .get(self.paint_material_index)
+                        .map(|m| m.id.0)
+                        .unwrap_or(0);
 
-            if material_id_picker(
-                ui,
-                "landscape_paint_material",
-                &mut current_id,
-                &mat_entries,
-            ) {
-                // Map the selected id back to an index.
-                if let Some(idx) = self
-                    .settings
-                    .materials
-                    .iter()
-                    .position(|m| m.id.0 == current_id)
-                {
-                    self.paint_material_index = idx;
+                    if material_id_picker(
+                        ui,
+                        "landscape_paint_material",
+                        &mut current_id,
+                        &mat_entries,
+                    ) {
+                        // Map the selected id back to an index.
+                        if let Some(idx) = self
+                            .settings
+                            .materials
+                            .iter()
+                            .position(|m| m.id.0 == current_id)
+                        {
+                            self.paint_material_index = idx;
+                        }
+                    }
                 }
-            }
-        }
+            },
+        );
     }
 
     // ── Terrain Generation ──────────────────────────────────────────
 
     fn terrain_generation(&mut self, ui: &mut egui::Ui) {
-        themed_collapsing_header("Terrain Generation")
-            .default_open(false)
-            .show(ui, |ui| {
+        ui::persisted_collapsing(
+            ui,
+            "landscape_terrain_generation",
+            "Terrain Generation",
+            Some("\u{1F30D}"),
+            false,
+            |ui| {
                 // ── Voxel Settings ──────────────────────────────────────
-                ui.label("Voxel Settings");
+                ui::section_header(ui, "Voxel World", Some("\u{1F9CA}"));
+                ui::hint(ui, "Controls chunk size, meshing style, and streaming radius.");
+                ui.add_space(2.0);
                 selectable_enum_combo(
                     ui,
                     "Meshing",
@@ -213,152 +234,162 @@ impl LandscapePanel {
                         (MeshingMode::MarchingCubes, "Marching Cubes"),
                     ],
                 );
-                labeled_slider_row(
-                    ui,
-                    "Smoothness",
-                    egui::Slider::new(&mut self.settings.smoothness, 0.0..=1.0),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Render Radius",
-                    egui::DragValue::new(&mut self.settings.chunk_load_radius)
-                        .range(0..=32)
-                        .suffix(" chunks"),
-                );
-                labeled_slider_row(
-                    ui,
-                    "Voxel Size",
-                    egui::Slider::new(&mut self.settings.voxel_size, 0.1..=2.0),
-                );
+                ui::labeled_row(ui, "Smoothness", |ui| {
+                    ui.add(egui::Slider::new(&mut self.settings.smoothness, 0.0..=1.0))
+                });
+                ui::labeled_row(ui, "Render Radius", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.chunk_load_radius)
+                            .range(0..=32)
+                            .suffix(" chunks"),
+                    )
+                });
+                ui::labeled_row(ui, "Voxel Size", |ui| {
+                    ui.add(egui::Slider::new(&mut self.settings.voxel_size, 0.1..=2.0))
+                });
 
-                ui.separator();
+                ui::divider(ui);
 
                 // ── Generation Parameters ───────────────────────────────
-                ui.label("Generation");
+                ui::section_header(ui, "Generation", Some("\u{2699}"));
+                ui::hint(ui, "Noise parameters for heightmap and caves.");
+                ui.add_space(2.0);
+                ui::labeled_row(ui, "Seed", |ui| {
+                    ui.horizontal(|ui| {
+                        let mut seed_i64 = self.settings.world_gen.seed as i64;
+                        if ui
+                            .add(egui::DragValue::new(&mut seed_i64).speed(1.0))
+                            .changed()
+                        {
+                            self.settings.world_gen.seed = seed_i64.max(0) as u64;
+                        }
+                        if ui::ghost_button(ui, "Random").clicked() {
+                            self.settings.world_gen.seed = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|duration| duration.as_nanos() as u64)
+                                .unwrap_or(42);
+                        }
+                    })
+                    .response
+                });
+                ui::labeled_row(ui, "Sea Level", |ui| {
+                    ui.add(egui::DragValue::new(&mut self.settings.world_gen.sea_level))
+                });
+                ui::labeled_row(ui, "Base Height", |ui| {
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.base_height,
+                        0..=256,
+                    ))
+                });
+                ui::labeled_row(ui, "Height Amplitude", |ui| {
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.height_amplitude,
+                        0..=128,
+                    ))
+                });
+                ui::labeled_row(ui, "Terrain Frequency", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_frequency)
+                            .speed(0.001)
+                            .range(0.001..=1.0),
+                    )
+                });
+                ui::labeled_row(ui, "Terrain Octaves", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_octaves)
+                            .range(1..=12),
+                    )
+                });
+                ui::labeled_row(ui, "Lacunarity", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_lacunarity)
+                            .speed(0.05)
+                            .range(1.0..=6.0),
+                    )
+                });
+                ui::labeled_row(ui, "Persistence", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.terrain_persistence)
+                            .speed(0.01)
+                            .range(0.0..=1.0),
+                    )
+                });
+                ui::labeled_row(ui, "Cave Frequency", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.world_gen.cave_frequency)
+                            .speed(0.001)
+                            .range(0.0..=1.0),
+                    )
+                });
+                ui::labeled_row(ui, "Cave Threshold", |ui| {
+                    ui.add(egui::Slider::new(
+                        &mut self.settings.world_gen.cave_threshold,
+                        0.0..=1.0,
+                    ))
+                });
+
+                ui.add_space(6.0);
+
+                // ── Derived Info ────────────────────────────────────────
+                ui::persisted_collapsing(
+                    ui,
+                    "landscape_derived_info",
+                    "Derived Info",
+                    Some("\u{1F4CA}"),
+                    false,
+                    |ui| {
+                        ui::labeled_row(ui, "Chunk Span", |ui| {
+                            ui.label(format!("{:.1} units", 16.0))
+                        });
+                        ui::labeled_row(ui, "Chunk Res", |ui| {
+                            ui.label(format!("{} samples", self.settings.chunk_resolution()))
+                        });
+                        ui::labeled_row(ui, "Voxel Scale", |ui| {
+                            ui.label(format!("{:.3}", self.settings.effective_voxel_scale()))
+                        });
+                        ui::labeled_row(ui, "Vertical Chunks", |ui| {
+                            ui.label(format!("{}", self.settings.vertical_chunk_count()))
+                        });
+                        ui::labeled_row(ui, "Est. Chunk Count", |ui| {
+                            ui.label(format!("{}", self.settings.estimated_chunk_count()))
+                        });
+                    },
+                );
+
+                ui.add_space(6.0);
+
+                // Generate button
                 ui.horizontal(|ui| {
-                    ui.label("Seed");
-                    let mut seed_i64 = self.settings.world_gen.seed as i64;
-                    if ui
-                        .add(egui::DragValue::new(&mut seed_i64).speed(1.0))
-                        .changed()
-                    {
-                        self.settings.world_gen.seed = seed_i64.max(0) as u64;
-                    }
-                    if ui.button("Random").clicked() {
-                        self.settings.world_gen.seed = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|duration| duration.as_nanos() as u64)
-                            .unwrap_or(42);
+                    let btn = ui::primary_button(ui, "Generate Terrain");
+                    if btn.clicked() {
+                        self.generate_requested = true;
                     }
                 });
-                labeled_drag_row(
-                    ui,
-                    "Sea Level",
-                    egui::DragValue::new(&mut self.settings.world_gen.sea_level),
-                );
-                labeled_slider_row(
-                    ui,
-                    "Base Height",
-                    egui::Slider::new(&mut self.settings.world_gen.base_height, 0..=256),
-                );
-                labeled_slider_row(
-                    ui,
-                    "Height Amplitude",
-                    egui::Slider::new(&mut self.settings.world_gen.height_amplitude, 0..=128),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Terrain Frequency",
-                    egui::DragValue::new(&mut self.settings.world_gen.terrain_frequency)
-                        .speed(0.001)
-                        .range(0.001..=1.0),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Terrain Octaves",
-                    egui::DragValue::new(&mut self.settings.world_gen.terrain_octaves)
-                        .range(1..=12),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Lacunarity",
-                    egui::DragValue::new(&mut self.settings.world_gen.terrain_lacunarity)
-                        .speed(0.05)
-                        .range(1.0..=6.0),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Persistence",
-                    egui::DragValue::new(&mut self.settings.world_gen.terrain_persistence)
-                        .speed(0.01)
-                        .range(0.0..=1.0),
-                );
-                labeled_drag_row(
-                    ui,
-                    "Cave Frequency",
-                    egui::DragValue::new(&mut self.settings.world_gen.cave_frequency)
-                        .speed(0.001)
-                        .range(0.0..=1.0),
-                );
-                labeled_slider_row(
-                    ui,
-                    "Cave Threshold",
-                    egui::Slider::new(&mut self.settings.world_gen.cave_threshold, 0.0..=1.0),
-                );
-
-            ui.add_space(8.0);
-
-            // ── Derived Info ────────────────────────────────────────
-            egui::CollapsingHeader::new("Derived Info")
-                .id_salt("landscape_derived_info")
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.label(format!("Chunk Span: {:.1} units", 16.0));
-                    ui.label(format!(
-                        "Chunk Resolution: {} samples",
-                        self.settings.chunk_resolution()
-                    ));
-                    ui.label(format!(
-                        "Effective Voxel Size: {:.3}",
-                        self.settings.effective_voxel_scale()
-                    ));
-                    ui.label(format!(
-                        "Vertical Chunks: {}",
-                        self.settings.vertical_chunk_count()
-                    ));
-                    ui.label(format!(
-                        "Estimated Chunk Count: {}",
-                        self.settings.estimated_chunk_count()
-                    ));
-                });
-
-            ui.add_space(8.0);
-
-            // Generate button
-            let button = egui::Button::new(
-                egui::RichText::new("Generate Terrain").color(theme::TEXT_PRIMARY),
-            )
-            .fill(theme::ACCENT);
-
-            if ui.add_sized([ui.available_width(), 28.0], button).clicked() {
-                self.generate_requested = true;
-            }
-        });
+            },
+        );
     }
 
     // ── Biomes ──────────────────────────────────────────────────────
 
     fn biomes_section(&mut self, ui: &mut egui::Ui) {
-        themed_collapsing_header("Biomes")
-            .id_salt("landscape_biomes")
-            .default_open(false)
-            .show(ui, |ui| {
+        ui::persisted_collapsing(
+            ui,
+            "landscape_biomes",
+            "Biomes",
+            Some("\u{1F332}"),
+            false,
+            |ui| {
                 let mat_entries = self.material_entries();
+
+                if self.settings.world_gen.biomes.is_empty() {
+                    ui::hint(ui, "No biomes defined. Add one to vary terrain.");
+                    ui.add_space(4.0);
+                }
 
                 let mut delete_index = None;
                 for (index, biome) in self.settings.world_gen.biomes.iter_mut().enumerate() {
                     ui.push_id(("landscape_biome", index), |ui| {
-                        egui::CollapsingHeader::new(format!(
+                        let title = format!(
                             "Biome {}: {}",
                             index + 1,
                             if biome.name.is_empty() {
@@ -366,168 +397,168 @@ impl LandscapePanel {
                             } else {
                                 &biome.name
                             }
-                        ))
-                        .id_salt(("landscape_biome_header", index))
-                        .default_open(index == 0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Name");
-                                ui.text_edit_singleline(&mut biome.name);
-                            });
-                            ui.label("Surface Material");
-                            material_id_picker(
-                                ui,
-                                &format!("landscape_biome_{}_surface", index),
-                                &mut biome.surface_material,
-                                &mat_entries,
-                            );
-                            ui.label("Sub Surface Material");
-                            material_id_picker(
-                                ui,
-                                &format!("landscape_biome_{}_sub_surface", index),
-                                &mut biome.sub_surface_material,
-                                &mat_entries,
-                            );
-                            labeled_slider_row(
-                                ui,
-                                "Tree Density",
-                                egui::Slider::new(&mut biome.tree_density, 0.0..=1.0),
-                            );
-
-                            // ── Tree Settings ───────────────────────────
-                            egui::CollapsingHeader::new("Tree Settings")
-                                .id_salt(("landscape_tree_settings", index))
-                                .default_open(false)
-                                .show(ui, |ui| {
-                                    let tree_config =
-                                        biome.tree_config.get_or_insert_with(TreeConfig::default);
-
-                                    // Species dropdown
-                                    selectable_enum_combo(
+                        );
+                        ui::persisted_collapsing(
+                            ui,
+                            ("landscape_biome_header", index),
+                            &title,
+                            Some("\u{1F33F}"),
+                            index == 0,
+                            |ui| {
+                                ui::labeled_row(ui, "Name", |ui| {
+                                    ui.text_edit_singleline(&mut biome.name)
+                                });
+                                ui::labeled_row(ui, "Surface Mat", |ui| {
+                                    material_id_picker(
                                         ui,
-                                        "Species",
-                                        &format!("landscape_tree_species_{}", index),
-                                        &mut tree_config.species,
-                                        &[
-                                            (TreeSpecies::Oak, "Oak"),
-                                            (TreeSpecies::Pine, "Pine"),
-                                            (TreeSpecies::Birch, "Birch"),
-                                            (TreeSpecies::Willow, "Willow"),
-                                            (TreeSpecies::Custom, "Custom"),
-                                        ],
+                                        &format!("landscape_biome_{}_surface", index),
+                                        &mut biome.surface_material,
+                                        &mat_entries,
                                     );
-
-                                    // Trunk sliders
-                                    range_drag_row(
+                                    ui.label("")
+                                });
+                                ui::labeled_row(ui, "Sub-Surface Mat", |ui| {
+                                    material_id_picker(
                                         ui,
-                                        "Trunk Height",
-                                        &mut tree_config.trunk_height,
-                                        0.1,
-                                        None,
+                                        &format!("landscape_biome_{}_sub_surface", index),
+                                        &mut biome.sub_surface_material,
+                                        &mat_entries,
                                     );
-                                    labeled_slider_row(
-                                        ui,
-                                        "Trunk Base Radius",
-                                        egui::Slider::new(
-                                            &mut tree_config.trunk_base_radius,
-                                            0.1..=2.0,
-                                        ),
-                                    );
-                                    labeled_slider_row(
-                                        ui,
-                                        "Root Flare",
-                                        egui::Slider::new(
-                                            &mut tree_config.root_flare_radius,
-                                            0.0..=1.0,
-                                        ),
-                                    );
-
-                                    // Branch sliders
-                                    ui.horizontal(|ui| {
-                                        ui.label("Branch Count");
-                                        ui.add(
-                                            egui::DragValue::new(
-                                                &mut tree_config.primary_branch_count[0],
-                                            )
-                                            .prefix("min: "),
-                                        );
-                                        ui.add(
-                                            egui::DragValue::new(
-                                                &mut tree_config.primary_branch_count[1],
-                                            )
-                                            .prefix("max: "),
-                                        );
-                                    });
-                                    range_drag_row(
-                                        ui,
-                                        "Branch Angle",
-                                        &mut tree_config.branch_angle,
-                                        1.0,
-                                        Some("\u{00b0}"),
-                                    );
-                                    range_drag_row(
-                                        ui,
-                                        "Branch Length",
-                                        &mut tree_config.branch_length,
-                                        0.1,
-                                        None,
-                                    );
-                                    labeled_slider_row(
-                                        ui,
-                                        "Max Branch Depth",
-                                        egui::Slider::new(
-                                            &mut tree_config.max_branch_depth,
-                                            0..=4,
-                                        ),
-                                    );
-
-                                    // Leaf sliders
-                                    labeled_slider_row(
-                                        ui,
-                                        "Leaf Cluster Radius",
-                                        egui::Slider::new(
-                                            &mut tree_config.leaf_cluster_radius,
-                                            0.1..=4.0,
-                                        ),
-                                    );
-                                    labeled_slider_row(
-                                        ui,
-                                        "Leaf Voxel Scale",
-                                        egui::Slider::new(
-                                            &mut tree_config.leaf_voxel_scale,
-                                            0.1..=1.0,
-                                        ),
-                                    );
-                                    range_drag_row(
-                                        ui,
-                                        "Scale Range",
-                                        &mut tree_config.scale_range,
-                                        0.05,
-                                        None,
-                                    );
+                                    ui.label("")
+                                });
+                                ui::labeled_row(ui, "Tree Density", |ui| {
+                                    ui.add(egui::Slider::new(&mut biome.tree_density, 0.0..=1.0))
                                 });
 
-                            labeled_slider_row(
-                                ui,
-                                "Min Height",
-                                egui::Slider::new(&mut biome.min_height, 0.0..=1.0),
-                            );
-                            labeled_slider_row(
-                                ui,
-                                "Max Height",
-                                egui::Slider::new(&mut biome.max_height, 0.0..=1.0),
-                            );
-                            if crate::panels::helpers::danger_button(ui, "Delete Biome") {
-                                delete_index = Some(index);
-                            }
-                        });
+                                // ── Tree Settings ───────────────────────────
+                                ui::persisted_collapsing(
+                                    ui,
+                                    ("landscape_tree_settings", index),
+                                    "Tree Settings",
+                                    Some("\u{1F333}"),
+                                    false,
+                                    |ui| {
+                                        let tree_config = biome
+                                            .tree_config
+                                            .get_or_insert_with(TreeConfig::default);
+
+                                        // Species dropdown
+                                        selectable_enum_combo(
+                                            ui,
+                                            "Species",
+                                            &format!("landscape_tree_species_{}", index),
+                                            &mut tree_config.species,
+                                            &[
+                                                (TreeSpecies::Oak, "Oak"),
+                                                (TreeSpecies::Pine, "Pine"),
+                                                (TreeSpecies::Birch, "Birch"),
+                                                (TreeSpecies::Willow, "Willow"),
+                                                (TreeSpecies::Custom, "Custom"),
+                                            ],
+                                        );
+
+                                        // Trunk sliders
+                                        range_drag_row(
+                                            ui,
+                                            "Trunk Height",
+                                            &mut tree_config.trunk_height,
+                                            0.1,
+                                            None,
+                                        );
+                                        ui::labeled_row(ui, "Trunk Radius", |ui| {
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.trunk_base_radius,
+                                                0.1..=2.0,
+                                            ))
+                                        });
+                                        ui::labeled_row(ui, "Root Flare", |ui| {
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.root_flare_radius,
+                                                0.0..=1.0,
+                                            ))
+                                        });
+
+                                        // Branch sliders
+                                        ui::labeled_row(ui, "Branch Count", |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut tree_config.primary_branch_count[0],
+                                                    )
+                                                    .prefix("min: "),
+                                                );
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut tree_config.primary_branch_count[1],
+                                                    )
+                                                    .prefix("max: "),
+                                                );
+                                            })
+                                            .response
+                                        });
+                                        range_drag_row(
+                                            ui,
+                                            "Branch Angle",
+                                            &mut tree_config.branch_angle,
+                                            1.0,
+                                            Some("\u{00b0}"),
+                                        );
+                                        range_drag_row(
+                                            ui,
+                                            "Branch Length",
+                                            &mut tree_config.branch_length,
+                                            0.1,
+                                            None,
+                                        );
+                                        ui::labeled_row(ui, "Max Depth", |ui| {
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.max_branch_depth,
+                                                0..=4,
+                                            ))
+                                        });
+
+                                        // Leaf sliders
+                                        ui::labeled_row(ui, "Leaf Radius", |ui| {
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.leaf_cluster_radius,
+                                                0.1..=4.0,
+                                            ))
+                                        });
+                                        ui::labeled_row(ui, "Leaf Scale", |ui| {
+                                            ui.add(egui::Slider::new(
+                                                &mut tree_config.leaf_voxel_scale,
+                                                0.1..=1.0,
+                                            ))
+                                        });
+                                        range_drag_row(
+                                            ui,
+                                            "Scale Range",
+                                            &mut tree_config.scale_range,
+                                            0.05,
+                                            None,
+                                        );
+                                    },
+                                );
+
+                                ui::labeled_row(ui, "Min Height", |ui| {
+                                    ui.add(egui::Slider::new(&mut biome.min_height, 0.0..=1.0))
+                                });
+                                ui::labeled_row(ui, "Max Height", |ui| {
+                                    ui.add(egui::Slider::new(&mut biome.max_height, 0.0..=1.0))
+                                });
+                                if crate::panels::helpers::danger_button(ui, "Delete Biome") {
+                                    delete_index = Some(index);
+                                }
+                            },
+                        );
                     });
                 }
                 apply_deferred_delete(&mut self.settings.world_gen.biomes, delete_index);
-                if ui.button("Add Biome").clicked() {
+                if ui::ghost_button(ui, "+ Add Biome").clicked() {
                     self.settings.world_gen.biomes.push(BiomeConfig::default());
                 }
-            });
+            },
+        );
     }
 
     // ── Ores ────────────────────────────────────────────────────────
@@ -594,75 +625,84 @@ impl LandscapePanel {
     // ── Materials ───────────────────────────────────────────────────
 
     fn materials_section(&mut self, ui: &mut egui::Ui) {
-        themed_collapsing_header("Materials")
-            .id_salt("landscape_materials")
-            .default_open(false)
-            .show(ui, |ui| {
+        ui::persisted_collapsing(
+            ui,
+            "landscape_materials",
+            "Materials",
+            Some("\u{1F3AF}"),
+            false,
+            |ui| {
+                if self.settings.materials.is_empty() {
+                    ui::hint(
+                        ui,
+                        "No voxel materials defined yet. Add one below to start painting.",
+                    );
+                    ui.add_space(4.0);
+                }
+
                 let mut delete_index = None;
                 for (index, material) in self.settings.materials.iter_mut().enumerate() {
                     ui.push_id(("landscape_material", index), |ui| {
-                        egui::CollapsingHeader::new(material.name.clone())
-                            .id_salt(("landscape_material_header", index))
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label("Name");
-                                    ui.text_edit_singleline(&mut material.name);
+                        let name = material.name.clone();
+                        ui::persisted_collapsing(
+                            ui,
+                            ("landscape_material_header", index),
+                            &name,
+                            Some("\u{1F9F1}"),
+                            false,
+                            |ui| {
+                                ui::labeled_row(ui, "Name", |ui| {
+                                    ui.text_edit_singleline(&mut material.name)
                                 });
                                 labeled_color_row(ui, "Color", &mut material.color);
-                                labeled_drag_row(
-                                    ui,
-                                    "Hardness",
-                                    egui::DragValue::new(&mut material.hardness)
-                                        .speed(0.1)
-                                        .range(0.0..=10.0),
-                                );
-                                labeled_slider_row(
-                                    ui,
-                                    "Rarity",
-                                    egui::Slider::new(&mut material.rarity, 0.0..=1.0),
-                                );
+                                ui::labeled_row(ui, "Hardness", |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.hardness)
+                                            .speed(0.1)
+                                            .range(0.0..=10.0),
+                                    )
+                                });
+                                ui::labeled_row(ui, "Rarity", |ui| {
+                                    ui.add(egui::Slider::new(&mut material.rarity, 0.0..=1.0))
+                                });
                                 ui.checkbox(&mut material.emissive, "Emissive");
                                 ui.checkbox(&mut material.transparent, "Transparent");
 
-                                ui.separator();
-                                ui.label("PBR Properties");
+                                ui::divider(ui);
+                                ui::section_header(ui, "PBR Properties", Some("\u{2728}"));
 
-                                labeled_slider_row(
-                                    ui,
-                                    "Roughness",
-                                    egui::Slider::new(&mut material.roughness, 0.0..=1.0),
-                                );
-                                labeled_slider_row(
-                                    ui,
-                                    "Metallic",
-                                    egui::Slider::new(&mut material.metallic, 0.0..=1.0),
-                                );
-                                labeled_drag_row(
-                                    ui,
-                                    "Texture Scale",
-                                    egui::DragValue::new(&mut material.texture_scale)
-                                        .speed(0.1)
-                                        .range(0.01..=10.0),
-                                );
+                                ui::labeled_row(ui, "Roughness", |ui| {
+                                    ui.add(egui::Slider::new(&mut material.roughness, 0.0..=1.0))
+                                });
+                                ui::labeled_row(ui, "Metallic", |ui| {
+                                    ui.add(egui::Slider::new(&mut material.metallic, 0.0..=1.0))
+                                });
+                                ui::labeled_row(ui, "Texture Scale", |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut material.texture_scale)
+                                            .speed(0.1)
+                                            .range(0.01..=10.0),
+                                    )
+                                });
 
                                 if crate::panels::helpers::danger_button(ui, "Delete Material") {
                                     delete_index = Some(index);
                                 }
-                            });
+                            },
+                        );
                     });
                 }
 
                 apply_deferred_delete(&mut self.settings.materials, delete_index);
 
-                ui.separator();
-                ui.label("Add Material");
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut self.add_material_name);
+                ui::divider(ui);
+                ui::section_header(ui, "Add Material", Some("\u{2795}"));
+                ui::labeled_row(ui, "Name", |ui| {
+                    ui.text_edit_singleline(&mut self.add_material_name)
                 });
                 labeled_color_row(ui, "Color", &mut self.add_material_color);
-                if ui.button("Add Material").clicked() && !self.add_material_name.trim().is_empty()
+                if ui::ghost_button(ui, "+ Add Material").clicked()
+                    && !self.add_material_name.trim().is_empty()
                 {
                     let next_id =
                         crate::panels::helpers::next_material_id(&self.settings.materials);
@@ -673,45 +713,49 @@ impl LandscapePanel {
                     self.add_material_name.clear();
                     self.add_material_color = [0.5, 0.5, 0.5];
                 }
-            });
+            },
+        );
     }
 
     // ── Voxel Physics ───────────────────────────────────────────────
 
     fn voxel_physics_section(&mut self, ui: &mut egui::Ui) {
-        themed_collapsing_header("Voxel Physics")
-            .id_salt("landscape_voxel_physics")
-            .default_open(false)
-            .show(ui, |ui| {
+        ui::persisted_collapsing(
+            ui,
+            "landscape_voxel_physics",
+            "Voxel Physics",
+            Some("\u{1F9EA}"),
+            false,
+            |ui| {
                 ui.checkbox(&mut self.settings.physics.enabled, "Enable Physics");
 
                 if self.settings.physics.enabled {
-                    labeled_slider_row(
-                        ui,
-                        "Max Evaluations/Tick",
-                        egui::Slider::new(
+                    ui::hint(ui, "Limits control simulation cost per tick.");
+                    ui.add_space(2.0);
+                    ui::labeled_row(ui, "Max Evals/Tick", |ui| {
+                        ui.add(egui::Slider::new(
                             &mut self.settings.physics.max_evaluations_per_tick,
                             64..=4096,
-                        ),
-                    );
-                    labeled_slider_row(
-                        ui,
-                        "Max Collapses/Tick",
-                        egui::Slider::new(
+                        ))
+                    });
+                    ui::labeled_row(ui, "Max Collapses", |ui| {
+                        ui.add(egui::Slider::new(
                             &mut self.settings.physics.max_collapses_per_tick,
                             8..=512,
-                        ),
-                    );
-                    labeled_slider_row(
-                        ui,
-                        "Tick Interval",
-                        egui::Slider::new(&mut self.settings.physics.tick_interval, 1..=10),
-                    );
+                        ))
+                    });
+                    ui::labeled_row(ui, "Tick Interval", |ui| {
+                        ui.add(egui::Slider::new(
+                            &mut self.settings.physics.tick_interval,
+                            1..=10,
+                        ))
+                    });
                     ui.checkbox(
                         &mut self.settings.physics.validate_tree_placement,
                         "Validate Tree Placement",
                     );
                 }
-            });
+            },
+        );
     }
 }

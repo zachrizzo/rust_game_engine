@@ -8,12 +8,11 @@ use crate::component_cards::{
     camera, character, light, mesh, physics, script, spawn_point, transform,
 };
 use crate::editor_app::VoxelWorldResource;
-use crate::panels::helpers::{entity_display_name, matches_search, section_heading};
+use crate::panels::helpers::{entity_display_name, matches_search};
 use crate::selection::SelectionState;
-use crate::theme::{
-    ACCENT, BG_CARD, BG_INPUT, BORDER, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{ACCENT, BG_INPUT, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::widgets::material_picker::MaterialEntry;
+use crate::widgets::ui as forge_ui;
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
 use forge_physics::{CharacterController, Collider, GameModeConfig, RigidBody, SpawnPoint};
@@ -51,22 +50,32 @@ impl DetailsPanel {
         let entity = match selection.primary() {
             Some(e) => e,
             None => {
-                // No selection — show placeholder
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.4);
-                    ui.label(
-                        egui::RichText::new("Select an entity to view details")
-                            .color(TEXT_SECONDARY),
-                    );
-                });
+                forge_ui::empty_state(
+                    ui,
+                    "\u{1F4CB}",
+                    "Select an entity to view details",
+                    Some("Pick something in the Outliner or viewport"),
+                );
                 return;
             }
         };
 
+        // --- Panel title + entity id badge ---
+        forge_ui::panel_title(ui, "Details");
+        ui.horizontal(|ui| {
+            forge_ui::badge(ui, "ENTITY", crate::theme::ACCENT);
+            ui.label(
+                egui::RichText::new(format!("{:?}", entity))
+                    .size(crate::theme::FONT_CAPTION)
+                    .color(TEXT_SECONDARY),
+            );
+        });
+        ui.add_space(4.0);
+
         // --- Entity name field ---
         self.entity_name_field(ui, world, entity);
 
-        ui.separator();
+        forge_ui::divider(ui);
 
         // --- Scrollable component cards ---
         let add_button_height = 36.0;
@@ -185,17 +194,28 @@ impl DetailsPanel {
     // -----------------------------------------------------------------------
 
     fn add_component_button(&mut self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
-        let button = egui::Button::new(
-            egui::RichText::new("+ Add Component")
-                .color(TEXT_PRIMARY)
-                .strong(),
-        )
-        .fill(BG_CARD)
-        .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(crate::theme::CORNER_ROUNDING)
-        .min_size(egui::vec2(ui.available_width(), 28.0));
-
-        let response = ui.add(button);
+        // Make the primary-button full-width with a slightly taller hit target.
+        let full_width = ui.available_width();
+        let response = ui
+            .scope(|ui| {
+                ui.style_mut().spacing.button_padding = egui::vec2(12.0, 8.0);
+                let btn = egui::Button::new(
+                    egui::RichText::new("+ Add Component")
+                        .color(egui::Color32::WHITE)
+                        .size(crate::theme::FONT_BODY)
+                        .strong(),
+                )
+                .fill(ACCENT)
+                .corner_radius(crate::theme::CORNER_ROUNDING)
+                .min_size(egui::vec2(full_width, 30.0));
+                ui.add(btn)
+            })
+            .inner;
+        let response = forge_ui::tooltip_with_shortcut(
+            response,
+            "Add a component to this entity",
+            "",
+        );
         if response.clicked() {
             self.add_component_open = !self.add_component_open;
             self.add_component_search.clear();
@@ -235,12 +255,11 @@ impl DetailsPanel {
         entity: Entity,
     ) {
         // Search field
-        let search_response = ui.add(
-            egui::TextEdit::singleline(&mut self.add_component_search)
-                .hint_text("Search components...")
-                .desired_width(ui.available_width()),
+        forge_ui::search_box(
+            ui,
+            &mut self.add_component_search,
+            "Search components...",
         );
-        search_response.request_focus();
 
         ui.add_space(4.0);
 
@@ -327,7 +346,7 @@ impl DetailsPanel {
             return false;
         }
 
-        section_heading(ui, category);
+        forge_ui::section_header(ui, category, None);
 
         let mut added = false;
         for name in visible {

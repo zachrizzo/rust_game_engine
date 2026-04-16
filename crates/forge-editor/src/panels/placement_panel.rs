@@ -1,8 +1,12 @@
 //! Placement panel — entity preset browser for spawning into the scene.
 
-use crate::panels::helpers::{FilterTab, filter_tabs, matches_search, panel_title, search_bar};
+use crate::panels::helpers::{FilterTab, filter_tabs, matches_search};
 use crate::panels::presets::{EntityPreset, PlacementCategory, preset_entries};
 use crate::theme;
+use crate::widgets::ui::{
+    empty_state, paint_hover_background, panel_title, persisted_collapsing, search_box,
+    subcard_frame,
+};
 
 impl FilterTab for PlacementCategory {
     fn label(&self) -> &'static str {
@@ -36,13 +40,12 @@ impl PlacementPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        panel_title(ui, "Place Actors", 14.0);
-        ui.add_space(4.0);
+        panel_title(ui, "Placement");
 
         filter_tabs(ui, PlacementCategory::all(), &mut self.selected_category);
         ui.add_space(6.0);
 
-        search_bar(ui, &mut self.search_filter, "Search...");
+        search_box(ui, &mut self.search_filter, "Search...");
         ui.add_space(6.0);
 
         egui::ScrollArea::vertical()
@@ -56,61 +59,119 @@ impl PlacementPanel {
         let presets = self.filtered_presets();
 
         if presets.is_empty() {
-            ui.colored_label(theme::TEXT_SECONDARY, "No matching presets");
+            empty_state(ui, "🔍", "No matching presets", None);
             return;
         }
 
-        let mut current_category: Option<PlacementCategory> = None;
+        // When "All" is selected, group presets into persisted collapsing
+        // sections by category so the user can collapse noisy groups.
+        if self.selected_category == PlacementCategory::All {
+            let categories = [
+                PlacementCategory::Primitives,
+                PlacementCategory::Lights,
+                PlacementCategory::Gameplay,
+                PlacementCategory::Environment,
+            ];
 
-        for (preset, name, category) in &presets {
-            // Section header when category changes
-            if self.selected_category == PlacementCategory::All
-                && current_category != Some(*category)
-            {
-                if current_category.is_some() {
-                    ui.add_space(6.0);
+            for cat in categories {
+                let items: Vec<_> = presets
+                    .iter()
+                    .filter(|(_, _, c)| *c == cat)
+                    .cloned()
+                    .collect();
+                if items.is_empty() {
+                    continue;
                 }
-                ui.label(
-                    egui::RichText::new(category.label())
-                        .size(theme::FONT_SMALL)
-                        .color(theme::TEXT_SECONDARY)
-                        .strong(),
-                );
-                ui.add_space(2.0);
-                current_category = Some(*category);
-            }
 
-            // Preset row: colored dot + name
-            let cat_color = category.color();
-            let response = ui.horizontal(|ui| {
+                let mut spawn: Option<EntityPreset> = None;
+                let mut drag: Option<EntityPreset> = None;
+
+                persisted_collapsing(
+                    ui,
+                    ("placement_cat", cat.label()),
+                    cat.label(),
+                    None,
+                    true,
+                    |ui| {
+                        for (preset, name, category) in &items {
+                            let (s, d) = Self::preset_tile(ui, *preset, name, *category);
+                            if s {
+                                spawn = Some(*preset);
+                            }
+                            if d {
+                                drag = Some(*preset);
+                            }
+                        }
+                    },
+                );
+
+                if let Some(p) = spawn {
+                    self.spawn_preset = Some(p);
+                }
+                if let Some(p) = drag {
+                    self.drag_started = Some(p);
+                }
+            }
+        } else {
+            for (preset, name, category) in &presets {
+                let (spawn, drag) = Self::preset_tile(ui, *preset, name, *category);
+                if spawn {
+                    self.spawn_preset = Some(*preset);
+                }
+                if drag {
+                    self.drag_started = Some(*preset);
+                }
+            }
+        }
+    }
+
+    /// Render a single preset as a small card-like tile with hover feedback.
+    ///
+    /// Returns `(clicked, drag_started)`.
+    fn preset_tile(
+        ui: &mut egui::Ui,
+        _preset: EntityPreset,
+        name: &str,
+        category: PlacementCategory,
+    ) -> (bool, bool) {
+        let cat_color = category.color();
+        let mut clicked = false;
+        let mut drag_started = false;
+
+        let frame_resp = subcard_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
                 // Category color indicator
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
                 ui.painter()
                     .circle_filled(dot_rect.center(), 3.0, cat_color);
 
-                // Clickable + draggable button spanning the rest
+                // Clickable + draggable button spanning the rest of the row.
                 let btn = egui::Button::new(
-                    egui::RichText::new(*name)
+                    egui::RichText::new(name)
                         .size(12.0)
                         .color(theme::TEXT_PRIMARY),
                 )
-                .fill(theme::BG_CARD)
+                .fill(egui::Color32::TRANSPARENT)
                 .corner_radius(theme::CORNER_RADIUS)
-                .min_size(egui::vec2(ui.available_width(), 26.0))
+                .min_size(egui::vec2(ui.available_width(), 22.0))
                 .sense(egui::Sense::click_and_drag());
 
-                ui.add(btn)
+                let r = ui.add(btn);
+                if r.drag_started() {
+                    drag_started = true;
+                }
+                if r.clicked() {
+                    clicked = true;
+                }
             });
+        });
 
-            if response.inner.drag_started() {
-                self.drag_started = Some(*preset);
-            }
+        // Hover feedback on the tile itself.
+        paint_hover_background(ui, &frame_resp.response);
+        ui.add_space(2.0);
 
-            if response.inner.clicked() {
-                self.spawn_preset = Some(*preset);
-            }
-        }
+        (clicked, drag_started)
     }
 
     fn filtered_presets(&self) -> Vec<(EntityPreset, &'static str, PlacementCategory)> {

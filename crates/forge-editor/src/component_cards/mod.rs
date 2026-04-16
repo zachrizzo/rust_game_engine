@@ -9,7 +9,10 @@ pub mod script;
 pub mod spawn_point;
 pub mod transform;
 
-use crate::theme::{AXIS_X, AXIS_Y, AXIS_Z, BG_CARD, BORDER, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{
+    AXIS_X, AXIS_Y, AXIS_Z, BG_CARD, BORDER, FONT_BODY, STATUS_ERROR, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use crate::widgets::ui as forge_ui;
 use std::ops::RangeInclusive;
 
 // ---------------------------------------------------------------------------
@@ -63,23 +66,36 @@ pub fn card_header(
             state.toggle(ui);
         }
 
-        // Colored dot
-        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-        ui.painter().circle_filled(dot_rect.center(), 4.0, color);
+        // Colored dot (slightly larger for readability)
+        let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_rect.center(), 5.0, color);
 
         // Label
-        ui.strong(egui::RichText::new(label).color(TEXT_PRIMARY));
+        ui.label(
+            egui::RichText::new(label)
+                .size(FONT_BODY)
+                .color(TEXT_PRIMARY)
+                .strong(),
+        );
 
-        // Push remaining space to right-align the kebab menu
+        // Push remaining space to right-align the remove control
         if removable {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.push_id(format!("{}_kebab", id_salt), |ui| {
-                    ui.menu_button("\u{22EE}", |ui| {
-                        if ui.button("Remove Component").clicked() {
-                            action = CardAction::Remove;
-                            ui.close();
-                        }
-                    });
+                ui.push_id(format!("{}_remove", id_salt), |ui| {
+                    let remove_btn = egui::Button::new(
+                        egui::RichText::new("\u{2715}")
+                            .size(FONT_BODY)
+                            .color(STATUS_ERROR),
+                    )
+                    .fill(egui::Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(egui::vec2(20.0, 20.0));
+                    let resp = ui.add(remove_btn);
+                    let resp =
+                        forge_ui::tooltip_with_shortcut(resp, "Remove component", "Del");
+                    if resp.clicked() {
+                        action = CardAction::Remove;
+                    }
                 });
             });
         }

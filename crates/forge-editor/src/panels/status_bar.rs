@@ -2,7 +2,7 @@
 //!
 //! A single-row informational strip at the very bottom of the editor window
 //! showing the current editor/play mode, FPS, entity count, selection, and
-//! scene name.
+//! scene name. Height is fixed via [`theme::STATUS_BAR_HEIGHT`].
 
 use crate::editor_mode::EditorMode;
 use crate::play_mode::PlayMode;
@@ -11,6 +11,29 @@ use crate::theme;
 /// Create a `RichText` with the standard status-bar font size and color.
 fn bar_text(text: impl Into<String>, color: egui::Color32) -> egui::RichText {
     theme::body_text(text, color)
+}
+
+/// Create dimmed "hint" text used for secondary information.
+fn hint_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text.into())
+        .size(theme::FONT_CAPTION)
+        .color(theme::TEXT_DISABLED)
+}
+
+/// Paint a small vertical 1px divider — the status-bar-friendly analogue of
+/// [`crate::widgets::ui::divider`] (which is a full-width hline).
+fn v_divider(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(1.0, theme::STATUS_BAR_HEIGHT * 0.55),
+        egui::Sense::hover(),
+    );
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(1.0, theme::BORDER_LIGHT),
+    );
+    ui.add_space(4.0);
 }
 
 /// Render the status bar into the given `Ui` region.
@@ -28,7 +51,7 @@ pub fn status_bar_ui(
     scene_name: Option<&str>,
 ) {
     ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
 
         // ---- 1. Mode indicator: colored dot + label ----
         let (dot_color, mode_label) = match play_mode {
@@ -38,33 +61,38 @@ pub fn status_bar_ui(
         };
 
         ui.label(egui::RichText::new("\u{25CF}").size(10.0).color(dot_color));
-        ui.label(bar_text(mode_label, theme::TEXT_PRIMARY));
+        ui.label(bar_text(mode_label, theme::TEXT_PRIMARY).strong());
 
-        // ---- 2. Separator ----
-        ui.separator();
+        v_divider(ui);
 
-        // ---- 3. FPS (color-coded) + frame time ----
-        ui.label(bar_text(format!("{:.0} FPS", fps), theme::fps_color(fps)));
-        ui.label(bar_text(format!("({:.1}ms)", frame_time_ms), theme::TEXT_SECONDARY));
+        // ---- 2. FPS (color-coded) + frame time ----
+        ui.label(bar_text(format!("{:.0} FPS", fps), theme::fps_color(fps)).strong());
+        ui.label(hint_text(format!("{:.1} ms", frame_time_ms)));
 
-        // ---- 4. Separator ----
-        ui.separator();
+        v_divider(ui);
 
-        // ---- 5. Entity count ----
-        ui.label(bar_text(format!("{} entities", entity_count), theme::TEXT_SECONDARY));
+        // ---- 3. Entity count ----
+        ui.label(bar_text(format!("{}", entity_count), theme::TEXT_PRIMARY));
+        ui.label(hint_text("entities"));
 
-        // ---- 6. Selection (if any) ----
+        // ---- 4. Selection (if any) ----
         if let Some(name) = selected_name {
-            ui.separator();
+            v_divider(ui);
+            ui.label(hint_text("Selected:"));
             ui.label(bar_text(name, theme::TEXT_PRIMARY));
         }
 
-        // ---- 7. Scene name (right-aligned) ----
-        if let Some(scene) = scene_name {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(bar_text(scene, theme::TEXT_SECONDARY));
-            });
-        }
+        // ---- 5. Right-aligned: scene name + editor mode label ----
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Editor-mode label (e.g. "Select", "Move", etc.) on the far right.
+            ui.label(bar_text(mode.label(), theme::TEXT_SECONDARY));
+
+            if let Some(scene) = scene_name {
+                v_divider(ui);
+                ui.label(bar_text(scene, theme::TEXT_PRIMARY));
+                ui.label(hint_text("Scene:"));
+            }
+        });
     });
 }
 

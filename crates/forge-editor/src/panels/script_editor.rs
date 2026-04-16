@@ -14,6 +14,7 @@ use crate::script_graph::{
     nodes::{Connection, NodeKind, ScriptGraph, HEADER_HEIGHT, PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT},
 };
 use crate::theme;
+use crate::widgets::ui::{empty_state, tooltip_with_shortcut};
 
 // ── View mode ─────────────────────────────────────────────────────────────────
 
@@ -53,6 +54,21 @@ impl EditingParam {
     }
 }
 
+// ── Compile output ────────────────────────────────────────────────────────────
+
+/// Kind of a compile-output line (drives its text color).
+#[derive(Clone, Copy, PartialEq)]
+enum CompileLineKind {
+    Info,
+    Success,
+    Error,
+}
+
+struct CompileLine {
+    kind: CompileLineKind,
+    text: String,
+}
+
 // ── Main panel ────────────────────────────────────────────────────────────────
 
 pub struct ScriptEditorPanel {
@@ -73,6 +89,9 @@ pub struct ScriptEditorPanel {
     /// When `true`, the script editor opens in a separate OS window (viewport).
     /// When `false`, it opens as a floating egui::Window inside the main editor.
     pub use_separate_window: bool,
+
+    /// Recent compile-output lines (save / reload / compile messages).
+    compile_output: Vec<CompileLine>,
 }
 
 impl Default for ScriptEditorPanel {
@@ -88,6 +107,7 @@ impl Default for ScriptEditorPanel {
             pending_wire: None,
             editing_param: EditingParam::default(),
             use_separate_window: true,
+            compile_output: Vec::new(),
         }
     }
 }
@@ -140,9 +160,91 @@ impl ScriptEditorPanel {
     /// Save the current source to disk.
     fn save(&mut self) {
         if let Some(path) = &self.file_path {
-            let _ = std::fs::write(path, &self.source);
-            self.modified = false;
+            match std::fs::write(path, &self.source) {
+                Ok(()) => {
+                    self.modified = false;
+                    self.push_output(CompileLineKind::Success, format!(
+                        "Saved {}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".into())
+                    ));
+                }
+                Err(err) => {
+                    self.push_output(
+                        CompileLineKind::Error,
+                        format!("Save failed: {}", err),
+                    );
+                }
+            }
         }
+    }
+
+    /// Reload the current file from disk, discarding in-memory edits.
+    fn reload(&mut self) {
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(source) => {
+                self.load_source(source);
+                self.modified = false;
+                self.push_output(
+                    CompileLineKind::Info,
+                    format!(
+                        "Reloaded {}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "file".into())
+                    ),
+                );
+            }
+            Err(err) => self.push_output(
+                CompileLineKind::Error,
+                format!("Reload failed: {}", err),
+            ),
+        }
+    }
+
+    /// Run a lightweight compile check on the current source.
+    fn compile(&mut self) {
+        // The engine currently does not expose a synchronous Rhai compile
+        // entry point to the editor; fall back to a simple brace-balance
+        // sanity check so the button still gives user feedback.
+        let mut depth: i32 = 0;
+        for ch in self.source.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                self.push_output(
+                    CompileLineKind::Error,
+                    "Compile error: unmatched `}`".into(),
+                );
+                return;
+            }
+        }
+        if depth != 0 {
+            self.push_output(
+                CompileLineKind::Error,
+                format!("Compile error: {} unclosed `{{`", depth),
+            );
+        } else {
+            self.push_output(
+                CompileLineKind::Success,
+                "Compile OK (syntax balanced)".into(),
+            );
+        }
+    }
+
+    fn push_output(&mut self, kind: CompileLineKind, text: String) {
+        // Keep at most 50 lines so the pane doesn't grow unbounded.
+        if self.compile_output.len() >= 50 {
+            self.compile_output.remove(0);
+        }
+        self.compile_output.push(CompileLine { kind, text });
     }
 
     /// Short label for use in the tab bar (e.g. "enemy.rhai*").
@@ -234,47 +336,182 @@ impl ScriptEditorPanel {
     }
 
     fn panel_ui(&mut self, ui: &mut egui::Ui) {
-        // ── Toolbar ──────────────────────────────────────────────────────────
-        ui.horizontal(|ui| {
-            // View mode tabs.
-            if crate::panels::helpers::active_toggle_button(
+        // Empty-state: no file loaded.
+        if self.file_path.is_none() {
+            empty_state(
                 ui,
-                "Code",
-                self.view_mode == ViewMode::Code,
-                egui::vec2(0.0, 0.0),
-                None,
-            ) {
+                "\u{1F4DC}", // 📜 scroll
+                "No script open",
+                Some("Open a .rhai file from the Content Drawer"),
+            );
+            return;
+        }
+
+        // ── File tabs ────────────────────────────────────────────────────────
+        self.file_tabs_ui(ui);
+
+        // ── View-mode + action toolbar ───────────────────────────────────────
+        self.toolbar_ui(ui);
+
+        ui.separator();
+
+        // ── Content view ──────────────────────────────────────────────────────
+        // Leave vertical room for the compile-output pane at the bottom.
+        let output_reserve = if self.compile_output.is_empty() {
+            0.0
+        } else {
+            96.0
+        };
+        let content_height = (ui.available_height() - output_reserve).max(100.0);
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), content_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| match self.view_mode {
+                ViewMode::Code => self.code_view(ui),
+                ViewMode::Graph => self.graph_view(ui),
+            },
+        );
+
+        // ── Compile-output pane ──────────────────────────────────────────────
+        if !self.compile_output.is_empty() {
+            self.compile_output_ui(ui);
+        }
+    }
+
+    // ── File tabs ────────────────────────────────────────────────────────────
+
+    /// Render the file-tab strip at the top of the editor. Currently the
+    /// editor only tracks a single file at a time, so exactly one tab is
+    /// drawn, but the rendering is structured so additional tabs can be
+    /// added in the future.
+    fn file_tabs_ui(&mut self, ui: &mut egui::Ui) {
+        // Tighter spacing between tabs.
+        let prev_spacing = ui.spacing().item_spacing;
+        ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+
+        ui.horizontal(|ui| {
+            let label = self.tab_label();
+            if tab_chip(ui, &label, /* active = */ true, /* show_close = */ true) {
+                // Close clicked on the active tab.
+                self.is_open = false;
+            }
+        });
+
+        ui.spacing_mut().item_spacing = prev_spacing;
+        ui.add_space(2.0);
+    }
+
+    // ── Toolbar ──────────────────────────────────────────────────────────────
+
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            // View-mode tabs — tight spacing, consistent rounding.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if view_mode_chip(ui, "Code", self.view_mode == ViewMode::Code) {
                 self.view_mode = ViewMode::Code;
-                // Sync from graph before switching to code.
                 self.sync_source_from_graph();
             }
-            if crate::panels::helpers::active_toggle_button(
-                ui,
-                "Graph",
-                self.view_mode == ViewMode::Graph,
-                egui::vec2(0.0, 0.0),
-                None,
-            ) {
+            if view_mode_chip(ui, "Graph", self.view_mode == ViewMode::Graph) {
                 self.view_mode = ViewMode::Graph;
-                // Re-parse source into graph when switching to graph view.
                 self.graph = converter::from_source(&self.source);
             }
 
             ui.separator();
 
-            if ui.button("\u{1f4be} Save").clicked() {
+            // Action buttons — Save / Reload / Compile with shortcut tooltips.
+            let save_btn = egui::Button::new("\u{1F4BE} Save")
+                .corner_radius(theme::CORNER_ROUNDING)
+                .min_size(egui::vec2(72.0, 24.0));
+            if tooltip_with_shortcut(ui.add(save_btn), "Save", "Cmd+S").clicked() {
                 self.sync_source_from_graph();
                 self.save();
             }
+
+            let reload_btn = egui::Button::new("\u{21BB} Reload")
+                .corner_radius(theme::CORNER_ROUNDING)
+                .min_size(egui::vec2(76.0, 24.0));
+            if tooltip_with_shortcut(
+                ui.add(reload_btn),
+                "Reload from disk (discards edits)",
+                "Cmd+Shift+R",
+            )
+            .clicked()
+            {
+                self.reload();
+            }
+
+            let compile_btn = egui::Button::new("\u{25B6} Compile")
+                .corner_radius(theme::CORNER_ROUNDING)
+                .min_size(egui::vec2(80.0, 24.0));
+            if tooltip_with_shortcut(
+                ui.add(compile_btn),
+                "Compile & validate",
+                "Cmd+B",
+            )
+            .clicked()
+            {
+                self.sync_source_from_graph();
+                self.compile();
+            }
+
+            // Modified indicator pushed to the right.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.modified {
+                    ui.label(
+                        egui::RichText::new("unsaved")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::STATUS_WARNING),
+                    );
+                }
+            });
+        });
+    }
+
+    // ── Compile-output pane ─────────────────────────────────────────────────
+
+    fn compile_output_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("OUTPUT")
+                    .size(theme::FONT_SMALL)
+                    .color(theme::TEXT_SECONDARY)
+                    .strong(),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(
+                        egui::RichText::new("Clear")
+                            .size(theme::FONT_CAPTION)
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .clicked()
+                {
+                    self.compile_output.clear();
+                }
+            });
         });
 
-        ui.separator();
-
-        // ── Content view ──────────────────────────────────────────────────────
-        match self.view_mode {
-            ViewMode::Code => self.code_view(ui),
-            ViewMode::Graph => self.graph_view(ui),
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("script_output_scroll")
+            .max_height(80.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in &self.compile_output {
+                    let color = match line.kind {
+                        CompileLineKind::Success => theme::STATUS_SUCCESS,
+                        CompileLineKind::Error => theme::STATUS_ERROR,
+                        CompileLineKind::Info => theme::TEXT_SECONDARY,
+                    };
+                    ui.label(
+                        egui::RichText::new(&line.text)
+                            .family(egui::FontFamily::Monospace)
+                            .size(theme::FONT_CAPTION)
+                            .color(color),
+                    );
+                }
+            });
     }
 
     // ── Code view ─────────────────────────────────────────────────────────────
@@ -771,6 +1008,111 @@ impl ScriptEditorPanel {
             }
         }
     }
+}
+
+// ── File-tab / view-mode chips ───────────────────────────────────────────────
+
+/// Render a file-tab chip (active or inactive) with a close button that
+/// only becomes visible on hover. Returns `true` when the close button is
+/// clicked.
+fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool, show_close: bool) -> bool {
+    // Reserve a rect for the whole chip so we can paint a consistent
+    // background regardless of child spacing.
+    let font = egui::FontId::proportional(theme::FONT_SMALL);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        font.clone(),
+        theme::TEXT_PRIMARY,
+    );
+    let text_w = galley.size().x;
+    let close_w = if show_close { 14.0 } else { 0.0 };
+    let chip_w = text_w + 16.0 + close_w;
+    let chip_h = 22.0;
+
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(chip_w, chip_h), egui::Sense::click());
+
+    // Background fill: accent when active, hover-tinted when hovered.
+    let fill = if active {
+        theme::BG_CARD.linear_multiply(1.25)
+    } else if resp.hovered() {
+        theme::BG_HOVER
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, theme::CORNER_ROUNDING, fill);
+    // Thin underline for the active tab, keyed to the accent color.
+    if active {
+        let y = rect.bottom() - 1.5;
+        ui.painter().line_segment(
+            [egui::pos2(rect.left() + 4.0, y), egui::pos2(rect.right() - 4.0, y)],
+            egui::Stroke::new(2.0, theme::ACCENT),
+        );
+    }
+
+    // Tab label text.
+    let text_color = if active {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    let text_x = rect.left() + 8.0;
+    ui.painter().text(
+        egui::pos2(text_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        text_color,
+    );
+
+    // Close "✕" only rendered on hover.
+    let mut close_clicked = false;
+    if show_close && resp.hovered() {
+        let close_center = egui::pos2(rect.right() - 10.0, rect.center().y);
+        let close_rect = egui::Rect::from_center_size(close_center, egui::vec2(14.0, 14.0));
+        let close_id = ui.id().with("tab_close").with(label);
+        let close_resp = ui.interact(close_rect, close_id, egui::Sense::click());
+        let close_fill = if close_resp.hovered() {
+            theme::STATUS_ERROR.linear_multiply(0.6)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        ui.painter()
+            .rect_filled(close_rect, theme::CORNER_ROUNDING, close_fill);
+        ui.painter().text(
+            close_center,
+            egui::Align2::CENTER_CENTER,
+            "\u{2715}",
+            egui::FontId::proportional(theme::FONT_CAPTION),
+            theme::TEXT_PRIMARY,
+        );
+        if close_resp.clicked() {
+            close_clicked = true;
+        }
+    }
+
+    close_clicked
+}
+
+/// Small toggle chip used for the Code / Graph view-mode row. Matches the
+/// file-tab rounded-corner styling so the strip reads as one coherent row.
+fn view_mode_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let fill = if active {
+        theme::ACCENT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let text_color = if active {
+        egui::Color32::WHITE
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    let btn = egui::Button::new(egui::RichText::new(label).color(text_color).size(theme::FONT_SMALL))
+        .fill(fill)
+        .corner_radius(theme::CORNER_ROUNDING)
+        .min_size(egui::vec2(56.0, 22.0));
+    ui.add(btn).clicked()
 }
 
 // ── Canvas drawing helpers ────────────────────────────────────────────────────

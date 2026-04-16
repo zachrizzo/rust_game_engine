@@ -138,22 +138,30 @@ pub const TOOLBAR_HEIGHT: f32 = 36.0;
 /// Height of the bottom status bar.
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Default padding inside panels.
-pub const PANEL_PADDING: i8 = 8;
+pub const PANEL_PADDING: i8 = 10;
 /// Spacing between items in a toolbar row.
-pub const TOOLBAR_ITEM_SPACING: f32 = 4.0;
+pub const TOOLBAR_ITEM_SPACING: f32 = 6.0;
 /// Fraction of available height used by the content drawer when fully open.
 pub const CONTENT_DRAWER_HEIGHT_FRAC: f32 = 0.35;
+/// Inner padding used by card-style containers (`card_frame`).
+pub const CARD_PADDING: i8 = 10;
+/// Gap between stacked cards inside a scrollable section.
+pub const CARD_GAP: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
 // Font size constants
 // ---------------------------------------------------------------------------
 
+/// Large section heading (e.g. panel titles, Details entity name).
+pub const FONT_HEADING: f32 = 15.0;
+/// Sub-section heading inside a card.
+pub const FONT_SUBHEADING: f32 = 13.0;
 /// Standard body / label text size.
-pub const FONT_BODY: f32 = 11.0;
+pub const FONT_BODY: f32 = 13.0;
 /// Small caption text size (breadcrumbs, source labels, arrows).
-pub const FONT_CAPTION: f32 = 9.0;
+pub const FONT_CAPTION: f32 = 11.0;
 /// Small detail text size (category headers, palette items).
-pub const FONT_SMALL: f32 = 10.0;
+pub const FONT_SMALL: f32 = 12.0;
 
 // ---------------------------------------------------------------------------
 // apply_theme
@@ -227,16 +235,27 @@ pub fn apply_theme(ctx: &egui::Context) {
     vis.override_text_color = Some(TEXT_PRIMARY);
 
     // -- spacing ---------------------------------------------------------
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(PANEL_PADDING);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.spacing.indent = 18.0;
-    style.spacing.interact_size = egui::vec2(40.0, 20.0);
-    style.spacing.slider_width = 140.0;
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.indent = 20.0;
+    style.spacing.interact_size = egui::vec2(44.0, 24.0);
+    style.spacing.slider_width = 160.0;
     style.spacing.scroll = egui::style::ScrollStyle {
-        bar_width: 8.0,
+        bar_width: 10.0,
         ..style.spacing.scroll
     };
+
+    // -- text styles -----------------------------------------------------
+    use egui::{FontFamily::Proportional, FontId, TextStyle};
+    style.text_styles.insert(TextStyle::Small, FontId::new(FONT_CAPTION, Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(FONT_BODY, Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(FONT_BODY, Proportional));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(FONT_HEADING, Proportional));
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(FONT_BODY, egui::FontFamily::Monospace),
+    );
 
     ctx.set_style(style);
 }

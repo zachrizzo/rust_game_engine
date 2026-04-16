@@ -3,10 +3,13 @@
 
 use std::collections::HashSet;
 
-use crate::panels::helpers::{entity_display_name, entity_type_icon, matches_search, search_bar};
+use crate::panels::helpers::{entity_display_name, entity_type_icon, matches_search};
 use crate::panels::presets::{EntityPreset, add_entity_menu_ui};
 use crate::selection::SelectionState;
 use crate::theme;
+use crate::widgets::ui::{
+    badge, empty_state, paint_hover_background, panel_title, search_box, tooltip_with_shortcut,
+};
 use forge_ecs::{Entity, World};
 use forge_scene::EntityName;
 
@@ -49,10 +52,11 @@ impl OutlinerPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, world: &World, selection: &mut SelectionState) {
         let entities = EntityName::collect_all(world);
 
-        // --- Header ---
+        // --- Panel title ---
+        panel_title(ui, "Outliner");
+
+        // --- Count / selection summary ---
         ui.horizontal(|ui| {
-            ui.colored_label(theme::TEXT_PRIMARY, "World Outliner");
-            ui.separator();
             ui.colored_label(theme::TEXT_SECONDARY, format!("{} actors", entities.len()));
             if selection.count() > 0 {
                 ui.separator();
@@ -62,8 +66,8 @@ impl OutlinerPanel {
         ui.add_space(4.0);
 
         // --- Search bar ---
-        search_bar(ui, &mut self.search_filter, "Search entities...");
-        ui.add_space(2.0);
+        search_box(ui, &mut self.search_filter, "Search entities...");
+        ui.add_space(4.0);
 
         // --- Action bar ---
         ui.horizontal(|ui| {
@@ -85,16 +89,29 @@ impl OutlinerPanel {
 
         ui.separator();
 
+        // --- Empty scene state ---
+        if entities.is_empty() {
+            empty_state(
+                ui,
+                "📦",
+                "Scene is empty",
+                Some("Drag an entity from the Content Drawer to begin"),
+            );
+            return;
+        }
+
         // --- Entity list ---
         egui::ScrollArea::vertical()
             .id_salt("outliner_entity_list")
             .show(ui, |ui| {
                 let filter_lower = self.search_filter.to_lowercase();
+                let mut any_visible = false;
 
                 for (entity, name) in &entities {
                     if !matches_search(name, &filter_lower) {
                         continue;
                     }
+                    any_visible = true;
 
                     let is_selected = selection.is_selected(*entity);
                     let is_hidden = self.hidden_entities.contains(entity);
@@ -103,7 +120,7 @@ impl OutlinerPanel {
 
                     let (icon, icon_color) = entity_type_icon(world, *entity);
 
-                    // Row layout: icon | name | visibility toggle
+                    // Row layout: icon | name | type badge | visibility toggle
                     let row_response = ui.horizontal(|ui| {
                         ui.colored_label(icon_color, icon);
 
@@ -114,6 +131,12 @@ impl OutlinerPanel {
                         };
 
                         let name_response = ui.selectable_label(is_selected, label_text);
+
+                        let name_response = tooltip_with_shortcut(
+                            name_response,
+                            "Click to select • Double-click to focus",
+                            "F to frame",
+                        );
 
                         if name_response.clicked() {
                             if ui.input(|i| i.modifiers.shift) {
@@ -141,6 +164,9 @@ impl OutlinerPanel {
                                 ui.close();
                             }
                         });
+
+                        // Type badge using component theme color.
+                        badge(ui, icon, icon_color);
 
                         // Visibility toggle (right-aligned).
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -173,6 +199,9 @@ impl OutlinerPanel {
                         });
                     });
 
+                    // Hover highlight using the shared helper.
+                    paint_hover_background(ui, &row_response.response);
+
                     // Highlight selected row background.
                     if is_selected {
                         let rect = row_response.response.rect;
@@ -193,9 +222,9 @@ impl OutlinerPanel {
                     self.delete_selection_requested = true;
                 }
 
-                if entities.is_empty() {
-                    ui.add_space(16.0);
-                    ui.colored_label(theme::TEXT_DISABLED, "(scene is empty)");
+                // No-match state (filter excluded everything).
+                if !any_visible && !self.search_filter.is_empty() {
+                    empty_state(ui, "🔍", "No matching entities", None);
                 }
             });
     }
