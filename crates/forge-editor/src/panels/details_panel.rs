@@ -4,11 +4,14 @@
 //! component cards for every component on the selected entity, and an
 //! "+ Add Component" button at the bottom.
 
-use crate::component_cards::{camera, character, light, mesh, physics, script, spawn_point, transform};
+use crate::component_cards::{
+    camera, character, light, mesh, physics, script, spawn_point, transform,
+};
 use crate::editor_app::VoxelWorldResource;
+use crate::panels::helpers::{entity_display_name, matches_search, section_heading};
 use crate::selection::SelectionState;
 use crate::theme::{
-    ACCENT, BG_CARD, BG_INPUT, BORDER, CARD_RADIUS, CORNER_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, BG_CARD, BG_INPUT, BORDER, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::widgets::material_picker::MaterialEntry;
 use forge_ecs::{Entity, World};
@@ -90,7 +93,7 @@ impl DetailsPanel {
         let mut name = world
             .get::<EntityName>(entity)
             .map(|n| n.0.clone())
-            .unwrap_or_else(|| format!("Entity {:?}", entity));
+            .unwrap_or_else(|| entity_display_name("", entity));
 
         let response = ui.add(
             egui::TextEdit::singleline(&mut name)
@@ -117,15 +120,7 @@ impl DetailsPanel {
         let materials: Vec<MaterialEntry> = world
             .resource::<VoxelWorldResource>()
             .map(|res| {
-                res.settings
-                    .materials
-                    .iter()
-                    .map(|m| MaterialEntry {
-                        name: m.name.clone(),
-                        color: m.color,
-                        id: m.id.0,
-                    })
-                    .collect()
+                crate::panels::helpers::material_entries_from_settings(&res.settings)
             })
             .unwrap_or_default();
 
@@ -197,7 +192,7 @@ impl DetailsPanel {
         )
         .fill(BG_CARD)
         .stroke(egui::Stroke::new(1.0, BORDER))
-        .corner_radius(egui::CornerRadius::same(CORNER_RADIUS))
+        .corner_radius(crate::theme::CORNER_ROUNDING)
         .min_size(egui::vec2(ui.available_width(), 28.0));
 
         let response = ui.add(button);
@@ -215,7 +210,7 @@ impl DetailsPanel {
                     egui::Frame::new()
                         .fill(BG_INPUT)
                         .stroke(egui::Stroke::new(1.0, ACCENT))
-                        .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
+                        .corner_radius(crate::theme::CARD_ROUNDING)
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             ui.set_width(response.rect.width().max(200.0));
@@ -253,58 +248,50 @@ impl DetailsPanel {
         let mut any_shown = false;
         let mut should_close = false;
 
-        // -- Rendering category --
-        let rendering_items: Vec<(&str, bool)> = vec![
-            ("Camera", !world.has::<Camera>(entity)),
-            ("MeshRenderer", !world.has::<MeshRenderer>(entity)),
-        ];
-        if self.show_category(ui, "Rendering", &rendering_items, &filter, world, entity) {
-            should_close = true;
-        }
-        any_shown |= rendering_items.iter().any(|(name, avail)| {
-            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
-        });
-
-        // -- Lighting category --
-        let lighting_items: Vec<(&str, bool)> = vec![
-            ("DirectionalLight", !world.has::<DirectionalLight>(entity)),
-            ("PointLight", !world.has::<PointLight>(entity)),
-            ("SpotLight", !world.has::<SpotLight>(entity)),
-        ];
-        if self.show_category(ui, "Lighting", &lighting_items, &filter, world, entity) {
-            should_close = true;
-        }
-        any_shown |= lighting_items.iter().any(|(name, avail)| {
-            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
-        });
-
-        // -- Physics category --
-        let physics_items: Vec<(&str, bool)> = vec![
-            ("RigidBody", !world.has::<RigidBody>(entity)),
-            ("Collider", !world.has::<Collider>(entity)),
-        ];
-        if self.show_category(ui, "Physics", &physics_items, &filter, world, entity) {
-            should_close = true;
-        }
-        any_shown |= physics_items.iter().any(|(name, avail)| {
-            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
-        });
-
-        // -- Gameplay category --
-        let gameplay_items: Vec<(&str, bool)> = vec![
+        let categories: &[(&str, Vec<(&str, bool)>)] = &[
             (
-                "CharacterController",
-                !world.has::<CharacterController>(entity),
+                "Rendering",
+                vec![
+                    ("Camera", !world.has::<Camera>(entity)),
+                    ("MeshRenderer", !world.has::<MeshRenderer>(entity)),
+                ],
             ),
-            ("SpawnPoint", !world.has::<SpawnPoint>(entity)),
-            ("Script", !world.has::<Script>(entity)),
+            (
+                "Lighting",
+                vec![
+                    ("DirectionalLight", !world.has::<DirectionalLight>(entity)),
+                    ("PointLight", !world.has::<PointLight>(entity)),
+                    ("SpotLight", !world.has::<SpotLight>(entity)),
+                ],
+            ),
+            (
+                "Physics",
+                vec![
+                    ("RigidBody", !world.has::<RigidBody>(entity)),
+                    ("Collider", !world.has::<Collider>(entity)),
+                ],
+            ),
+            (
+                "Gameplay",
+                vec![
+                    (
+                        "CharacterController",
+                        !world.has::<CharacterController>(entity),
+                    ),
+                    ("Spawn Point", !world.has::<SpawnPoint>(entity)),
+                    ("Script", !world.has::<Script>(entity)),
+                ],
+            ),
         ];
-        if self.show_category(ui, "Gameplay", &gameplay_items, &filter, world, entity) {
-            should_close = true;
+
+        for (category_name, items) in categories {
+            if self.show_category(ui, category_name, items, &filter, world, entity) {
+                should_close = true;
+            }
+            any_shown |= items
+                .iter()
+                .any(|(name, avail)| *avail && matches_search(name, &filter));
         }
-        any_shown |= gameplay_items.iter().any(|(name, avail)| {
-            *avail && (filter.is_empty() || name.to_lowercase().contains(&filter))
-        });
 
         if !any_shown {
             ui.label(
@@ -332,9 +319,7 @@ impl DetailsPanel {
     ) -> bool {
         let visible: Vec<&&str> = items
             .iter()
-            .filter(|(name, available)| {
-                *available && (filter.is_empty() || name.to_lowercase().contains(filter))
-            })
+            .filter(|(name, available)| *available && matches_search(name, filter))
             .map(|(name, _)| name)
             .collect();
 
@@ -342,12 +327,7 @@ impl DetailsPanel {
             return false;
         }
 
-        ui.label(
-            egui::RichText::new(category)
-                .color(TEXT_SECONDARY)
-                .small()
-                .strong(),
-        );
+        section_heading(ui, category);
 
         let mut added = false;
         for name in visible {
@@ -390,7 +370,13 @@ impl DetailsPanel {
             "CharacterController" => {
                 world.insert(entity, CharacterController::default());
             }
-            "SpawnPoint" => {
+            "Spawn Point" => {
+                if !world.has::<Transform>(entity) {
+                    world.insert(entity, Transform::default());
+                }
+                if !world.has::<MeshRenderer>(entity) {
+                    world.insert(entity, MeshRenderer::new("capsule"));
+                }
                 world.insert(entity, SpawnPoint::default());
             }
             "Script" => {
@@ -403,5 +389,41 @@ impl DetailsPanel {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_spawn_point_supplies_marker_components_when_missing() {
+        let mut world = World::new();
+        let entity = world.spawn(EntityName("Markerless".into()));
+
+        DetailsPanel::add_default_component(&mut world, entity, "Spawn Point");
+
+        assert!(world.has::<SpawnPoint>(entity));
+        assert!(world.has::<Transform>(entity));
+        let mesh = world
+            .get::<MeshRenderer>(entity)
+            .expect("spawn point should get a marker mesh");
+        assert_eq!(mesh.mesh, "capsule");
+    }
+
+    #[test]
+    fn add_spawn_point_preserves_existing_mesh() {
+        let mut world = World::new();
+        let entity = world.spawn(EntityName("Visible".into()));
+        world.insert(entity, Transform::default());
+        world.insert(entity, MeshRenderer::new("cube"));
+
+        DetailsPanel::add_default_component(&mut world, entity, "Spawn Point");
+
+        let mesh = world
+            .get::<MeshRenderer>(entity)
+            .expect("existing mesh should be preserved");
+        assert_eq!(mesh.mesh, "cube");
+        assert!(world.has::<SpawnPoint>(entity));
     }
 }

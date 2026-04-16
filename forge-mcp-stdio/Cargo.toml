@@ -1,0 +1,20 @@
+[package]
+name = "forge-mcp-stdio"
+version.workspace = true
+edition.workspace = true
+description = "Forge Engine MCP server — stdio JSON-RPC transport for AI clients"
+
+[dependencies]
+forge-core = { workspace = true }
+forge-mcp = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-renderer = { workspace = true }
+forge-physics = { workspace = true }
+forge-scene = { workspace = true }
+forge-scripting = { workspace = true }
+forge-terrain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

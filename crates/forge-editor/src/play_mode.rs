@@ -15,6 +15,12 @@ pub struct PlayModeState {
     saved_scene_ron: Option<String>,
     /// Entity spawned as the player character during play mode.
     pub player_entity: Option<forge_ecs::Entity>,
+    /// Camera entity used during play mode.
+    pub camera_entity: Option<forge_ecs::Entity>,
+    /// Editor fly-cam position/yaw snapshotted on enter_play.
+    /// Consumed by the editor binary via take_pending_editor_cam()
+    /// so Stop restores the fly-cam exactly where Play began.
+    pending_editor_cam: Option<(glam::Vec3, f32)>,
 }
 
 impl PlayModeState {
@@ -23,6 +29,8 @@ impl PlayModeState {
             mode: PlayMode::Editing,
             saved_scene_ron: None,
             player_entity: None,
+            camera_entity: None,
+            pending_editor_cam: None,
         }
     }
 
@@ -30,7 +38,17 @@ impl PlayModeState {
     ///
     /// If the scene snapshot fails (e.g. unserializable components), play mode
     /// still enters — the user just won't be able to restore the scene on stop.
-    pub fn enter_play(&mut self, world: &forge_ecs::World, spawner: &forge_scene::SceneSpawner) {
+    ///
+    /// `editor_cam_pos` and `editor_cam_yaw` are captured so the editor binary
+    /// can restore the fly-cam to its pre-play location on Stop. The caller
+    /// reads them back via [`take_pending_editor_cam`].
+    pub fn enter_play(
+        &mut self,
+        world: &forge_ecs::World,
+        spawner: &forge_scene::SceneSpawner,
+        editor_cam_pos: glam::Vec3,
+        editor_cam_yaw: f32,
+    ) {
         if self.mode != PlayMode::Editing {
             return;
         }
@@ -54,6 +72,7 @@ impl PlayModeState {
 
         // Always enter play mode regardless of snapshot success.
         self.mode = PlayMode::Playing;
+        self.pending_editor_cam = Some((editor_cam_pos, editor_cam_yaw));
     }
 
     /// Exit play mode: restore the snapshot if available.
@@ -81,10 +100,13 @@ impl PlayModeState {
                 }
             }
         } else {
-            tracing::warn!("No scene snapshot available — scene was not restored on play mode exit.");
+            tracing::warn!(
+                "No scene snapshot available — scene was not restored on play mode exit."
+            );
         }
         self.saved_scene_ron = None;
         self.player_entity = None;
+        self.camera_entity = None;
         self.mode = PlayMode::Editing;
     }
 
@@ -100,6 +122,12 @@ impl PlayModeState {
     /// Returns true if in Playing mode.
     pub fn is_playing(&self) -> bool {
         self.mode == PlayMode::Playing
+    }
+
+    /// Consume the saved editor fly-cam position/yaw. Returns `None` if
+    /// no play session has occurred since the last take.
+    pub fn take_pending_editor_cam(&mut self) -> Option<(glam::Vec3, f32)> {
+        self.pending_editor_cam.take()
     }
 }
 
@@ -144,7 +172,7 @@ mod tests {
 
         // Enter play mode.
         let mut play_state = PlayModeState::new();
-        play_state.enter_play(&world, &spawner);
+        play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
         assert_eq!(play_state.mode, PlayMode::Playing);
 
         // Modify the world during play.
@@ -180,7 +208,7 @@ mod tests {
         let scene = make_test_scene();
         spawner.spawn_scene(&mut world, &scene).unwrap();
 
-        play_state.enter_play(&world, &spawner);
+        play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
         assert_eq!(play_state.mode, PlayMode::Playing);
 
         play_state.toggle_pause();
@@ -206,11 +234,11 @@ mod tests {
         spawner.spawn_scene(&mut world, &scene).unwrap();
 
         let mut play_state = PlayModeState::new();
-        play_state.enter_play(&world, &spawner);
+        play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
         assert_eq!(play_state.mode, PlayMode::Playing);
 
         // Entering again should be a no-op.
-        play_state.enter_play(&world, &spawner);
+        play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
         assert_eq!(play_state.mode, PlayMode::Playing);
     }
 
@@ -225,5 +253,32 @@ mod tests {
         // Exiting while already editing should be a no-op.
         play_state.exit_play(&mut world, &spawner);
         assert_eq!(play_state.mode, PlayMode::Editing);
+    }
+
+    #[test]
+    fn enter_play_saves_editor_cam_and_take_retrieves_it() {
+        let spawner = SceneSpawner::new();
+        let mut world = World::new();
+        let scene = make_test_scene();
+        spawner.spawn_scene(&mut world, &scene).unwrap();
+
+        let mut play_state = PlayModeState::new();
+        let cam_pos = glam::Vec3::new(7.0, 3.0, -2.0);
+        let cam_yaw = 1.5_f32;
+
+        play_state.enter_play(&world, &spawner, cam_pos, cam_yaw);
+        // Before exit, take() returns the saved cam.
+        // (We exercise the exit → take path below instead.)
+
+        play_state.exit_play(&mut world, &spawner);
+
+        let taken = play_state.take_pending_editor_cam();
+        assert!(taken.is_some());
+        let (pos, yaw) = taken.unwrap();
+        assert!((pos - cam_pos).length() < 1e-5);
+        assert!((yaw - cam_yaw).abs() < 1e-5);
+
+        // Second take returns None.
+        assert!(play_state.take_pending_editor_cam().is_none());
     }
 }

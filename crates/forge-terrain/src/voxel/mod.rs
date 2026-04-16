@@ -107,245 +107,119 @@ fn default_detail_fade_end() -> f32 {
     64.0
 }
 
+impl VoxelMaterial {
+    /// Create a new material with sensible PBR defaults.
+    /// Only the material-specific fields (id, name, color, hardness, rarity,
+    /// emissive, transparent, roughness, metallic) need to be specified via
+    /// struct update syntax; all texture paths and fade distances use defaults.
+    #[allow(clippy::too_many_arguments)]
+    fn with_defaults(
+        id: VoxelMaterialId,
+        name: &str,
+        color: [f32; 3],
+        hardness: f32,
+        rarity: f32,
+        emissive: bool,
+        transparent: bool,
+        roughness: f32,
+        metallic: f32,
+    ) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            color,
+            hardness,
+            rarity,
+            emissive,
+            transparent,
+            albedo_texture: None,
+            normal_texture: None,
+            roughness_metallic_texture: None,
+            texture_scale: default_texture_scale(),
+            roughness,
+            metallic,
+            detail_fade_start: default_detail_fade_start(),
+            detail_fade_end: default_detail_fade_end(),
+        }
+    }
+}
+
+/// Look up a material's color by ID, returning magenta as the fallback for
+/// unknown/out-of-range material indices.
+pub fn material_color(materials: &[VoxelMaterial], id: VoxelMaterialId) -> [f32; 3] {
+    materials
+        .get(id.0 as usize)
+        .map(|m| m.color)
+        .unwrap_or([1.0, 0.0, 1.0])
+}
+
+/// Compute the world-space base voxel coordinates for a chunk, accounting for
+/// LOD downsampling where `original_chunk_resolution` may differ from the
+/// chunk's current runtime resolution.
+pub fn chunk_voxel_base(position: glam::IVec3, original_chunk_resolution: usize) -> (i32, i32, i32) {
+    let ocs = original_chunk_resolution as i32;
+    (
+        position.x * ocs,
+        position.y * ocs,
+        position.z * ocs,
+    )
+}
+
+/// Minimum voxel scale to avoid division by zero.
+pub const MIN_VOXEL_SCALE: f32 = 1e-4;
+
+/// Clamp a `f32` to the `[0, 1]` range (re-exported from `forge_math`).
+pub use forge_math::interpolation::clamp01;
+
+/// Normalize a 3-component vector, returning `fallback` when the input has
+/// zero (or near-zero) length (re-exported from `forge_math`).
+pub use forge_math::normalize_array3_or as normalize_vec3_or;
+
+/// Clamp a voxel scale to a safe minimum, preventing division by zero.
+#[inline]
+pub fn safe_voxel_scale(voxel_scale: f32) -> f32 {
+    voxel_scale.max(MIN_VOXEL_SCALE)
+}
+
+/// Convert a chunk grid position to a world-space voxel position using
+/// integer floor division and remainder. Returns `(chunk_index, local_index)`.
+#[inline]
+pub fn world_to_chunk_local(coord: i32, chunk_size: i32) -> (i32, usize) {
+    let chunk = coord.div_euclid(chunk_size);
+    let local = coord.rem_euclid(chunk_size) as usize;
+    (chunk, local)
+}
+
+/// Normalize an `[f32; 4]` weight array in-place so that the elements sum to 1.0.
+/// If all weights are zero, assigns full weight to `fallback_layer`.
+#[inline]
+pub fn normalize_weights(weights: &mut [f32; 4], fallback_layer: usize) {
+    let total: f32 = weights.iter().sum();
+    if total > 0.0 {
+        for w in weights.iter_mut() {
+            *w /= total;
+        }
+    } else if fallback_layer < 4 {
+        weights[fallback_layer] = 1.0;
+    }
+}
+
 pub fn default_materials() -> Vec<VoxelMaterial> {
     vec![
-        VoxelMaterial {
-            id: VoxelMaterialId::AIR,
-            name: "Air".into(),
-            color: [0.0; 3],
-            hardness: 0.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.0,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::STONE,
-            name: "Stone".into(),
-            color: [0.5, 0.5, 0.5],
-            hardness: 5.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.7,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::DIRT,
-            name: "Dirt".into(),
-            color: [0.45, 0.3, 0.15],
-            hardness: 1.5,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.95,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::GRASS,
-            name: "Grass".into(),
-            color: [0.2, 0.6, 0.15],
-            hardness: 1.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.9,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::SAND,
-            name: "Sand".into(),
-            color: [0.85, 0.75, 0.5],
-            hardness: 0.5,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.85,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::WATER,
-            name: "Water".into(),
-            color: [0.1, 0.3, 0.8],
-            hardness: 0.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.1,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::IRON_ORE,
-            name: "Iron Ore".into(),
-            color: [0.6, 0.45, 0.35],
-            hardness: 6.0,
-            rarity: 0.3,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.6,
-            metallic: 0.15,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::GOLD_ORE,
-            name: "Gold Ore".into(),
-            color: [0.9, 0.75, 0.2],
-            hardness: 4.0,
-            rarity: 0.7,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.5,
-            metallic: 0.2,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::DIAMOND,
-            name: "Diamond".into(),
-            color: [0.5, 0.9, 0.95],
-            hardness: 10.0,
-            rarity: 0.95,
-            emissive: true,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.15,
-            metallic: 0.3,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::WOOD,
-            name: "Wood".into(),
-            color: [0.55, 0.35, 0.15],
-            hardness: 2.0,
-            rarity: 0.0,
-            emissive: false,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.8,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::LEAVES,
-            name: "Leaves".into(),
-            color: [0.15, 0.5, 0.1],
-            hardness: 0.3,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.9,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::LAVA,
-            name: "Lava".into(),
-            color: [1.0, 0.3, 0.0],
-            hardness: 0.0,
-            rarity: 0.0,
-            emissive: true,
-            transparent: false,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.4,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::TALL_GRASS,
-            name: "Tall Grass".into(),
-            color: [0.3, 0.75, 0.22],
-            hardness: 0.1,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.95,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
-        VoxelMaterial {
-            id: VoxelMaterialId::BUSH_LEAVES,
-            name: "Bush Leaves".into(),
-            color: [0.18, 0.47, 0.14],
-            hardness: 0.25,
-            rarity: 0.0,
-            emissive: false,
-            transparent: true,
-            albedo_texture: None,
-            normal_texture: None,
-            roughness_metallic_texture: None,
-            texture_scale: 1.0,
-            roughness: 0.92,
-            metallic: 0.0,
-            detail_fade_start: 32.0,
-            detail_fade_end: 64.0,
-        },
+        //                          id                          name          color                    hard  rare  emis  trans rough metal
+        VoxelMaterial::with_defaults(VoxelMaterialId::AIR,        "Air",        [0.0;  3],             0.0,  0.0,  false, true,  0.0,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::STONE,      "Stone",      [0.5,  0.5,  0.5],    5.0,  0.0,  false, false, 0.7,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::DIRT,       "Dirt",       [0.45, 0.3,  0.15],   1.5,  0.0,  false, false, 0.95, 0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::GRASS,      "Grass",      [0.2,  0.6,  0.15],   1.0,  0.0,  false, false, 0.9,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::SAND,       "Sand",       [0.85, 0.75, 0.5],    0.5,  0.0,  false, false, 0.85, 0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::WATER,      "Water",      [0.1,  0.3,  0.8],    0.0,  0.0,  false, true,  0.1,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::IRON_ORE,   "Iron Ore",   [0.6,  0.45, 0.35],   6.0,  0.3,  false, false, 0.6,  0.15),
+        VoxelMaterial::with_defaults(VoxelMaterialId::GOLD_ORE,   "Gold Ore",   [0.9,  0.75, 0.2],    4.0,  0.7,  false, false, 0.5,  0.2),
+        VoxelMaterial::with_defaults(VoxelMaterialId::DIAMOND,    "Diamond",    [0.5,  0.9,  0.95],   10.0, 0.95, true,  false, 0.15, 0.3),
+        VoxelMaterial::with_defaults(VoxelMaterialId::WOOD,       "Wood",       [0.55, 0.35, 0.15],   2.0,  0.0,  false, false, 0.8,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::LEAVES,     "Leaves",     [0.15, 0.5,  0.1],    0.3,  0.0,  false, true,  0.9,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::LAVA,       "Lava",       [1.0,  0.3,  0.0],    0.0,  0.0,  true,  false, 0.4,  0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::TALL_GRASS, "Tall Grass", [0.3,  0.75, 0.22],   0.1,  0.0,  false, true,  0.95, 0.0),
+        VoxelMaterial::with_defaults(VoxelMaterialId::BUSH_LEAVES,"Bush Leaves",[0.18, 0.47, 0.14],   0.25, 0.0,  false, true,  0.92, 0.0),
     ]
 }

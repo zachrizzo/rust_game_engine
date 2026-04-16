@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::noise::{build_perm_table, fbm2d, lcg_step, lerp, ridged_fbm2d};
+
 /// Configuration for procedural terrain generation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerrainGenConfig {
@@ -60,123 +62,79 @@ impl Default for ErosionConfig {
     }
 }
 
-// --- Perlin noise implementation ---
-
-/// Permutation table seeded from a u64 seed.
-fn build_perm_table(seed: u64) -> [u8; 512] {
-    let mut perm = [0u8; 256];
-    for i in 0..256u16 {
-        perm[i as usize] = i as u8;
-    }
-    // Fisher-Yates shuffle with simple LCG
-    let mut rng = seed;
-    for i in (1..256).rev() {
-        rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let j = (rng >> 33) as usize % (i + 1);
-        perm.swap(i, j);
-    }
-    let mut table = [0u8; 512];
-    for i in 0..512 {
-        table[i] = perm[i % 256];
-    }
-    table
+/// Sample a blended height value (smooth fBm + ridged fBm) at the given
+/// coordinates. Extracted to avoid repeating the smooth+ridged+lerp pattern
+/// at every sampling site.
+#[inline]
+fn sample_blended_height(perm: &[u8; 512], x: f32, y: f32, config: &TerrainGenConfig) -> f32 {
+    let smooth = fbm2d(
+        perm,
+        x,
+        y,
+        config.octaves,
+        config.frequency,
+        config.lacunarity,
+        config.persistence,
+    );
+    let ridged = ridged_fbm2d(
+        perm,
+        x,
+        y,
+        config.octaves,
+        config.frequency,
+        config.lacunarity,
+        config.persistence,
+    );
+    lerp(smooth, ridged, config.ridge_weight)
 }
 
-fn fade(t: f32) -> f32 {
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+/// Check whether a grid position is within the safe interior bounds for
+/// erosion gradient lookups (needs one cell of margin on each side).
+#[inline]
+fn is_within_erosion_bounds(ix: usize, iy: usize, w: usize, h: usize) -> bool {
+    ix >= 1 && iy >= 1 && ix < w - 1 && iy < h - 1
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + t * (b - a)
+/// Compute the heightmap gradient at a grid position using central differences
+/// from the four cardinal neighbors.
+#[inline]
+fn heightmap_gradient(heightmap: &[f32], idx: usize, w: usize) -> (f32, f32) {
+    let gx = heightmap[idx + 1] - heightmap[idx.saturating_sub(1)];
+    let gy = heightmap[idx + w] - heightmap[idx.saturating_sub(w)];
+    (gx, gy)
 }
 
-fn grad2d(hash: u8, x: f32, y: f32) -> f32 {
-    match hash & 3 {
-        0 => x + y,
-        1 => -x + y,
-        2 => x - y,
-        _ => -x - y,
+/// Mutable state for a single erosion droplet, bundling the repeated
+/// set of variables that every droplet simulation step needs.
+struct Droplet {
+    pos_x: f32,
+    pos_y: f32,
+    dir_x: f32,
+    dir_y: f32,
+    speed: f32,
+    water: f32,
+    sediment: f32,
+}
+
+impl Droplet {
+    fn new(pos_x: f32, pos_y: f32) -> Self {
+        Self {
+            pos_x,
+            pos_y,
+            dir_x: 0.0,
+            dir_y: 0.0,
+            speed: 1.0,
+            water: 1.0,
+            sediment: 0.0,
+        }
     }
 }
 
-fn perlin2d(perm: &[u8; 512], x: f32, y: f32) -> f32 {
-    let xi = x.floor() as i32 & 255;
-    let yi = y.floor() as i32 & 255;
-
-    let xf = x - x.floor();
-    let yf = y - y.floor();
-
-    let u = fade(xf);
-    let v = fade(yf);
-
-    let xi = xi as usize;
-    let yi = yi as usize;
-
-    let aa = perm[perm[xi] as usize + yi];
-    let ab = perm[perm[xi] as usize + yi + 1];
-    let ba = perm[perm[xi + 1] as usize + yi];
-    let bb = perm[perm[xi + 1] as usize + yi + 1];
-
-    let x1 = lerp(grad2d(aa, xf, yf), grad2d(ba, xf - 1.0, yf), u);
-    let x2 = lerp(grad2d(ab, xf, yf - 1.0), grad2d(bb, xf - 1.0, yf - 1.0), u);
-
-    // Result is in [-1, 1], map to [0, 1]
-    (lerp(x1, x2, v) + 1.0) * 0.5
-}
-
-/// Fractional Brownian motion: sum of noise octaves.
-fn fbm(
-    perm: &[u8; 512],
-    x: f32,
-    y: f32,
-    octaves: u32,
-    frequency: f32,
-    lacunarity: f32,
-    persistence: f32,
-) -> f32 {
-    let mut value = 0.0f32;
-    let mut freq = frequency;
-    let mut amp = 1.0f32;
-    let mut max_amp = 0.0f32;
-
-    for _ in 0..octaves {
-        value += perlin2d(perm, x * freq, y * freq) * amp;
-        max_amp += amp;
-        freq *= lacunarity;
-        amp *= persistence;
+/// Clamp every value in the heightmap to `[0, 1]`.
+fn clamp_heightmap(heightmap: &mut [f32]) {
+    for v in heightmap.iter_mut() {
+        *v = v.clamp(0.0, 1.0);
     }
-
-    value / max_amp
-}
-
-/// Ridged noise: absolute value gives sharp ridges.
-fn ridged_fbm(
-    perm: &[u8; 512],
-    x: f32,
-    y: f32,
-    octaves: u32,
-    frequency: f32,
-    lacunarity: f32,
-    persistence: f32,
-) -> f32 {
-    let mut value = 0.0f32;
-    let mut freq = frequency;
-    let mut amp = 1.0f32;
-    let mut max_amp = 0.0f32;
-
-    for _ in 0..octaves {
-        let n = perlin2d(perm, x * freq, y * freq);
-        // Invert the absolute value to create ridges
-        let ridge = 1.0 - (n * 2.0 - 1.0).abs();
-        value += ridge * ridge * amp;
-        max_amp += amp;
-        freq *= lacunarity;
-        amp *= persistence;
-    }
-
-    value / max_amp
 }
 
 /// Generate a heightmap using fBm noise with optional ridge blending.
@@ -186,29 +144,7 @@ pub fn generate_heightmap(config: &TerrainGenConfig, width: u32, height: u32) ->
 
     for y in 0..height {
         for x in 0..width {
-            let fx = x as f32;
-            let fy = y as f32;
-
-            let smooth = fbm(
-                &perm,
-                fx,
-                fy,
-                config.octaves,
-                config.frequency,
-                config.lacunarity,
-                config.persistence,
-            );
-            let ridged = ridged_fbm(
-                &perm,
-                fx,
-                fy,
-                config.octaves,
-                config.frequency,
-                config.lacunarity,
-                config.persistence,
-            );
-
-            let h = lerp(smooth, ridged, config.ridge_weight);
+            let h = sample_blended_height(&perm, x as f32, y as f32, config);
             heightmap[(y * width + x) as usize] = h.clamp(0.0, 1.0);
         }
     }
@@ -233,53 +169,44 @@ pub fn apply_hydraulic_erosion(
 
     for _ in 0..config.iterations {
         // Random starting position
-        rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let mut pos_x = (rng >> 33) as f32 % (width - 2) as f32 + 1.0;
-        rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let mut pos_y = (rng >> 33) as f32 % (height - 2) as f32 + 1.0;
+        rng = lcg_step(rng);
+        let start_x = (rng >> 33) as f32 % (width - 2) as f32 + 1.0;
+        rng = lcg_step(rng);
+        let start_y = (rng >> 33) as f32 % (height - 2) as f32 + 1.0;
 
-        let mut dir_x = 0.0f32;
-        let mut dir_y = 0.0f32;
-        let mut speed = 1.0f32;
-        let mut water = 1.0f32;
-        let mut sediment = 0.0f32;
+        let mut droplet = Droplet::new(start_x, start_y);
 
         for _ in 0..64 {
-            let ix = pos_x as usize;
-            let iy = pos_y as usize;
+            let ix = droplet.pos_x as usize;
+            let iy = droplet.pos_y as usize;
 
-            if ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1 {
+            if !is_within_erosion_bounds(ix, iy, w, h) {
                 break;
             }
 
             // Compute gradient using neighbors
             let idx = iy * w + ix;
             let h_here = heightmap[idx];
-            let gx = heightmap[idx + 1] - heightmap[idx.saturating_sub(1)];
-            let gy = heightmap[idx + w] - heightmap[idx.saturating_sub(w)];
+            let (gx, gy) = heightmap_gradient(heightmap, idx, w);
 
             // Update direction with inertia
-            dir_x = dir_x * config.inertia - gx * (1.0 - config.inertia);
-            dir_y = dir_y * config.inertia - gy * (1.0 - config.inertia);
+            droplet.dir_x = droplet.dir_x * config.inertia - gx * (1.0 - config.inertia);
+            droplet.dir_y = droplet.dir_y * config.inertia - gy * (1.0 - config.inertia);
 
-            let len = (dir_x * dir_x + dir_y * dir_y).sqrt();
+            let len = (droplet.dir_x * droplet.dir_x + droplet.dir_y * droplet.dir_y).sqrt();
             if len < 1e-6 {
                 break;
             }
-            dir_x /= len;
-            dir_y /= len;
+            droplet.dir_x /= len;
+            droplet.dir_y /= len;
 
             // Move the droplet
-            let new_x = pos_x + dir_x;
-            let new_y = pos_y + dir_y;
+            let new_x = droplet.pos_x + droplet.dir_x;
+            let new_y = droplet.pos_y + droplet.dir_y;
 
             let nix = new_x as usize;
             let niy = new_y as usize;
-            if nix < 1 || niy < 1 || nix >= w - 1 || niy >= h - 1 {
+            if !is_within_erosion_bounds(nix, niy, w, h) {
                 break;
             }
 
@@ -287,39 +214,37 @@ pub fn apply_hydraulic_erosion(
             let h_diff = h_new - h_here;
 
             // Compute sediment capacity
-            let cap = (-h_diff * speed * water * config.capacity).max(0.01);
+            let cap = (-h_diff * droplet.speed * droplet.water * config.capacity).max(0.01);
 
-            if sediment > cap || h_diff > 0.0 {
+            if droplet.sediment > cap || h_diff > 0.0 {
                 // Deposit sediment
                 let deposit = if h_diff > 0.0 {
-                    h_diff.min(sediment)
+                    h_diff.min(droplet.sediment)
                 } else {
-                    (sediment - cap) * config.deposition
+                    (droplet.sediment - cap) * config.deposition
                 };
                 heightmap[idx] += deposit;
-                sediment -= deposit;
+                droplet.sediment -= deposit;
             } else {
                 // Erode terrain
-                let erode = ((cap - sediment) * config.erosion_rate).min(-h_diff);
+                let erode = ((cap - droplet.sediment) * config.erosion_rate).min(-h_diff);
                 heightmap[idx] -= erode;
-                sediment += erode;
+                droplet.sediment += erode;
             }
 
-            pos_x = new_x;
-            pos_y = new_y;
-            speed = (speed * speed + h_diff).sqrt().max(0.01);
-            water *= 1.0 - config.evaporation;
+            droplet.pos_x = new_x;
+            droplet.pos_y = new_y;
+            droplet.speed = (droplet.speed * droplet.speed + h_diff).sqrt().max(0.01);
+            droplet.water *= 1.0 - config.evaporation;
 
-            if water < 0.01 {
+            if droplet.water < 0.01 {
                 break;
             }
         }
     }
 
     // Clamp final heights
-    for v in heightmap.iter_mut() {
-        *v = v.clamp(0.0, 1.0);
-    }
+    clamp_heightmap(heightmap);
 }
 
 #[cfg(test)]

@@ -5,23 +5,66 @@
 //! (irradiance + prefiltered specular) are created on the GPU side in the
 //! editor binary; this module only owns the portable, GPU-agnostic pieces.
 
-use serde::{Deserialize, Serialize};
+use crate::common::{
+    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
+    clamp_f32, postprocess_config,
+    DEFAULT_ENABLED, DEFAULT_INTENSITY,
+};
 
-/// Runtime configuration for the IBL contribution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct IblConfig {
-    /// Master switch — when `false` the shader falls back to flat ambient.
-    pub enabled: bool,
-    /// Multiplier applied to both diffuse and specular IBL terms.
-    pub intensity: f32,
+postprocess_config! {
+    /// Runtime configuration for the IBL contribution.
+    pub struct IblConfig {
+        /// Master switch — when `false` the shader falls back to flat ambient.
+        pub enabled: bool,
+        /// Multiplier applied to both diffuse and specular IBL terms.
+        pub intensity: f32,
+    }
 }
 
 impl Default for IblConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            intensity: 1.0,
+            enabled: DEFAULT_ENABLED,
+            intensity: DEFAULT_INTENSITY,
+        }
+    }
+}
+
+// Fix 8: Shared trait implementation.
+impl PostProcessEffect for IblConfig {
+    fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    fn effect_name(&self) -> &'static str {
+        "IBL"
+    }
+}
+
+// Fix 9: Quality presets — IBL quality is not resolution-dependent, but
+// intensity can be tuned.
+impl QualityPreset for IblConfig {
+    fn from_quality(quality: Quality) -> Self {
+        match quality {
+            Quality::Low => Self { enabled: false, intensity: DEFAULT_INTENSITY },
+            Quality::Medium | Quality::High | Quality::Ultra => Self {
+                enabled: true,
+                intensity: DEFAULT_INTENSITY,
+            },
+        }
+    }
+}
+
+// Fix 10: Validate/clamp fields.
+impl ValidateConfig for IblConfig {
+    fn validated(self) -> Self {
+        Self {
+            intensity: clamp_f32(self.intensity, 0.0, 10.0),
+            ..self
         }
     }
 }
@@ -145,8 +188,6 @@ mod tests {
         for [s, b] in &lut {
             assert!(s.is_finite(), "scale must be finite");
             assert!(b.is_finite(), "bias must be finite");
-            // Values should be in [0, ~1] range (can slightly exceed 1 due to
-            // numerical integration but should be reasonable).
             assert!(*s >= 0.0 && *s < 2.0, "scale out of range: {s}");
             assert!(*b >= 0.0 && *b < 2.0, "bias out of range: {b}");
         }
@@ -161,12 +202,36 @@ mod tests {
 
     #[test]
     fn ibl_config_ron_roundtrip() {
-        let cfg = IblConfig {
-            enabled: true,
-            intensity: 0.75,
-        };
-        let s = ron::to_string(&cfg).expect("serialize");
-        let d: IblConfig = ron::from_str(&s).expect("deserialize");
-        assert_eq!(cfg, d);
+        use crate::test_utils::assert_ron_roundtrip;
+        assert_ron_roundtrip!(
+            IblConfig {
+                enabled: true,
+                intensity: 0.75,
+            },
+            IblConfig
+        );
+    }
+
+    #[test]
+    fn ibl_effect_trait() {
+        let mut cfg = IblConfig::default();
+        assert!(!cfg.is_enabled());
+        assert_eq!(cfg.effect_name(), "IBL");
+        cfg.set_enabled(true);
+        assert!(cfg.is_enabled());
+    }
+
+    #[test]
+    fn ibl_quality_presets() {
+        let low = IblConfig::from_quality(Quality::Low);
+        let high = IblConfig::from_quality(Quality::High);
+        assert!(!low.enabled);
+        assert!(high.enabled);
+    }
+
+    #[test]
+    fn ibl_validate_clamps() {
+        let cfg = IblConfig { enabled: true, intensity: -5.0 }.validated();
+        assert_eq!(cfg.intensity, 0.0);
     }
 }

@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use crate::change_detection::Tick;
-use crate::component::{Component, Components};
+use crate::component::{Component, ComponentId, Components};
 use crate::storage::archetype::Archetype;
 use crate::storage::table::Table;
 
@@ -25,16 +25,41 @@ pub trait QueryFilter {
     }
 }
 
+// ── Shared helpers for filter implementations ──
+
+/// Returns true if the archetype contains the given component type.
+/// Used by With, Changed, Added, and the WorldQuery impls for &T / &mut T.
+#[inline]
+pub(crate) fn archetype_contains_component<T: Component>(
+    archetype: &Archetype,
+    components: &Components,
+) -> bool {
+    components
+        .component_id::<T>()
+        .is_some_and(|id| archetype.contains(id))
+}
+
+/// Checks a per-entity tick condition for a component column.
+/// The `check` closure receives the ticks for the row and returns whether the
+/// entity passes the filter.
+fn check_entity_ticks(
+    table: &Table,
+    table_row: usize,
+    comp_id: ComponentId,
+    check: impl FnOnce(&crate::change_detection::ComponentTicks) -> bool,
+) -> bool {
+    table
+        .get_column(comp_id)
+        .and_then(|col| col.get_ticks(table_row))
+        .is_some_and(check)
+}
+
 /// Filter that requires the entity to have component T.
 pub struct With<T: Component>(PhantomData<T>);
 
 impl<T: Component> QueryFilter for With<T> {
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            archetype.contains(id)
-        } else {
-            false
-        }
+        archetype_contains_component::<T>(archetype, components)
     }
 }
 
@@ -43,11 +68,9 @@ pub struct Without<T: Component>(PhantomData<T>);
 
 impl<T: Component> QueryFilter for Without<T> {
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            !archetype.contains(id)
-        } else {
-            true // If not registered, no entity has it.
-        }
+        components
+            .component_id::<T>()
+            .is_none_or(|id| !archetype.contains(id))
     }
 }
 
@@ -56,12 +79,7 @@ pub struct Changed<T: Component>(PhantomData<T>);
 
 impl<T: Component> QueryFilter for Changed<T> {
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        // Archetype must have the component.
-        if let Some(id) = components.component_id::<T>() {
-            archetype.contains(id)
-        } else {
-            false
-        }
+        archetype_contains_component::<T>(archetype, components)
     }
 
     fn matches_entity(
@@ -71,14 +89,11 @@ impl<T: Component> QueryFilter for Changed<T> {
         last_run: Tick,
         this_run: Tick,
     ) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            if let Some(column) = table.get_column(id) {
-                if let Some(ticks) = column.get_ticks(table_row) {
-                    return ticks.is_changed(last_run, this_run);
-                }
-            }
-        }
-        false
+        components.component_id::<T>().is_some_and(|id| {
+            check_entity_ticks(table, table_row, id, |ticks| {
+                ticks.is_changed(last_run, this_run)
+            })
+        })
     }
 }
 
@@ -87,11 +102,7 @@ pub struct Added<T: Component>(PhantomData<T>);
 
 impl<T: Component> QueryFilter for Added<T> {
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            archetype.contains(id)
-        } else {
-            false
-        }
+        archetype_contains_component::<T>(archetype, components)
     }
 
     fn matches_entity(
@@ -101,14 +112,11 @@ impl<T: Component> QueryFilter for Added<T> {
         last_run: Tick,
         this_run: Tick,
     ) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            if let Some(column) = table.get_column(id) {
-                if let Some(ticks) = column.get_ticks(table_row) {
-                    return ticks.is_added(last_run, this_run);
-                }
-            }
-        }
-        false
+        components.component_id::<T>().is_some_and(|id| {
+            check_entity_ticks(table, table_row, id, |ticks| {
+                ticks.is_added(last_run, this_run)
+            })
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 //! CPU-side light extraction and packing helpers.
 
 use forge_ecs::{Entity, QueryState, World};
-use forge_math::Transform;
+use forge_math::{Transform, normalize_or};
 use glam::Vec3;
 use tracing::warn;
 
@@ -12,17 +12,13 @@ const DIRECTIONAL_LIGHT_TYPE: f32 = 0.0;
 const POINT_LIGHT_TYPE: f32 = 1.0;
 const SPOT_LIGHT_TYPE: f32 = 2.0;
 
-fn normalize_or_default(direction: Vec3, fallback: Vec3) -> Vec3 {
-    let length_sq = direction.length_squared();
-    if length_sq > 0.0 {
-        direction / length_sq.sqrt()
-    } else {
-        fallback
-    }
+/// Pack an `[r, g, b]` color array and scalar intensity into a GPU vec4.
+fn pack_color_intensity(color: &[f32; 3], intensity: f32) -> [f32; 4] {
+    [color[0], color[1], color[2], intensity]
 }
 
 fn pack_directional_light(light: &DirectionalLight, transform: &Transform) -> GpuLight {
-    let direction = normalize_or_default(transform.forward(), Vec3::NEG_Z);
+    let direction = normalize_or(transform.forward(), Vec3::NEG_Z);
     GpuLight {
         position_range: [0.0, 0.0, 0.0, 0.0],
         direction_type: [
@@ -31,12 +27,7 @@ fn pack_directional_light(light: &DirectionalLight, transform: &Transform) -> Gp
             direction.z,
             DIRECTIONAL_LIGHT_TYPE,
         ],
-        color_intensity: [
-            light.color[0],
-            light.color[1],
-            light.color[2],
-            light.intensity,
-        ],
+        color_intensity: pack_color_intensity(&light.color, light.intensity),
         spot_params: [0.0; 4],
     }
 }
@@ -46,28 +37,18 @@ fn pack_point_light(light: &PointLight, transform: &Transform) -> GpuLight {
     GpuLight {
         position_range: [position.x, position.y, position.z, light.range],
         direction_type: [0.0, 0.0, 0.0, POINT_LIGHT_TYPE],
-        color_intensity: [
-            light.color[0],
-            light.color[1],
-            light.color[2],
-            light.intensity,
-        ],
+        color_intensity: pack_color_intensity(&light.color, light.intensity),
         spot_params: [0.0; 4],
     }
 }
 
 fn pack_spot_light(light: &SpotLight, transform: &Transform) -> GpuLight {
     let position = transform.translation;
-    let direction = normalize_or_default(transform.forward(), Vec3::NEG_Z);
+    let direction = normalize_or(transform.forward(), Vec3::NEG_Z);
     GpuLight {
         position_range: [position.x, position.y, position.z, light.range],
         direction_type: [direction.x, direction.y, direction.z, SPOT_LIGHT_TYPE],
-        color_intensity: [
-            light.color[0],
-            light.color[1],
-            light.color[2],
-            light.intensity,
-        ],
+        color_intensity: pack_color_intensity(&light.color, light.intensity),
         spot_params: [light.inner_angle.cos(), light.outer_angle.cos(), -1.0, 0.0],
     }
 }
@@ -109,68 +90,61 @@ pub fn extract_ambient_light(world: &World) -> [f32; 4] {
     }
 }
 
-/// Builds the packed light buffer used by the renderer's GPU upload path.
-pub fn build_light_buffer(world: &World) -> LightBufferData {
-    let mut buffer = LightBufferData::default();
-    let mut slot = 0usize;
+/// Pack a pre-sorted batch of GPU lights into the buffer starting at `slot`.
+/// Returns the updated slot index and whether any lights were truncated.
+fn pack_sorted_lights(
+    buffer: &mut LightBufferData,
+    mut slot: usize,
+    lights: &[(GpuLight, f32)],
+) -> (usize, bool) {
     let mut truncated = false;
-
-    let mut directional =
-        QueryState::<(Entity, &DirectionalLight, &Transform)>::new(world).collect(world);
-    directional.sort_by_key(|(entity, ..)| *entity);
-    for (_, light, transform) in directional {
+    for (gpu_light, light_type) in lights {
         if slot >= MAX_LIGHTS {
             truncated = true;
             break;
         }
-        pack_light_slot(
-            &mut buffer,
-            slot,
-            pack_directional_light(light, transform),
-            DIRECTIONAL_LIGHT_TYPE,
-        );
+        pack_light_slot(buffer, slot, *gpu_light, *light_type);
         slot += 1;
     }
+    (slot, truncated)
+}
 
-    if slot < MAX_LIGHTS {
-        let mut point = QueryState::<(Entity, &PointLight, &Transform)>::new(world).collect(world);
-        point.sort_by_key(|(entity, ..)| *entity);
-        for (_, light, transform) in point {
-            if slot >= MAX_LIGHTS {
-                truncated = true;
-                break;
-            }
-            pack_light_slot(
-                &mut buffer,
-                slot,
-                pack_point_light(light, transform),
-                POINT_LIGHT_TYPE,
-            );
-            slot += 1;
-        }
-    } else {
-        truncated = true;
-    }
+/// Query, sort by entity, and pack lights of a single type.
+fn query_and_pack<L: forge_ecs::Component>(
+    world: &World,
+    buffer: &mut LightBufferData,
+    slot: usize,
+    pack_fn: fn(&L, &Transform) -> GpuLight,
+    light_type: f32,
+) -> (usize, bool) {
+    let mut entries = QueryState::<(Entity, &L, &Transform)>::new(world).collect(world);
+    entries.sort_by_key(|(entity, ..)| *entity);
+    let packed: Vec<(GpuLight, f32)> = entries
+        .into_iter()
+        .map(|(_, light, transform)| (pack_fn(light, transform), light_type))
+        .collect();
+    pack_sorted_lights(buffer, slot, &packed)
+}
 
-    if slot < MAX_LIGHTS {
-        let mut spot = QueryState::<(Entity, &SpotLight, &Transform)>::new(world).collect(world);
-        spot.sort_by_key(|(entity, ..)| *entity);
-        for (_, light, transform) in spot {
-            if slot >= MAX_LIGHTS {
-                truncated = true;
-                break;
-            }
-            pack_light_slot(
-                &mut buffer,
-                slot,
-                pack_spot_light(light, transform),
-                SPOT_LIGHT_TYPE,
-            );
-            slot += 1;
-        }
-    } else {
-        truncated = true;
-    }
+/// Builds the packed light buffer used by the renderer's GPU upload path.
+pub fn build_light_buffer(world: &World) -> LightBufferData {
+    let mut buffer = LightBufferData::default();
+    let mut truncated = false;
+
+    let (slot, t) = query_and_pack::<DirectionalLight>(
+        world, &mut buffer, 0, pack_directional_light, DIRECTIONAL_LIGHT_TYPE,
+    );
+    truncated |= t;
+
+    let (slot, t) = query_and_pack::<PointLight>(
+        world, &mut buffer, slot, pack_point_light, POINT_LIGHT_TYPE,
+    );
+    truncated |= t;
+
+    let (_slot, t) = query_and_pack::<SpotLight>(
+        world, &mut buffer, slot, pack_spot_light, SPOT_LIGHT_TYPE,
+    );
+    truncated |= t;
 
     if truncated {
         warn!(

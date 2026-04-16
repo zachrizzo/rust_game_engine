@@ -1,161 +1,38 @@
 use super::chunk::VoxelChunk;
-use super::config::{BiomeConfig, WorldGenConfig};
+use super::config::{BiomeConfig, OreConfig, WorldGenConfig};
 use super::tree::{self, TreeConfig};
-use super::{Voxel, VoxelMaterialId};
+use super::{clamp01, safe_voxel_scale, Voxel, VoxelMaterialId};
+use crate::noise::{build_perm_table, fbm2d, perlin3d, simple_hash};
 use std::cmp::Ordering;
-
-fn build_perm_table(seed: u64) -> [u8; 512] {
-    let mut perm = [0u8; 256];
-    for i in 0..256u16 {
-        perm[i as usize] = i as u8;
-    }
-    let mut rng = seed;
-    for i in (1..256).rev() {
-        rng = rng
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let j = (rng >> 33) as usize % (i + 1);
-        perm.swap(i, j);
-    }
-    let mut table = [0u8; 512];
-    for i in 0..512 {
-        table[i] = perm[i % 256];
-    }
-    table
-}
-
-fn fade(t: f32) -> f32 {
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + t * (b - a)
-}
-
-fn grad2d(hash: u8, x: f32, y: f32) -> f32 {
-    match hash & 3 {
-        0 => x + y,
-        1 => -x + y,
-        2 => x - y,
-        _ => -x - y,
-    }
-}
-
-fn grad3d(hash: u8, x: f32, y: f32, z: f32) -> f32 {
-    let h = hash & 15;
-    let u = if h < 8 { x } else { y };
-    let v = if h < 4 {
-        y
-    } else if h == 12 || h == 14 {
-        x
-    } else {
-        z
-    };
-    let a = if h & 1 == 0 { u } else { -u };
-    let b = if h & 2 == 0 { v } else { -v };
-    a + b
-}
-
-fn perlin2d(perm: &[u8; 512], x: f32, y: f32) -> f32 {
-    let xi = x.floor() as i32 & 255;
-    let yi = y.floor() as i32 & 255;
-    let xf = x - x.floor();
-    let yf = y - y.floor();
-    let u = fade(xf);
-    let v = fade(yf);
-    let xi = xi as usize;
-    let yi = yi as usize;
-    let aa = perm[perm[xi] as usize + yi];
-    let ab = perm[perm[xi] as usize + yi + 1];
-    let ba = perm[perm[xi + 1] as usize + yi];
-    let bb = perm[perm[xi + 1] as usize + yi + 1];
-    let x1 = lerp(grad2d(aa, xf, yf), grad2d(ba, xf - 1.0, yf), u);
-    let x2 = lerp(grad2d(ab, xf, yf - 1.0), grad2d(bb, xf - 1.0, yf - 1.0), u);
-    (lerp(x1, x2, v) + 1.0) * 0.5
-}
-
-fn perlin3d(perm: &[u8; 512], x: f32, y: f32, z: f32) -> f32 {
-    let xi = x.floor() as i32 & 255;
-    let yi = y.floor() as i32 & 255;
-    let zi = z.floor() as i32 & 255;
-    let xf = x - x.floor();
-    let yf = y - y.floor();
-    let zf = z - z.floor();
-    let u = fade(xf);
-    let v = fade(yf);
-    let w = fade(zf);
-    let xi = xi as usize;
-    let yi = yi as usize;
-    let zi = zi as usize;
-
-    let a = perm[xi] as usize + yi;
-    let aa = perm[a] as usize + zi;
-    let ab = perm[a + 1] as usize + zi;
-    let b = perm[xi + 1] as usize + yi;
-    let ba = perm[b] as usize + zi;
-    let bb = perm[b + 1] as usize + zi;
-
-    let x1 = lerp(
-        grad3d(perm[aa], xf, yf, zf),
-        grad3d(perm[ba], xf - 1.0, yf, zf),
-        u,
-    );
-    let x2 = lerp(
-        grad3d(perm[ab], xf, yf - 1.0, zf),
-        grad3d(perm[bb], xf - 1.0, yf - 1.0, zf),
-        u,
-    );
-    let y1 = lerp(x1, x2, v);
-
-    let x3 = lerp(
-        grad3d(perm[aa + 1], xf, yf, zf - 1.0),
-        grad3d(perm[ba + 1], xf - 1.0, yf, zf - 1.0),
-        u,
-    );
-    let x4 = lerp(
-        grad3d(perm[ab + 1], xf, yf - 1.0, zf - 1.0),
-        grad3d(perm[bb + 1], xf - 1.0, yf - 1.0, zf - 1.0),
-        u,
-    );
-    let y2 = lerp(x3, x4, v);
-
-    (lerp(y1, y2, w) + 1.0) * 0.5
-}
-
-fn fbm2d(
-    perm: &[u8; 512],
-    x: f32,
-    y: f32,
-    octaves: u32,
-    frequency: f32,
-    lacunarity: f32,
-    persistence: f32,
-) -> f32 {
-    let mut value = 0.0f32;
-    let mut freq = frequency;
-    let mut amp = 1.0f32;
-    let mut max_amp = 0.0f32;
-    for _ in 0..octaves {
-        value += perlin2d(perm, x * freq, y * freq) * amp;
-        max_amp += amp;
-        freq *= lacunarity;
-        amp *= persistence;
-    }
-    value / max_amp
-}
-
-fn simple_hash(seed: u64, x: i32, z: i32) -> u64 {
-    let mut h = seed;
-    h = h.wrapping_add(x as u64).wrapping_mul(6364136223846793005);
-    h = h.wrapping_add(z as u64).wrapping_mul(1442695040888963407);
-    h ^ (h >> 33)
-}
 
 /// Fixed world-space chunk span for voxel terrain generation (meters).
 pub const DEFAULT_CHUNK_WORLD_SPAN: f32 = 16.0;
-
-const MIN_VOXEL_SCALE: f32 = 1e-4;
+const MIN_RESOLUTION: usize = 2;
 const SURFACE_BLEND_WIDTH_BASE: f32 = 6.0;
+
+/// Normalized chunk parameters — clamps resolution and voxel scale once so
+/// every call site does not need to repeat the same guards.
+struct ChunkParams {
+    resolution: usize,
+    voxel_scale: f32,
+}
+
+impl ChunkParams {
+    #[inline]
+    fn new(chunk_resolution: usize, effective_voxel_scale: f32) -> Self {
+        Self {
+            resolution: chunk_resolution.max(MIN_RESOLUTION),
+            voxel_scale: safe_voxel_scale(effective_voxel_scale),
+        }
+    }
+
+    /// Destructure into `(resolution, voxel_scale)` to avoid repeating
+    /// field access at every call site.
+    #[inline]
+    fn into_parts(self) -> (usize, f32) {
+        (self.resolution, self.voxel_scale)
+    }
+}
 const SURFACE_GRASS_BAND_WORLD: f32 = 0.5;
 const SURFACE_DIRT_BAND_WORLD: f32 = 4.5;
 const TREE_CELL_WORLD: f32 = 1.0;
@@ -163,7 +40,7 @@ const TREE_MARGIN_WORLD: f32 = 2.0;
 
 #[inline]
 fn world_units_to_voxels(distance_world: f32, voxel_scale: f32) -> i32 {
-    ((distance_world / voxel_scale.max(MIN_VOXEL_SCALE)).ceil() as i32).max(1)
+    ((distance_world / safe_voxel_scale(voxel_scale)).ceil() as i32).max(1)
 }
 
 #[inline]
@@ -172,8 +49,18 @@ fn is_in_bounds_i32(v: i32, max: usize) -> bool {
 }
 
 #[inline]
-fn local_to_world(origin: f32, local: usize, voxel_scale: f32) -> f32 {
+pub(crate) fn local_to_world(origin: f32, local: usize, voxel_scale: f32) -> f32 {
     origin + local as f32 * voxel_scale
+}
+
+/// Compute the XZ world-space coordinates for a column from local indices.
+/// Eliminates the repeated `local_to_world` pair for the horizontal axes.
+#[inline]
+fn column_world_xz(origin: glam::Vec3, lx: usize, lz: usize, voxel_scale: f32) -> (f32, f32) {
+    (
+        local_to_world(origin.x, lx, voxel_scale),
+        local_to_world(origin.z, lz, voxel_scale),
+    )
 }
 
 #[inline]
@@ -183,12 +70,41 @@ fn world_to_local_index(
     voxel_scale: f32,
     resolution: usize,
 ) -> Option<usize> {
-    let local = ((world - origin) / voxel_scale.max(MIN_VOXEL_SCALE)).floor() as i32;
+    let local = ((world - origin) / safe_voxel_scale(voxel_scale)).floor() as i32;
     if is_in_bounds_i32(local, resolution) {
         Some(local as usize)
     } else {
         None
     }
+}
+
+/// Convert a 3D world-space point to local voxel indices for all three axes.
+/// Returns `None` if any axis falls outside the chunk bounds.
+#[inline]
+fn world_to_local_3d(
+    world: glam::Vec3,
+    origin: glam::Vec3,
+    voxel_scale: f32,
+    resolution: usize,
+) -> Option<(usize, usize, usize)> {
+    let lx = world_to_local_index(world.x, origin.x, voxel_scale, resolution)?;
+    let ly = world_to_local_index(world.y, origin.y, voxel_scale, resolution)?;
+    let lz = world_to_local_index(world.z, origin.z, voxel_scale, resolution)?;
+    Some((lx, ly, lz))
+}
+
+/// Convert a world-space coordinate to a local voxel index, clamped to
+/// `[0, resolution - 1]`. Used by tree stamping and similar systems that
+/// need to intersect an AABB with the chunk grid.
+#[inline]
+pub(crate) fn world_to_local_clamped(
+    world: f32,
+    origin: f32,
+    voxel_scale: f32,
+    resolution: usize,
+) -> usize {
+    let local = ((world - origin) / voxel_scale).floor() as i64;
+    local.clamp(0, resolution as i64 - 1) as usize
 }
 
 #[inline]
@@ -198,7 +114,7 @@ fn sample_surface_height_factor(
     world_x: f32,
     world_z: f32,
 ) -> f32 {
-    fbm2d(
+    clamp01(fbm2d(
         perm,
         world_x,
         world_z,
@@ -206,8 +122,7 @@ fn sample_surface_height_factor(
         config.terrain_frequency,
         config.terrain_lacunarity,
         config.terrain_persistence,
-    )
-    .clamp(0.0, 1.0)
+    ))
 }
 
 #[inline]
@@ -310,23 +225,29 @@ fn select_biome(config: &WorldGenConfig, height_factor: f32) -> Option<&BiomeCon
         })
 }
 
+/// Extract the surface and sub-surface material IDs from an optional biome,
+/// falling back to grass/dirt when no biome is provided.
+#[inline]
+fn biome_materials(biome: Option<&BiomeConfig>) -> (VoxelMaterialId, VoxelMaterialId) {
+    match biome {
+        Some(b) => (
+            VoxelMaterialId(b.surface_material),
+            VoxelMaterialId(b.sub_surface_material),
+        ),
+        None => (VoxelMaterialId::GRASS, VoxelMaterialId::DIRT),
+    }
+}
+
 #[inline]
 fn classify_surface_material(
     dist_to_surface_world: f32,
     slope: f32,
     biome: Option<&BiomeConfig>,
 ) -> VoxelMaterialId {
-    let surface_material = biome
-        .map(|biome| VoxelMaterialId(biome.surface_material))
-        .unwrap_or(VoxelMaterialId::GRASS);
-    let sub_surface_material = biome
-        .map(|biome| VoxelMaterialId(biome.sub_surface_material))
-        .unwrap_or(VoxelMaterialId::DIRT);
+    let (surface_material, sub_surface_material) = biome_materials(biome);
 
     if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD && slope > SLOPE_GRASS_THRESHOLD {
         surface_material
-    } else if dist_to_surface_world < SURFACE_GRASS_BAND_WORLD {
-        sub_surface_material
     } else if dist_to_surface_world < SURFACE_DIRT_BAND_WORLD {
         sub_surface_material
     } else {
@@ -340,6 +261,34 @@ fn classify_surface_material(
 fn blend_width_from_smoothness(smoothness: f32) -> f32 {
     let s = smoothness.clamp(0.0, 1.0);
     1.0 + s * (SURFACE_BLEND_WIDTH_BASE * 2.0 - 1.0)
+}
+
+/// Sample 3D Perlin noise with a uniform frequency applied to all axes.
+/// Replaces the repeated `perlin3d(perm, x*f, y*f, z*f)` pattern used in
+/// cave carving and ore vein generation.
+#[inline]
+fn perlin3d_scaled(
+    perm: &[u8; 512],
+    world_x: f32,
+    world_y: f32,
+    world_z: f32,
+    frequency: f32,
+) -> f32 {
+    perlin3d(
+        perm,
+        world_x * frequency,
+        world_y * frequency,
+        world_z * frequency,
+    )
+}
+
+/// Compute depth-based bonus for ore placement. Ore is more common deeper
+/// within its valid depth range.
+#[inline]
+fn ore_depth_bonus(ore: &OreConfig, world_y: f32) -> f32 {
+    let depth_range = (ore.max_depth - ore.min_depth).max(1) as f32;
+    let normalized_depth = (world_y - ore.min_depth as f32) / depth_range;
+    (1.0 - normalized_depth) * 0.05
 }
 
 /// Returns world-space origin (meters) for a chunk index.
@@ -358,7 +307,7 @@ pub fn generate_chunk(
     config: &WorldGenConfig,
     voxel_scale: f32,
 ) -> VoxelChunk {
-    let chunk_resolution = (DEFAULT_CHUNK_WORLD_SPAN / voxel_scale.max(MIN_VOXEL_SCALE))
+    let chunk_resolution = (DEFAULT_CHUNK_WORLD_SPAN / safe_voxel_scale(voxel_scale))
         .round()
         .max(2.0) as usize;
     let effective_voxel_scale = DEFAULT_CHUNK_WORLD_SPAN / chunk_resolution as f32;
@@ -372,8 +321,8 @@ pub fn generate_chunk_with_resolution(
     chunk_resolution: usize,
     effective_voxel_scale: f32,
 ) -> VoxelChunk {
-    let resolution = chunk_resolution.max(2);
-    let voxel_scale = effective_voxel_scale.max(MIN_VOXEL_SCALE);
+    let (resolution, voxel_scale) =
+        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
 
     let mut chunk = VoxelChunk::with_resolution(position, resolution);
     let perm = build_perm_table(config.seed);
@@ -383,8 +332,7 @@ pub fn generate_chunk_with_resolution(
     let blend_width = blend_width_from_smoothness(config.smoothness);
     for lx in 0..resolution {
         for lz in 0..resolution {
-            let world_x = local_to_world(origin.x, lx, voxel_scale);
-            let world_z = local_to_world(origin.z, lz, voxel_scale);
+            let (world_x, world_z) = column_world_xz(origin, lx, lz, voxel_scale);
             let (height_factor, surface_y, slope) =
                 sample_surface_profile(config, &perm, world_x, world_z, voxel_scale);
             let biome = select_biome(config, height_factor);
@@ -452,14 +400,9 @@ pub fn generate_chunk_with_resolution(
                     continue;
                 }
 
-                let world_x = local_to_world(origin.x, lx, voxel_scale);
-                let world_z = local_to_world(origin.z, lz, voxel_scale);
-                let cave_val = perlin3d(
-                    &cave_perm,
-                    world_x * config.cave_frequency,
-                    world_y * config.cave_frequency,
-                    world_z * config.cave_frequency,
-                );
+                let (world_x, world_z) = column_world_xz(origin, lx, lz, voxel_scale);
+                let cave_val =
+                    perlin3d_scaled(&cave_perm, world_x, world_y, world_z, config.cave_frequency);
                 if cave_val > config.cave_threshold {
                     chunk.set_voxel(lx, ly, lz, Voxel::air());
                 }
@@ -472,7 +415,6 @@ pub fn generate_chunk_with_resolution(
         let ore_perm = build_perm_table(config.seed.wrapping_add(100 + ore.material_id as u64));
         let detail_perm = build_perm_table(config.seed.wrapping_add(200 + ore.material_id as u64));
         let ore_mat = VoxelMaterialId(ore.material_id);
-        let depth_range = (ore.max_depth - ore.min_depth).max(1) as f32;
 
         for lx in 0..resolution {
             for ly in 0..resolution {
@@ -487,29 +429,18 @@ pub fn generate_chunk_with_resolution(
                         continue;
                     }
 
-                    let world_x = local_to_world(origin.x, lx, voxel_scale);
-                    let world_z = local_to_world(origin.z, lz, voxel_scale);
+                    let (world_x, world_z) = column_world_xz(origin, lx, lz, voxel_scale);
 
                     // Primary noise for vein shape
-                    let primary = perlin3d(
-                        &ore_perm,
-                        world_x * ore.frequency,
-                        world_y * ore.frequency,
-                        world_z * ore.frequency,
-                    );
+                    let primary =
+                        perlin3d_scaled(&ore_perm, world_x, world_y, world_z, ore.frequency);
                     // Detail noise using vein_size for tighter clustering
                     let detail_freq = ore.frequency / ore.vein_size.max(0.01);
-                    let detail = perlin3d(
-                        &detail_perm,
-                        world_x * detail_freq,
-                        world_y * detail_freq,
-                        world_z * detail_freq,
-                    );
+                    let detail =
+                        perlin3d_scaled(&detail_perm, world_x, world_y, world_z, detail_freq);
                     let ore_val = primary * 0.7 + detail * 0.3;
 
-                    // Depth weighting: ore is more common deeper
-                    let normalized_depth = (world_y - ore.min_depth as f32) / depth_range;
-                    let depth_bonus = (1.0 - normalized_depth) * 0.05;
+                    let depth_bonus = ore_depth_bonus(ore, world_y);
 
                     if ore_val + depth_bonus > ore.threshold {
                         let existing = chunk.get_voxel(lx, ly, lz);
@@ -535,8 +466,7 @@ pub fn generate_chunk_with_resolution(
         if resolution > margin.saturating_mul(2) {
             for lx in margin..(resolution - margin) {
                 for lz in margin..(resolution - margin) {
-                    let world_x = local_to_world(origin.x, lx, voxel_scale);
-                    let world_z = local_to_world(origin.z, lz, voxel_scale);
+                    let (world_x, world_z) = column_world_xz(origin, lx, lz, voxel_scale);
                     let (height_factor, surface_y_world, _) =
                         sample_surface_profile(config, &perm, world_x, world_z, voxel_scale);
                     let Some(biome) = select_biome(config, height_factor) else {
@@ -576,37 +506,14 @@ pub fn generate_chunk_with_resolution(
                         &blueprint.wood_segments,
                     );
 
-                    // Stamp leaf clusters as spherical fills at the terrain voxel scale.
-                    for cluster in &blueprint.leaf_clusters {
-                        let radius_voxels = world_units_to_voxels(cluster.radius, voxel_scale);
-                        for dx in -radius_voxels..=radius_voxels {
-                            for dy in -radius_voxels..=radius_voxels {
-                                for dz in -radius_voxels..=radius_voxels {
-                                    let dist_sq = (dx * dx + dy * dy + dz * dz) as f32;
-                                    if dist_sq > (radius_voxels as f32 * radius_voxels as f32) {
-                                        continue;
-                                    }
-                                    let wx = cluster.center.x + dx as f32 * voxel_scale;
-                                    let wy = cluster.center.y + dy as f32 * voxel_scale;
-                                    let wz = cluster.center.z + dz as f32 * voxel_scale;
-                                    if let (Some(clx), Some(cly), Some(clz)) = (
-                                        world_to_local_index(wx, origin.x, voxel_scale, resolution),
-                                        world_to_local_index(wy, origin.y, voxel_scale, resolution),
-                                        world_to_local_index(wz, origin.z, voxel_scale, resolution),
-                                    ) {
-                                        if chunk.get_voxel(clx, cly, clz).is_air() {
-                                            chunk.set_voxel(
-                                                clx,
-                                                cly,
-                                                clz,
-                                                Voxel::solid(VoxelMaterialId::LEAVES),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // Stamp leaf clusters using the shared tree module helper.
+                    tree::stamp_leaf_clusters(
+                        &mut chunk,
+                        origin,
+                        resolution,
+                        voxel_scale,
+                        &blueprint.leaf_clusters,
+                    );
                 }
             }
         }
@@ -626,21 +533,11 @@ pub fn replay_set_voxel_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let resolution = chunk_resolution.max(2);
-    let voxel_scale = effective_voxel_scale.max(MIN_VOXEL_SCALE);
-    let world_x = pos[0] as f32;
-    let world_y = pos[1] as f32;
-    let world_z = pos[2] as f32;
-
-    let Some(lx) = world_to_local_index(world_x, chunk_origin_world.x, voxel_scale, resolution)
-    else {
-        return;
-    };
-    let Some(ly) = world_to_local_index(world_y, chunk_origin_world.y, voxel_scale, resolution)
-    else {
-        return;
-    };
-    let Some(lz) = world_to_local_index(world_z, chunk_origin_world.z, voxel_scale, resolution)
+    let (resolution, voxel_scale) =
+        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let world_pos = glam::Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+    let Some((lx, ly, lz)) =
+        world_to_local_3d(world_pos, chunk_origin_world, voxel_scale, resolution)
     else {
         return;
     };
@@ -651,7 +548,7 @@ pub fn replay_set_voxel_edit(
         lz,
         Voxel {
             material,
-            density: density.clamp(0.0, 1.0),
+            density: clamp01(density),
         },
     );
 }
@@ -667,9 +564,9 @@ pub fn replay_fill_region_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let resolution = chunk_resolution.max(2);
-    let voxel_scale = effective_voxel_scale.max(MIN_VOXEL_SCALE);
-    let density = density.clamp(0.0, 1.0);
+    let (resolution, voxel_scale) =
+        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let density = clamp01(density);
     let min_x = min[0].min(max[0]) as f32;
     let min_y = min[1].min(max[1]) as f32;
     let min_z = min[2].min(max[2]) as f32;
@@ -709,11 +606,11 @@ pub fn replay_sculpt_sphere_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let resolution = chunk_resolution.max(2);
-    let voxel_scale = effective_voxel_scale.max(MIN_VOXEL_SCALE);
+    let (resolution, voxel_scale) =
+        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
     let radius = radius.max(0.0);
     let radius_sq = radius * radius;
-    let density = density.clamp(0.0, 1.0);
+    let density = clamp01(density);
 
     for lx in 0..resolution {
         let world_x = local_to_world(chunk_origin_world.x, lx, voxel_scale);

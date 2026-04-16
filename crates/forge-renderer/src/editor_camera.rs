@@ -3,6 +3,17 @@
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::HashSet;
 
+use crate::camera::{DEFAULT_FAR_PLANE, DEFAULT_NEAR_PLANE};
+
+/// Small offset from exactly +-90 degrees to prevent gimbal lock in pitch clamping.
+const PITCH_CLAMP_EPSILON: f32 = 0.01;
+/// Scroll-zoom speed relative to the base camera speed.
+const ZOOM_SPEED_FACTOR: f32 = 0.1;
+/// Pan speed relative to the base camera speed.
+const PAN_SPEED_FACTOR: f32 = 0.01;
+/// Minimum orbit/zoom distance to prevent the camera from clipping through the focus.
+const MIN_ORBIT_DISTANCE: f32 = 0.5;
+
 /// A ray in 3D space.
 #[derive(Debug, Clone, Copy)]
 pub struct Ray {
@@ -49,8 +60,8 @@ impl Default for EditorCamera {
             focus: Vec3::ZERO,
             distance: 10.0,
             fov: std::f32::consts::FRAC_PI_4,
-            near: 0.1,
-            far: 1000.0,
+            near: DEFAULT_NEAR_PLANE,
+            far: DEFAULT_FAR_PLANE,
             speed: 10.0,
             sensitivity: 0.005,
         }
@@ -68,12 +79,7 @@ impl EditorCamera {
 
     /// Returns the forward direction vector from yaw/pitch.
     fn forward(&self) -> Vec3 {
-        Vec3::new(
-            self.yaw.cos() * self.pitch.cos(),
-            self.pitch.sin(),
-            self.yaw.sin() * self.pitch.cos(),
-        )
-        .normalize()
+        crate::camera::forward_from_yaw_pitch(self.yaw, self.pitch)
     }
 
     /// Returns the right vector (perpendicular to forward and world up).
@@ -84,6 +90,16 @@ impl EditorCamera {
     /// Returns the camera's local up vector.
     fn up(&self) -> Vec3 {
         self.right().cross(self.forward()).normalize()
+    }
+
+    /// Apply mouse rotation delta to yaw/pitch with clamped pitch.
+    fn apply_mouse_rotation(&mut self, mouse_delta: (f32, f32)) {
+        self.yaw += mouse_delta.0 * self.sensitivity;
+        self.pitch -= mouse_delta.1 * self.sensitivity;
+        self.pitch = self.pitch.clamp(
+            -std::f32::consts::FRAC_PI_2 + PITCH_CLAMP_EPSILON,
+            std::f32::consts::FRAC_PI_2 - PITCH_CLAMP_EPSILON,
+        );
     }
 
     /// Recompute position from focus + yaw/pitch/distance (orbit mode).
@@ -119,12 +135,7 @@ impl EditorCamera {
 
         // Alt + LMB: orbit around focus
         if alt_held && lmb_held && (mouse_delta.0 != 0.0 || mouse_delta.1 != 0.0) {
-            self.yaw += mouse_delta.0 * self.sensitivity;
-            self.pitch -= mouse_delta.1 * self.sensitivity;
-            self.pitch = self.pitch.clamp(
-                -std::f32::consts::FRAC_PI_2 + 0.01,
-                std::f32::consts::FRAC_PI_2 - 0.01,
-            );
+            self.apply_mouse_rotation(mouse_delta);
             self.recompute_position_from_focus();
             changed = true;
         }
@@ -132,12 +143,7 @@ impl EditorCamera {
         else if rmb_held {
             // Rotate based on mouse delta
             if mouse_delta.0 != 0.0 || mouse_delta.1 != 0.0 {
-                self.yaw += mouse_delta.0 * self.sensitivity;
-                self.pitch -= mouse_delta.1 * self.sensitivity;
-                self.pitch = self.pitch.clamp(
-                    -std::f32::consts::FRAC_PI_2 + 0.01,
-                    std::f32::consts::FRAC_PI_2 - 0.01,
-                );
+                self.apply_mouse_rotation(mouse_delta);
                 changed = true;
             }
 
@@ -174,7 +180,7 @@ impl EditorCamera {
         else if mmb_held && (mouse_delta.0 != 0.0 || mouse_delta.1 != 0.0) {
             let right = self.right();
             let up = self.up();
-            let pan_speed = self.speed * 0.01;
+            let pan_speed = self.speed * PAN_SPEED_FACTOR;
             let delta = -right * mouse_delta.0 * pan_speed + up * mouse_delta.1 * pan_speed;
             self.position += delta;
             self.focus += delta;
@@ -184,9 +190,9 @@ impl EditorCamera {
         // Scroll: zoom along forward axis
         if scroll != 0.0 {
             let forward = self.forward();
-            let zoom_delta = forward * scroll * self.speed * 0.1;
+            let zoom_delta = forward * scroll * self.speed * ZOOM_SPEED_FACTOR;
             self.position += zoom_delta;
-            self.distance = (self.distance - scroll * self.speed * 0.1).max(0.5);
+            self.distance = (self.distance - scroll * self.speed * ZOOM_SPEED_FACTOR).max(MIN_ORBIT_DISTANCE);
             self.focus = self.position + forward * self.distance;
             changed = true;
         }
@@ -198,7 +204,7 @@ impl EditorCamera {
     pub fn focus_on(&mut self, point: Vec3) {
         self.focus = point;
         let dir = point - self.position;
-        self.distance = dir.length().max(0.5);
+        self.distance = dir.length().max(MIN_ORBIT_DISTANCE);
         if self.distance > 0.01 {
             let dir_n = dir.normalize();
             self.yaw = dir_n.z.atan2(dir_n.x);

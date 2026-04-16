@@ -8,9 +8,13 @@ pub mod character_systems;
 pub mod components;
 pub mod game_mode;
 pub mod physics_world;
+pub mod player;
 pub mod plugin;
 pub mod spawn_point;
 pub mod systems;
+
+#[cfg(test)]
+pub(crate) mod test_utils;
 
 pub use character_controller::{CameraMode, CharacterController};
 pub use character_systems::{character_controller_system, ground_detection_system};
@@ -18,7 +22,8 @@ pub use components::{
     Collider, ColliderShape, ExternalForce, ExternalImpulse, RigidBody, RigidBodyType, Velocity,
 };
 pub use game_mode::{GameModeConfig, PlayerClass, SpawnBehavior};
-pub use physics_world::{PhysicsWorld, RaycastHit};
+pub use physics_world::{BodyState, PhysicsWorld, RaycastHit, DEFAULT_GRAVITY};
+pub use player::{Player, SpawnPlayerOpts, spawn_player_entity};
 pub use plugin::PhysicsPlugin;
 pub use spawn_point::SpawnPoint;
 pub use systems::{PhysicsActive, physics_update_system};

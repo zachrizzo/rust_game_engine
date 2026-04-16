@@ -1,29 +1,35 @@
 //! CharacterController component card (removable).
 
-use crate::component_cards::{card_body, card_header, CardAction};
+use crate::component_cards::{
+    card_frame, card_section, drag_value_row, enum_combo_row, read_only_bool_row, slider_row,
+};
 use crate::theme::COMP_CHARACTER;
 use forge_ecs::{Entity, World};
+use forge_physics::game_mode::PlayerClass;
 use forge_physics::{CharacterController, character_controller::CameraMode};
+
+const CAMERA_MODE_VARIANTS: &[&str] = &["FirstPerson", "ThirdPerson"];
 
 /// Render the CharacterController component card for the given entity.
 pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
-    if !world.has::<CharacterController>(entity) {
-        return;
-    }
+    let mut move_speed = PlayerClass::DEFAULT_MOVE_SPEED;
+    let mut sprint_multiplier = PlayerClass::DEFAULT_SPRINT_MULTIPLIER;
+    let mut crouch_multiplier = PlayerClass::DEFAULT_CROUCH_MULTIPLIER;
+    let mut jump_force = PlayerClass::DEFAULT_JUMP_FORCE;
+    let mut air_control = CharacterController::DEFAULT_AIR_CONTROL;
+    let mut ground_ray_length = CharacterController::DEFAULT_GROUND_RAY_LENGTH;
+    let mut max_slope_angle = CharacterController::DEFAULT_MAX_SLOPE_ANGLE;
+    let mut camera_mode_idx: usize = 0;
+    let mut mouse_sensitivity = PlayerClass::DEFAULT_MOUSE_SENSITIVITY;
+    let mut pitch_min_deg = -CharacterController::DEFAULT_PITCH_LIMIT_DEG;
+    let mut pitch_max_deg = CharacterController::DEFAULT_PITCH_LIMIT_DEG;
+    let mut camera_distance = PlayerClass::DEFAULT_CAMERA_DISTANCE;
+    let mut camera_height_offset = CharacterController::DEFAULT_CAMERA_HEIGHT_OFFSET;
 
-    let mut move_speed = 6.0f32;
-    let mut sprint_multiplier = 1.8f32;
-    let mut crouch_multiplier = 0.4f32;
-    let mut jump_force = 8.0f32;
-    let mut air_control = 0.3f32;
-    let mut ground_ray_length = 0.15f32;
-    let mut max_slope_angle = 45.0f32;
-    let mut camera_mode_idx: usize = 0; // 0 = FirstPerson, 1 = ThirdPerson
-    let mut mouse_sensitivity = 0.003f32;
-    let mut pitch_min_deg = -89.0f32;
-    let mut pitch_max_deg = 89.0f32;
-    let mut camera_distance = 5.0f32;
-    let mut camera_height_offset = 1.5f32;
+    // Runtime state for read-only display
+    let mut is_grounded = false;
+    let mut is_sprinting = false;
+    let mut is_crouching = false;
 
     if let Some(cc) = world.get::<CharacterController>(entity) {
         move_speed = cc.move_speed;
@@ -42,205 +48,152 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
         pitch_max_deg = cc.pitch_max.to_degrees();
         camera_distance = cc.camera_distance;
         camera_height_offset = cc.camera_height_offset;
+        is_grounded = cc.is_grounded;
+        is_sprinting = cc.is_sprinting;
+        is_crouching = cc.is_crouching;
     }
 
-    let (is_open, action) = card_header(
+    let result = card_frame(
         ui,
+        world.has::<CharacterController>(entity),
         "card_character",
         "CharacterController",
         COMP_CHARACTER,
         true,
-    );
+        |ui| {
+            let mut changed = false;
 
-    if is_open {
-        let mut cc_changed = false;
-        card_body(ui, |ui| {
             // -- Movement --
             ui.label("Movement");
-            ui.horizontal(|ui| {
-                ui.label("Move Speed");
-                cc_changed |= ui
-                    .add(
-                        egui::Slider::new(&mut move_speed, 0.1..=50.0)
-                            .logarithmic(true),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Sprint Multiplier");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut sprint_multiplier)
-                            .speed(0.01)
-                            .range(1.0..=5.0),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Crouch Multiplier");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut crouch_multiplier)
-                            .speed(0.01)
-                            .range(0.01..=1.0),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Jump Force");
-                cc_changed |= ui
-                    .add(egui::Slider::new(&mut jump_force, 0.0..=30.0))
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Air Control");
-                cc_changed |= ui
-                    .add(egui::Slider::new(&mut air_control, 0.0..=1.0))
-                    .changed();
-            });
-
-            ui.separator();
+            changed |= slider_row(
+                ui,
+                "Move Speed",
+                egui::Slider::new(&mut move_speed, 0.1..=50.0).logarithmic(true),
+            );
+            changed |= drag_value_row(
+                ui,
+                "Sprint Multiplier",
+                &mut sprint_multiplier,
+                0.01,
+                Some(1.0..=5.0),
+                None,
+            );
+            changed |= drag_value_row(
+                ui,
+                "Crouch Multiplier",
+                &mut crouch_multiplier,
+                0.01,
+                Some(0.01..=1.0),
+                None,
+            );
+            changed |= slider_row(
+                ui,
+                "Jump Force",
+                egui::Slider::new(&mut jump_force, 0.0..=30.0),
+            );
+            changed |= slider_row(
+                ui,
+                "Air Control",
+                egui::Slider::new(&mut air_control, 0.0..=1.0),
+            );
 
             // -- Ground Detection --
-            ui.label("Ground Detection");
-            ui.horizontal(|ui| {
-                ui.label("Ground Ray Length");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut ground_ray_length)
-                            .speed(0.01)
-                            .range(0.01..=2.0),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Max Slope Angle");
-                cc_changed |= ui
-                    .add(
-                        egui::Slider::new(&mut max_slope_angle, 0.0..=90.0)
-                            .suffix(" deg"),
-                    )
-                    .changed();
-            });
-
-            ui.separator();
+            card_section(ui, "Ground Detection");
+            changed |= drag_value_row(
+                ui,
+                "Ground Ray Length",
+                &mut ground_ray_length,
+                0.01,
+                Some(0.01..=2.0),
+                None,
+            );
+            changed |= slider_row(
+                ui,
+                "Max Slope Angle",
+                egui::Slider::new(&mut max_slope_angle, 0.0..=90.0).suffix(" deg"),
+            );
 
             // -- Camera --
-            ui.label("Camera");
-            let cam_mode_label = match camera_mode_idx {
-                0 => "FirstPerson",
-                _ => "ThirdPerson",
-            };
-            ui.horizontal(|ui| {
-                ui.label("Camera Mode");
-                egui::ComboBox::from_id_salt("card_cc_camera_mode")
-                    .selected_text(cam_mode_label)
-                    .show_ui(ui, |ui| {
-                        cc_changed |= ui
-                            .selectable_value(&mut camera_mode_idx, 0, "FirstPerson")
-                            .changed();
-                        cc_changed |= ui
-                            .selectable_value(&mut camera_mode_idx, 1, "ThirdPerson")
-                            .changed();
-                    });
-            });
-            ui.horizontal(|ui| {
-                ui.label("Mouse Sensitivity");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut mouse_sensitivity)
-                            .speed(0.0001)
-                            .range(0.0001..=0.05),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Pitch Min");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut pitch_min_deg)
-                            .speed(0.5)
-                            .range(-90.0..=0.0)
-                            .suffix(" deg"),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Pitch Max");
-                cc_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut pitch_max_deg)
-                            .speed(0.5)
-                            .range(0.0..=90.0)
-                            .suffix(" deg"),
-                    )
-                    .changed();
-            });
+            card_section(ui, "Camera");
+            changed |= enum_combo_row(
+                ui,
+                "Camera Mode",
+                "card_cc_camera_mode",
+                CAMERA_MODE_VARIANTS,
+                &mut camera_mode_idx,
+            );
+            changed |= drag_value_row(
+                ui,
+                "Mouse Sensitivity",
+                &mut mouse_sensitivity,
+                0.0001,
+                Some(0.0001..=0.05),
+                None,
+            );
+            changed |= drag_value_row(
+                ui,
+                "Pitch Min",
+                &mut pitch_min_deg,
+                0.5,
+                Some(-90.0..=0.0),
+                Some(" deg"),
+            );
+            changed |= drag_value_row(
+                ui,
+                "Pitch Max",
+                &mut pitch_max_deg,
+                0.5,
+                Some(0.0..=90.0),
+                Some(" deg"),
+            );
 
-            // Third-person specific fields
             if camera_mode_idx == 1 {
-                ui.horizontal(|ui| {
-                    ui.label("Camera Distance");
-                    cc_changed |= ui
-                        .add(egui::Slider::new(&mut camera_distance, 1.0..=20.0))
-                        .changed();
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Camera Height Offset");
-                    cc_changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut camera_height_offset)
-                                .speed(0.05)
-                                .range(0.0..=5.0),
-                        )
-                        .changed();
-                });
+                changed |= slider_row(
+                    ui,
+                    "Camera Distance",
+                    egui::Slider::new(&mut camera_distance, 1.0..=20.0),
+                );
+                changed |= drag_value_row(
+                    ui,
+                    "Camera Height Offset",
+                    &mut camera_height_offset,
+                    0.05,
+                    Some(0.0..=5.0),
+                    None,
+                );
             }
 
-            // Runtime state (read-only)
-            if let Some(cc) = world.get::<CharacterController>(entity) {
-                ui.separator();
-                ui.label("Runtime State (read-only)");
-                ui.horizontal(|ui| {
-                    ui.label("Grounded:");
-                    ui.label(if cc.is_grounded { "Yes" } else { "No" });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Sprinting:");
-                    ui.label(if cc.is_sprinting { "Yes" } else { "No" });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Crouching:");
-                    ui.label(if cc.is_crouching { "Yes" } else { "No" });
-                });
-            }
-        });
+            // -- Runtime State (read-only) --
+            card_section(ui, "Runtime State (read-only)");
+            read_only_bool_row(ui, "Grounded:", is_grounded);
+            read_only_bool_row(ui, "Sprinting:", is_sprinting);
+            read_only_bool_row(ui, "Crouching:", is_crouching);
 
-        if cc_changed {
-            if let Some(cc) = world.get_mut::<CharacterController>(entity) {
-                cc.move_speed = move_speed;
-                cc.sprint_multiplier = sprint_multiplier;
-                cc.crouch_multiplier = crouch_multiplier;
-                cc.jump_force = jump_force;
-                cc.air_control = air_control;
-                cc.ground_ray_length = ground_ray_length;
-                cc.max_slope_angle = max_slope_angle;
-                cc.camera_mode = match camera_mode_idx {
-                    0 => CameraMode::FirstPerson,
-                    _ => CameraMode::ThirdPerson,
-                };
-                cc.mouse_sensitivity = mouse_sensitivity;
-                cc.pitch_min = pitch_min_deg.to_radians();
-                cc.pitch_max = pitch_max_deg.to_radians();
-                cc.camera_distance = camera_distance;
-                cc.camera_height_offset = camera_height_offset;
-            }
-        }
-    }
+            changed
+        },
+    );
 
-    if action == CardAction::Remove {
+    if result.removed {
         world.remove::<CharacterController>(entity);
     }
-
-    ui.add_space(4.0);
+    if result.changed {
+        if let Some(cc) = world.get_mut::<CharacterController>(entity) {
+            cc.move_speed = move_speed;
+            cc.sprint_multiplier = sprint_multiplier;
+            cc.crouch_multiplier = crouch_multiplier;
+            cc.jump_force = jump_force;
+            cc.air_control = air_control;
+            cc.ground_ray_length = ground_ray_length;
+            cc.max_slope_angle = max_slope_angle;
+            cc.camera_mode = match camera_mode_idx {
+                0 => CameraMode::FirstPerson,
+                _ => CameraMode::ThirdPerson,
+            };
+            cc.mouse_sensitivity = mouse_sensitivity;
+            cc.pitch_min = pitch_min_deg.to_radians();
+            cc.pitch_max = pitch_max_deg.to_radians();
+            cc.camera_distance = camera_distance;
+            cc.camera_height_offset = camera_height_offset;
+        }
+    }
 }

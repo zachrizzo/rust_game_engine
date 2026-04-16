@@ -8,6 +8,11 @@ use crate::editor_mode::EditorMode;
 use crate::play_mode::PlayMode;
 use crate::theme;
 
+/// Create a `RichText` with the standard status-bar font size and color.
+fn bar_text(text: impl Into<String>, color: egui::Color32) -> egui::RichText {
+    theme::body_text(text, color)
+}
+
 /// Render the status bar into the given `Ui` region.
 ///
 /// This is a stateless function -- all data is passed in from the caller each
@@ -33,59 +38,31 @@ pub fn status_bar_ui(
         };
 
         ui.label(egui::RichText::new("\u{25CF}").size(10.0).color(dot_color));
-        ui.label(egui::RichText::new(mode_label).size(11.0).color(theme::TEXT_PRIMARY));
+        ui.label(bar_text(mode_label, theme::TEXT_PRIMARY));
 
         // ---- 2. Separator ----
         ui.separator();
 
         // ---- 3. FPS (color-coded) + frame time ----
-        let fps_color = if fps >= 55.0 {
-            theme::STATUS_SUCCESS
-        } else if fps >= 30.0 {
-            theme::STATUS_WARNING
-        } else {
-            theme::STATUS_ERROR
-        };
-
-        ui.label(
-            egui::RichText::new(format!("{:.0} FPS", fps))
-                .size(11.0)
-                .color(fps_color),
-        );
-        ui.label(
-            egui::RichText::new(format!("({:.1}ms)", frame_time_ms))
-                .size(11.0)
-                .color(theme::TEXT_SECONDARY),
-        );
+        ui.label(bar_text(format!("{:.0} FPS", fps), theme::fps_color(fps)));
+        ui.label(bar_text(format!("({:.1}ms)", frame_time_ms), theme::TEXT_SECONDARY));
 
         // ---- 4. Separator ----
         ui.separator();
 
         // ---- 5. Entity count ----
-        ui.label(
-            egui::RichText::new(format!("{} entities", entity_count))
-                .size(11.0)
-                .color(theme::TEXT_SECONDARY),
-        );
+        ui.label(bar_text(format!("{} entities", entity_count), theme::TEXT_SECONDARY));
 
         // ---- 6. Selection (if any) ----
         if let Some(name) = selected_name {
             ui.separator();
-            ui.label(
-                egui::RichText::new(name)
-                    .size(11.0)
-                    .color(theme::TEXT_PRIMARY),
-            );
+            ui.label(bar_text(name, theme::TEXT_PRIMARY));
         }
 
         // ---- 7. Scene name (right-aligned) ----
         if let Some(scene) = scene_name {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(scene)
-                        .size(11.0)
-                        .color(theme::TEXT_SECONDARY),
-                );
+                ui.label(bar_text(scene, theme::TEXT_SECONDARY));
             });
         }
     });

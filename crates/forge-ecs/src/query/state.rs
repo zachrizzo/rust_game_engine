@@ -23,18 +23,22 @@ pub struct QueryState<Q: WorldQuery, F: QueryFilter = ()> {
 }
 
 impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
+    /// Returns true if the archetype matches both the query fetch and the filter.
+    #[inline]
+    fn archetype_matches(archetype: &crate::storage::archetype::Archetype, components: &crate::component::Components) -> bool {
+        Q::matches_archetype(archetype, components)
+            && F::matches_archetype(archetype, components)
+    }
+
     /// Creates a new QueryState, scanning all existing archetypes.
     pub fn new(world: &World) -> Self {
         let fetch_state = Q::init_state(&world.components);
-        let mut matched = Vec::new();
-
-        for archetype in world.archetypes.iter() {
-            if Q::matches_archetype(archetype, &world.components)
-                && F::matches_archetype(archetype, &world.components)
-            {
-                matched.push(archetype.id());
-            }
-        }
+        let matched = world
+            .archetypes
+            .iter()
+            .filter(|arch| Self::archetype_matches(arch, &world.components))
+            .map(|arch| arch.id())
+            .collect();
 
         let state = Self {
             matched_archetypes: matched,
@@ -58,9 +62,7 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
 
         for i in self.last_archetype_count..current_count {
             let archetype = world.archetypes.get(ArchetypeId(i));
-            if Q::matches_archetype(archetype, &world.components)
-                && F::matches_archetype(archetype, &world.components)
-            {
+            if Self::archetype_matches(archetype, &world.components) {
                 self.matched_archetypes.push(ArchetypeId(i));
             }
         }
@@ -100,6 +102,36 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
         }
     }
 
+    /// Shared iteration body for `for_each` and `for_each_mut`.
+    ///
+    /// # Safety
+    /// - `table_ptr` must point to the table belonging to the archetype.
+    /// - `components_ptr` must point to a valid `Components` for the duration.
+    /// - The caller must ensure the pointer provenance matches the access
+    ///   pattern (shared or exclusive).
+    unsafe fn fetch_archetype_rows<'w>(
+        table_ptr: *mut Table,
+        entities: &[crate::entity::Entity],
+        fetch_state: &Q::State,
+        components_ptr: *const Components,
+        last_run: crate::change_detection::Tick,
+        this_run: crate::change_detection::Tick,
+        func: &mut impl FnMut(Q::Item<'w>),
+    ) {
+        for (row, &entity) in entities.iter().enumerate() {
+            let matches = unsafe {
+                F::matches_entity(&*table_ptr, row, &*components_ptr, last_run, this_run)
+            };
+            if !matches {
+                continue;
+            }
+            let item = unsafe {
+                Q::fetch(table_ptr, entity, row, fetch_state, last_run, this_run)
+            };
+            func(item);
+        }
+    }
+
     /// Iterates over all matching entities, calling `func` for each, with mutable world access.
     pub fn for_each_mut<'w>(&mut self, world: &'w mut World, mut func: impl FnMut(Q::Item<'w>)) {
         self.update_archetypes(world);
@@ -115,25 +147,13 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
             };
             let table_ptr: *mut Table = &mut world.tables[table_id.0];
 
-            for (row, entity) in entities.into_iter().enumerate() {
-                let matches = unsafe {
-                    F::matches_entity(&*table_ptr, row, &*components_ptr, last_run, this_run)
-                };
-                if !matches {
-                    continue;
-                }
-
-                let item = unsafe {
-                    Q::fetch(
-                        table_ptr,
-                        entity,
-                        row,
-                        &self.fetch_state,
-                        last_run,
-                        this_run,
-                    )
-                };
-                func(item);
+            // SAFETY: table_ptr is valid and exclusive; components_ptr is valid
+            // for the duration of this call.
+            unsafe {
+                Self::fetch_archetype_rows(
+                    table_ptr, &entities, &self.fetch_state,
+                    components_ptr, last_run, this_run, &mut func,
+                );
             }
         }
     }
@@ -145,27 +165,19 @@ impl<Q: ReadOnlyWorldQuery, F: QueryFilter> QueryState<Q, F> {
         self.update_archetypes(world);
         let last_run = world.last_change_tick;
         let this_run = world.change_tick;
+        let components_ptr = std::ptr::from_ref(&world.components);
 
         for &archetype_id in &self.matched_archetypes {
             let archetype = world.archetypes.get(archetype_id);
-            let table = &world.tables[archetype.table_id().0];
+            let table_ptr = std::ptr::from_ref(&world.tables[archetype.table_id().0]).cast_mut();
 
-            for row in 0..archetype.len() {
-                if !F::matches_entity(table, row, &world.components, last_run, this_run) {
-                    continue;
-                }
-                let entity = archetype.entity_at(row);
-                let item = unsafe {
-                    Q::fetch(
-                        std::ptr::from_ref(table).cast_mut(),
-                        entity,
-                        row,
-                        &self.fetch_state,
-                        last_run,
-                        this_run,
-                    )
-                };
-                func(item);
+            // SAFETY: table_ptr is valid for reads; components_ptr is valid
+            // for the duration. Q is ReadOnlyWorldQuery so no mutation occurs.
+            unsafe {
+                Self::fetch_archetype_rows(
+                    table_ptr, archetype.entities(), &self.fetch_state,
+                    components_ptr, last_run, this_run, &mut func,
+                );
             }
         }
     }
@@ -179,22 +191,8 @@ impl<Q: ReadOnlyWorldQuery, F: QueryFilter> QueryState<Q, F> {
 
     /// Returns the number of matching entities.
     pub fn count(&mut self, world: &World) -> usize {
-        self.update_archetypes(world);
-        let last_run = world.last_change_tick;
-        let this_run = world.change_tick;
         let mut count = 0;
-
-        for &archetype_id in &self.matched_archetypes {
-            let archetype = world.archetypes.get(archetype_id);
-            let table = &world.tables[archetype.table_id().0];
-
-            for row in 0..archetype.len() {
-                if F::matches_entity(table, row, &world.components, last_run, this_run) {
-                    count += 1;
-                }
-            }
-        }
-
+        self.for_each(world, |_| count += 1);
         count
     }
 

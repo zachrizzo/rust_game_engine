@@ -1,12 +1,13 @@
 //! Viewport panel — displays the 3D scene render via offscreen texture.
 
 use crate::play_mode::PlayMode;
+use crate::theme;
 use forge_renderer::GizmoMode;
 
 fn toolbar_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let mut button = egui::Button::new(label).min_size(egui::vec2(74.0, 24.0));
     if selected {
-        button = button.fill(egui::Color32::from_rgb(64, 104, 186));
+        button = button.fill(theme::ACCENT);
     }
     ui.add(button)
 }
@@ -126,7 +127,7 @@ impl ViewportPanel {
                     }
                 } else {
                     let play_btn =
-                        egui::Button::new("Play").fill(egui::Color32::from_rgb(38, 86, 48));
+                        egui::Button::new("Play").fill(theme::STATUS_SUCCESS.linear_multiply(0.5));
                     if ui.add(play_btn).clicked() {
                         self.play_requested = Some(true);
                     }
@@ -170,13 +171,13 @@ impl ViewportPanel {
             );
         } else {
             ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_rgb(30, 30, 30));
+                .rect_filled(rect, 0.0, theme::VIEWPORT_PLACEHOLDER_BG);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Viewport preview will appear here",
                 egui::FontId::proportional(18.0),
-                egui::Color32::GRAY,
+                theme::TEXT_DISABLED,
             );
         }
 
@@ -185,7 +186,7 @@ impl ViewportPanel {
             ui.painter().rect_stroke(
                 rect,
                 0.0,
-                egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 200, 0)),
+                egui::Stroke::new(3.0, theme::VIEWPORT_PLAY_BORDER),
                 egui::StrokeKind::Outside,
             );
         }
@@ -218,7 +219,7 @@ impl ViewportPanel {
                 egui::Align2::RIGHT_TOP,
                 &fps_text,
                 egui::FontId::proportional(12.0),
-                egui::Color32::from_rgb(155, 155, 167),
+                theme::VIEWPORT_HINT_TEXT,
             );
         }
 
@@ -228,7 +229,7 @@ impl ViewportPanel {
                 egui::Align2::LEFT_BOTTOM,
                 "RMB Look | WASD Move | F Focus",
                 egui::FontId::proportional(11.0),
-                egui::Color32::from_rgb(145, 145, 160),
+                theme::VIEWPORT_HINT_TEXT,
             );
         }
     }

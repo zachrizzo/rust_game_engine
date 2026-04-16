@@ -26,10 +26,13 @@ members = [
     "crates/forge-editor",
     "crates/forge-mcp",
     "crates/forge-cli",
+    "crates/forge-demo",
     "forge-editor-bin",
+    "forge-mcp-stdio",
 ]
 resolver = "2"
 exclude = ["examples/hello_cube"]
+default-members = ["crates/forge-demo"]
 
 [workspace.package]
 version = "0.1.0"

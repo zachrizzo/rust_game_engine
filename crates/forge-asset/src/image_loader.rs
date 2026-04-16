@@ -1,3 +1,5 @@
+use forge_core::{ForgeError, ForgeResult};
+
 /// Loaded image pixel data in RGBA format.
 pub struct ImageData {
     pub pixels: Vec<u8>,
@@ -6,8 +8,10 @@ pub struct ImageData {
 }
 
 /// Load an image file and return RGBA pixel data.
-pub fn load_image(path: &std::path::Path) -> Result<ImageData, Box<dyn std::error::Error>> {
-    let img = image::open(path)?.to_rgba8();
+pub fn load_image(path: &std::path::Path) -> ForgeResult<ImageData> {
+    let img = image::open(path)
+        .map_err(|e| ForgeError::asset_load_failed(path.display().to_string(), e))?
+        .to_rgba8();
     let (width, height) = img.dimensions();
     Ok(ImageData {
         pixels: img.into_raw(),

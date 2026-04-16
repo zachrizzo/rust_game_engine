@@ -1,6 +1,8 @@
 //! Light component cards (removable): DirectionalLight, PointLight, SpotLight.
 
-use crate::component_cards::{card_body, card_header, CardAction};
+use crate::component_cards::{
+    card_frame, checkbox_row, color_row, drag_value_row, light_common_rows, slider_row,
+};
 use crate::theme::COMP_LIGHT;
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
@@ -44,8 +46,7 @@ pub(crate) fn set_directional_light_sun_angles(
 ) {
     let sun_dir = sun_direction_from_angles(azimuth_deg, elevation_deg);
     let light_dir = -sun_dir;
-    transform.rotation =
-        forge_math::Quat::from_rotation_arc(forge_math::Vec3::NEG_Z, light_dir);
+    transform.rotation = forge_math::Quat::from_rotation_arc(forge_math::Vec3::NEG_Z, light_dir);
 }
 
 /// Create a default directional-light transform at the given position with
@@ -63,11 +64,6 @@ pub(crate) fn default_directional_light_transform(translation: forge_math::Vec3)
 
 /// Render the DirectionalLight component card for the given entity.
 pub fn directional_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
-    if !world.has::<DirectionalLight>(entity) {
-        return;
-    }
-
-    // Read current values
     let mut color = [1.0f32; 3];
     let mut intensity = 1.0f32;
     let mut shadows = true;
@@ -83,72 +79,54 @@ pub fn directional_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: E
         (sun_azimuth, sun_elevation) = sun_angles_from_transform(transform);
     }
 
-    let (is_open, action) =
-        card_header(ui, "card_dirlight", "DirectionalLight", COMP_LIGHT, true);
-
-    if is_open {
-        let mut light_changed = false;
-        let mut sun_changed = false;
-        card_body(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Color");
-                light_changed |= ui.color_edit_button_rgb(&mut color).changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Intensity");
-                light_changed |= ui
-                    .add(egui::DragValue::new(&mut intensity).speed(0.01))
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Shadows");
-                light_changed |= ui.checkbox(&mut shadows, "").changed();
-            });
+    let mut sun_changed = false;
+    let result = card_frame(
+        ui,
+        world.has::<DirectionalLight>(entity),
+        "card_dirlight",
+        "DirectionalLight",
+        COMP_LIGHT,
+        true,
+        |ui| {
+            let mut changed = false;
+            changed |= color_row(ui, "Color", &mut color);
+            changed |= drag_value_row(ui, "Intensity", &mut intensity, 0.01, None, None);
+            changed |= checkbox_row(ui, "Shadows", &mut shadows);
             ui.separator();
             ui.label("Sun Position");
             ui.small(
                 "Directional lights use rotation for sky placement. \
                  Position only moves the editor handle.",
             );
-            ui.horizontal(|ui| {
-                ui.label("Azimuth");
-                sun_changed |= ui
-                    .add(
-                        egui::Slider::new(&mut sun_azimuth, 0.0..=360.0)
-                            .suffix(" deg"),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Elevation");
-                sun_changed |= ui
-                    .add(
-                        egui::Slider::new(&mut sun_elevation, -90.0..=90.0)
-                            .suffix(" deg"),
-                    )
-                    .changed();
-            });
-        });
+            sun_changed |= slider_row(
+                ui,
+                "Azimuth",
+                egui::Slider::new(&mut sun_azimuth, 0.0..=360.0).suffix(" deg"),
+            );
+            sun_changed |= slider_row(
+                ui,
+                "Elevation",
+                egui::Slider::new(&mut sun_elevation, -90.0..=90.0).suffix(" deg"),
+            );
+            changed
+        },
+    );
 
-        if light_changed {
-            if let Some(dl) = world.get_mut::<DirectionalLight>(entity) {
-                dl.color = color;
-                dl.intensity = intensity;
-                dl.shadows = shadows;
-            }
-        }
-        if sun_changed {
-            if let Some(transform) = world.get_mut::<Transform>(entity) {
-                set_directional_light_sun_angles(transform, sun_azimuth, sun_elevation);
-            }
-        }
-    }
-
-    if action == CardAction::Remove {
+    if result.removed {
         world.remove::<DirectionalLight>(entity);
     }
-
-    ui.add_space(4.0);
+    if result.changed {
+        if let Some(dl) = world.get_mut::<DirectionalLight>(entity) {
+            dl.color = color;
+            dl.intensity = intensity;
+            dl.shadows = shadows;
+        }
+    }
+    if sun_changed {
+        if let Some(transform) = world.get_mut::<Transform>(entity) {
+            set_directional_light_sun_angles(transform, sun_azimuth, sun_elevation);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -157,10 +135,6 @@ pub fn directional_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: E
 
 /// Render the PointLight component card for the given entity.
 pub fn point_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
-    if !world.has::<PointLight>(entity) {
-        return;
-    }
-
     let mut color = [1.0f32; 3];
     let mut intensity = 100.0f32;
     let mut range = 20.0f32;
@@ -171,44 +145,26 @@ pub fn point_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity)
         range = pl.range;
     }
 
-    let (is_open, action) =
-        card_header(ui, "card_pointlight", "PointLight", COMP_LIGHT, true);
+    let result = card_frame(
+        ui,
+        world.has::<PointLight>(entity),
+        "card_pointlight",
+        "PointLight",
+        COMP_LIGHT,
+        true,
+        |ui| light_common_rows(ui, &mut color, &mut intensity, 1.0, &mut range),
+    );
 
-    if is_open {
-        let mut light_changed = false;
-        card_body(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Color");
-                light_changed |= ui.color_edit_button_rgb(&mut color).changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Intensity");
-                light_changed |= ui
-                    .add(egui::DragValue::new(&mut intensity).speed(1.0))
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Range");
-                light_changed |= ui
-                    .add(egui::DragValue::new(&mut range).speed(0.5))
-                    .changed();
-            });
-        });
-
-        if light_changed {
-            if let Some(pl) = world.get_mut::<PointLight>(entity) {
-                pl.color = color;
-                pl.intensity = intensity;
-                pl.range = range;
-            }
-        }
-    }
-
-    if action == CardAction::Remove {
+    if result.removed {
         world.remove::<PointLight>(entity);
     }
-
-    ui.add_space(4.0);
+    if result.changed {
+        if let Some(pl) = world.get_mut::<PointLight>(entity) {
+            pl.color = color;
+            pl.intensity = intensity;
+            pl.range = range;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,10 +173,6 @@ pub fn point_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity)
 
 /// Render the SpotLight component card for the given entity.
 pub fn spot_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
-    if !world.has::<SpotLight>(entity) {
-        return;
-    }
-
     let mut color = [1.0f32; 3];
     let mut intensity = 200.0f32;
     let mut range = 30.0f32;
@@ -235,66 +187,46 @@ pub fn spot_light_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) 
         outer_angle_deg = sl.outer_angle.to_degrees();
     }
 
-    let (is_open, action) =
-        card_header(ui, "card_spotlight", "SpotLight", COMP_LIGHT, true);
+    let result = card_frame(
+        ui,
+        world.has::<SpotLight>(entity),
+        "card_spotlight",
+        "SpotLight",
+        COMP_LIGHT,
+        true,
+        |ui| {
+            let mut changed = false;
+            changed |= light_common_rows(ui, &mut color, &mut intensity, 1.0, &mut range);
+            changed |= drag_value_row(
+                ui,
+                "Inner Angle",
+                &mut inner_angle_deg,
+                0.5,
+                Some(0.0..=180.0),
+                Some("deg"),
+            );
+            changed |= drag_value_row(
+                ui,
+                "Outer Angle",
+                &mut outer_angle_deg,
+                0.5,
+                Some(0.0..=180.0),
+                Some("deg"),
+            );
+            changed
+        },
+    );
 
-    if is_open {
-        let mut light_changed = false;
-        card_body(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Color");
-                light_changed |= ui.color_edit_button_rgb(&mut color).changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Intensity");
-                light_changed |= ui
-                    .add(egui::DragValue::new(&mut intensity).speed(1.0))
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Range");
-                light_changed |= ui
-                    .add(egui::DragValue::new(&mut range).speed(0.5))
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Inner Angle");
-                light_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut inner_angle_deg)
-                            .speed(0.5)
-                            .range(0.0..=180.0)
-                            .suffix("deg"),
-                    )
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                ui.label("Outer Angle");
-                light_changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut outer_angle_deg)
-                            .speed(0.5)
-                            .range(0.0..=180.0)
-                            .suffix("deg"),
-                    )
-                    .changed();
-            });
-        });
-
-        if light_changed {
-            if let Some(sl) = world.get_mut::<SpotLight>(entity) {
-                sl.color = color;
-                sl.intensity = intensity;
-                sl.range = range;
-                sl.inner_angle = inner_angle_deg.to_radians();
-                sl.outer_angle = outer_angle_deg.to_radians();
-            }
-        }
-    }
-
-    if action == CardAction::Remove {
+    if result.removed {
         world.remove::<SpotLight>(entity);
     }
-
-    ui.add_space(4.0);
+    if result.changed {
+        if let Some(sl) = world.get_mut::<SpotLight>(entity) {
+            sl.color = color;
+            sl.intensity = intensity;
+            sl.range = range;
+            sl.inner_angle = inner_angle_deg.to_radians();
+            sl.outer_angle = outer_angle_deg.to_radians();
+        }
+    }
 }

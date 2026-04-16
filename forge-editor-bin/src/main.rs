@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use egui::{Align2, Color32, FontId, Id, LayerId, Order, Pos2, Rect, Stroke, ViewportId};
 use egui_wgpu::wgpu;
+use forge_core::ForgeProject;
 use forge_ecs::{Entity, QueryState, World};
 use forge_editor::{EditorApp, HotReloadEvent, HotReloadState, TransformCommand};
 use forge_math::Transform;
@@ -22,7 +23,7 @@ use forge_renderer::{
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -139,11 +140,8 @@ impl ViewportSharedState {
                 None,
                 Some(2048),
             );
-            let mut egui_renderer = egui_wgpu::Renderer::new(
-                &device,
-                fmt,
-                egui_wgpu::RendererOptions::default(),
-            );
+            let mut egui_renderer =
+                egui_wgpu::Renderer::new(&device, fmt, egui_wgpu::RendererOptions::default());
 
             // Upload the current font atlas texture so the child renderer can
             // render text. Without this, the renderer panics with "texture not
@@ -4744,33 +4742,116 @@ struct App {
     viewport_shared: Arc<Mutex<ViewportSharedState>>,
     /// Whether the immediate viewport renderer has been registered.
     viewport_renderer_registered: bool,
+    /// Accumulator for fixed-timestep physics during play mode (seconds).
+    physics_accumulator: f32,
 }
-impl App {
-    fn new(project_root: PathBuf) -> Self {
-        let mut w = World::new();
-        EditorApp::new_scene(&mut w);
 
-        // TASK 2: Insert PhysicsWorld resource
-        w.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
+fn configure_editor_project_paths(editor: &mut EditorApp, project_root: &Path) {
+    let asset_root = project_root.join("assets");
+    let _ = std::fs::create_dir_all(&asset_root);
+    editor.content_drawer.asset_root = asset_root.clone();
+    editor.content_drawer.current_path = asset_root;
+    editor.content_drawer.needs_refresh = true;
+}
 
-        // Spawn default Cube entity with MeshRenderer + Transform + Physics
-        let cube_e = w.spawn(EntityName("Cube".into()));
-        w.insert(
-            cube_e,
-            Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+fn first_named_entity(world: &World) -> Option<Entity> {
+    let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+    query
+        .collect(world)
+        .into_iter()
+        .map(|(entity, _)| entity)
+        .next()
+}
+
+fn build_default_editor_world() -> (World, Option<Entity>) {
+    let mut world = World::new();
+    EditorApp::new_scene(&mut world);
+    world.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
+    world.insert_resource(forge_scripting::ScriptEngine::new());
+
+    let cube_entity = world.spawn(EntityName("Cube".into()));
+    world.insert(
+        cube_entity,
+        Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+    );
+    world.insert(cube_entity, MeshRenderer::new("cube"));
+    world.insert(
+        cube_entity,
+        forge_physics::RigidBody {
+            body_type: forge_physics::RigidBodyType::Dynamic,
+            mass: 1.0,
+            ..Default::default()
+        },
+    );
+    world.insert(
+        cube_entity,
+        forge_physics::Collider {
+            shape: forge_physics::ColliderShape::Box {
+                half_extents: glam::Vec3::ONE,
+            },
+            ..Default::default()
+        },
+    );
+
+    let floor_entity = world.spawn(EntityName("Floor".into()));
+    world.insert(
+        floor_entity,
+        Transform {
+            translation: forge_math::Vec3::ZERO,
+            scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
+            ..Default::default()
+        },
+    );
+    world.insert(floor_entity, MeshRenderer::new("plane"));
+    world.insert(
+        floor_entity,
+        forge_physics::RigidBody {
+            body_type: forge_physics::RigidBodyType::Fixed,
+            ..Default::default()
+        },
+    );
+    world.insert(
+        floor_entity,
+        forge_physics::Collider {
+            shape: forge_physics::ColliderShape::Box {
+                half_extents: glam::Vec3::new(10.0, 0.025, 10.0),
+            },
+            ..Default::default()
+        },
+    );
+
+    let spawn_point = world.spawn(EntityName("Spawn Point".into()));
+    world.insert(
+        spawn_point,
+        Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
+    );
+    world.insert(
+        spawn_point,
+        forge_physics::SpawnPoint {
+            is_default: true,
+            label: "Spawn Point".into(),
+            player_class: String::new(),
+        },
+    );
+    world.insert(spawn_point, MeshRenderer::new("capsule"));
+
+    for (index, height) in [4.0f32, 6.0, 8.0].iter().enumerate() {
+        let entity = world.spawn(EntityName(format!("Cube {}", index + 2)));
+        world.insert(
+            entity,
+            Transform::from_translation(forge_math::Vec3::new(0.0, *height, 0.0)),
         );
-        w.insert(cube_e, MeshRenderer::new("cube"));
-        // TASK 2: Add physics to cube
-        w.insert(
-            cube_e,
+        world.insert(entity, MeshRenderer::new("cube"));
+        world.insert(
+            entity,
             forge_physics::RigidBody {
                 body_type: forge_physics::RigidBodyType::Dynamic,
                 mass: 1.0,
                 ..Default::default()
             },
         );
-        w.insert(
-            cube_e,
+        world.insert(
+            entity,
             forge_physics::Collider {
                 shape: forge_physics::ColliderShape::Box {
                     half_extents: glam::Vec3::ONE,
@@ -4778,69 +4859,61 @@ impl App {
                 ..Default::default()
             },
         );
+    }
 
-        // Spawn default Floor entity with MeshRenderer + Transform + Physics
-        let floor_e = w.spawn(EntityName("Floor".into()));
-        w.insert(
-            floor_e,
-            Transform {
-                translation: forge_math::Vec3::ZERO,
-                scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
-                ..Default::default()
-            },
-        );
-        w.insert(floor_e, MeshRenderer::new("plane"));
-        // TASK 2: Add static physics to floor
-        w.insert(
-            floor_e,
-            forge_physics::RigidBody {
-                body_type: forge_physics::RigidBodyType::Fixed,
-                ..Default::default()
-            },
-        );
-        w.insert(
-            floor_e,
-            forge_physics::Collider {
-                shape: forge_physics::ColliderShape::Box {
-                    half_extents: glam::Vec3::new(10.0, 0.025, 10.0),
-                },
-                ..Default::default()
-            },
-        );
+    (world, Some(cube_entity))
+}
 
-        // TASK 2: Spawn 3 extra cubes at heights 4, 6, 8
-        for (i, height) in [4.0f32, 6.0, 8.0].iter().enumerate() {
-            let name = format!("Cube {}", i + 2);
-            let e = w.spawn(EntityName(name));
-            w.insert(
-                e,
-                Transform::from_translation(forge_math::Vec3::new(0.0, *height, 0.0)),
-            );
-            w.insert(e, MeshRenderer::new("cube"));
-            w.insert(
-                e,
-                forge_physics::RigidBody {
-                    body_type: forge_physics::RigidBodyType::Dynamic,
-                    mass: 1.0,
-                    ..Default::default()
-                },
-            );
-            w.insert(
-                e,
-                forge_physics::Collider {
-                    shape: forge_physics::ColliderShape::Box {
-                        half_extents: glam::Vec3::ONE,
-                    },
-                    ..Default::default()
-                },
-            );
-        }
+fn load_project_editor_world(
+    project: &ForgeProject,
+) -> Result<(World, Option<Entity>, PathBuf), String> {
+    let scene_path = project.default_scene_path();
+    let scene = forge_scene::load_scene(&scene_path).map_err(|error| {
+        format!(
+            "Failed to load default scene {}: {}",
+            scene_path.display(),
+            error
+        )
+    })?;
 
+    let mut world = World::new();
+    world.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
+    world.insert_resource(forge_scripting::ScriptEngine::new());
+
+    forge_scene::SceneSpawner::new()
+        .spawn_scene(&mut world, &scene)
+        .map_err(|error| format!("Failed to spawn scene {}: {}", scene_path.display(), error))?;
+
+    let selected_entity = first_named_entity(&world);
+    Ok((world, selected_entity, scene_path))
+}
+
+impl App {
+    fn new(project_root: PathBuf) -> Self {
         let mut ed = EditorApp::new();
-        ed.selection.select(cube_e);
+        let project_root = std::fs::canonicalize(&project_root).unwrap_or(project_root);
+        configure_editor_project_paths(&mut ed, &project_root);
 
-        // Insert ScriptEngine resource so scripts can compile/run.
-        w.insert_resource(forge_scripting::ScriptEngine::new());
+        let (w, selected_entity) = match ForgeProject::load(&project_root) {
+            Ok(project) => match load_project_editor_world(&project) {
+                Ok((world, selected_entity, scene_path)) => {
+                    ed.current_scene_path = Some(scene_path);
+                    (world, selected_entity)
+                }
+                Err(error) => {
+                    tracing::warn!("{}", error);
+                    build_default_editor_world()
+                }
+            },
+            Err(error) => {
+                tracing::warn!("Falling back to default editor world: {}", error);
+                build_default_editor_world()
+            }
+        };
+
+        if let Some(entity) = selected_entity {
+            ed.selection.select(entity);
+        }
 
         // Create MCP bridge — the engine handle stays here, the MCP side is
         // held on a background thread ready for a server to connect.
@@ -4854,7 +4927,6 @@ impl App {
             std::thread::park();
         });
 
-        let project_root = std::fs::canonicalize(&project_root).unwrap_or(project_root);
         let hot_reload = HotReloadState::new(&project_root);
 
         Self {
@@ -4889,6 +4961,7 @@ impl App {
                 window_to_viewport: HashMap::new(),
             })),
             viewport_renderer_registered: false,
+            physics_accumulator: 0.0,
         }
     }
 }
@@ -4967,7 +5040,10 @@ impl ApplicationHandler for App {
         // ── Multi-viewport setup ──────────────────────────────────────────
         // Populate the shared viewport state now that GPU resources exist.
         {
-            let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = self
+                .viewport_shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             shared.device = Some(dv);
             shared.queue = Some(qu);
             shared.instance = Some(inst);
@@ -5011,10 +5087,9 @@ impl ApplicationHandler for App {
                 {
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
                     let child = state.children.get_mut(&viewport_id).unwrap();
-                    child.egui_state.handle_platform_output(
-                        &child.window,
-                        full_output.platform_output.clone(),
-                    );
+                    child
+                        .egui_state
+                        .handle_platform_output(&child.window, full_output.platform_output.clone());
                 }
 
                 // Tessellate and paint.
@@ -5036,12 +5111,7 @@ impl ApplicationHandler for App {
                         let state = shared.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(child) = state.children.get(&viewport_id) {
                             let mut info = egui::ViewportInfo::default();
-                            egui_winit::update_viewport_info(
-                                &mut info,
-                                ctx,
-                                &child.window,
-                                true,
-                            );
+                            egui_winit::update_viewport_info(&mut info, ctx, &child.window, true);
                             let mut actions = Vec::new();
                             egui_winit::process_viewport_commands(
                                 ctx,
@@ -5073,26 +5143,32 @@ impl ApplicationHandler for App {
 
         // ── Route events to child viewports ───────────────────────────────
         let is_child_event = {
-            let shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+            let shared = self
+                .viewport_shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             shared.window_to_viewport.contains_key(&wid)
         };
         if is_child_event {
             // Forward the event to the child viewport's egui_winit::State.
             let viewport_id = {
-                let shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                let shared = self
+                    .viewport_shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 *shared.window_to_viewport.get(&wid).unwrap()
             };
             match &ev {
                 WindowEvent::CloseRequested => {
                     // Signal the egui viewport that a close was requested.
-                    self.ectx.send_viewport_cmd_to(
-                        viewport_id,
-                        egui::ViewportCommand::Close,
-                    );
+                    self.ectx
+                        .send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Close);
                     // Also immediately destroy the child window so it disappears now
                     // (don't wait for the next frame's UI callback to detect close_requested).
                     {
-                        let mut shared = self.viewport_shared.lock()
+                        let mut shared = self
+                            .viewport_shared
+                            .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         shared.remove_child(viewport_id);
                     }
@@ -5105,7 +5181,10 @@ impl ApplicationHandler for App {
                 }
                 WindowEvent::Resized(size) => {
                     if size.width > 0 && size.height > 0 {
-                        let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut shared = self
+                            .viewport_shared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         let device = shared.device.clone();
                         if let Some(child) = shared.children.get_mut(&viewport_id) {
                             child.surface_config.width = size.width;
@@ -5128,7 +5207,10 @@ impl ApplicationHandler for App {
             }
             // Forward to egui_winit for the child.
             {
-                let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                let mut shared = self
+                    .viewport_shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(child) = shared.children.get_mut(&viewport_id) {
                     let _ = child.egui_state.on_window_event(&child.window, &ev);
                 }
@@ -5172,9 +5254,15 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = (position.x as f32, position.y as f32);
-                if let Some(last) = self.last_cursor_pos {
-                    self.mouse_delta.0 += pos.0 - last.0;
-                    self.mouse_delta.1 += pos.1 - last.1;
+                // Only accumulate cursor-position delta for the editor camera.
+                // When the cursor is locked in play mode, raw motion comes via
+                // DeviceEvent::MouseMotion instead (CursorMoved reports near-zero
+                // deltas because the OS clamps the cursor in place).
+                if !self.cursor_locked {
+                    if let Some(last) = self.last_cursor_pos {
+                        self.mouse_delta.0 += pos.0 - last.0;
+                        self.mouse_delta.1 += pos.1 - last.1;
+                    }
                 }
                 self.last_cursor_pos = Some(pos);
             }
@@ -5280,7 +5368,10 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 // Close all child viewports before exiting.
                 {
-                    let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut shared = self
+                        .viewport_shared
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     shared.children.clear();
                     shared.window_to_viewport.clear();
                 }
@@ -5301,6 +5392,18 @@ impl ApplicationHandler for App {
         }
         ACTIVE_EVENT_LOOP.with(|cell| *cell.borrow_mut() = None);
     }
+    fn device_event(&mut self, _el: &ActiveEventLoop, _did: DeviceId, ev: DeviceEvent) {
+        // Raw mouse motion is only used during play mode with a locked cursor.
+        // CursorMoved (WindowEvent) is unreliable when the OS clamps the cursor
+        // in place — DeviceEvent::MouseMotion provides the true delta instead.
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = ev {
+            if self.cursor_locked {
+                self.mouse_delta.0 += dx as f32;
+                self.mouse_delta.1 += dy as f32;
+            }
+        }
+    }
+
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next_redraw_at {
@@ -5627,6 +5730,77 @@ impl App {
 
         let now_playing = self.ed.play_mode.is_playing();
 
+        // ── Voxel trimesh colliders ──────────────────────────────────────────
+        // On play-start: register a Rapier trimesh collider for every meshed chunk.
+        if now_playing && !was_playing {
+            // Collect chunk mesh data (immutable borrow) before mutably borrowing PhysicsWorld.
+            let chunk_data: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> =
+                self.world
+                    .resource::<forge_editor::VoxelWorldResource>()
+                    .map(|vr| {
+                        vr.chunk_meshes
+                            .iter()
+                            .map(|(&pos, mesh)| {
+                                let verts: Vec<[f32; 3]> = mesh
+                                    .vertices
+                                    .iter()
+                                    .map(|v| v.position)
+                                    .collect();
+                                let idxs: Vec<[u32; 3]> = mesh
+                                    .indices
+                                    .chunks_exact(3)
+                                    .map(|t| [t[0], t[1], t[2]])
+                                    .collect();
+                                (pos, verts, idxs)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+            if let Some(pw) = self.world.resource_mut::<forge_physics::PhysicsWorld>() {
+                for (pos, verts, idxs) in chunk_data {
+                    pw.insert_chunk_trimesh(pos, verts, idxs);
+                }
+            }
+        }
+
+        // During play: refresh Rapier colliders for any chunks remeshed by voxel physics.
+        if now_playing {
+            let dirty: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> =
+                self.world
+                    .resource_mut::<forge_editor::VoxelWorldResource>()
+                    .map(|vr| {
+                        let dirty_pos = std::mem::take(&mut vr.dirty_collider_chunks);
+                        dirty_pos
+                            .into_iter()
+                            .map(|pos| {
+                                let (verts, idxs) = if let Some(mesh) = vr.chunk_meshes.get(&pos) {
+                                    let v: Vec<[f32; 3]> =
+                                        mesh.vertices.iter().map(|v| v.position).collect();
+                                    let i: Vec<[u32; 3]> = mesh
+                                        .indices
+                                        .chunks_exact(3)
+                                        .map(|t| [t[0], t[1], t[2]])
+                                        .collect();
+                                    (v, i)
+                                } else {
+                                    (Vec::new(), Vec::new()) // empty = remove collider
+                                };
+                                (pos, verts, idxs)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+            if !dirty.is_empty() {
+                if let Some(pw) = self.world.resource_mut::<forge_physics::PhysicsWorld>() {
+                    for (pos, verts, idxs) in dirty {
+                        pw.insert_chunk_trimesh(pos, verts, idxs);
+                    }
+                }
+            }
+        }
+
         // If play mode just started this frame, run the input update that was
         // skipped above (because is_playing was false before process_deferred).
         if now_playing && !was_playing {
@@ -5670,6 +5844,12 @@ impl App {
             }
             self.cursor_locked = lock_cursor_on_play;
         } else if !now_playing && was_playing {
+            // Editor cam was saved by PlayModeState::enter_play; restore it now so
+            // Stop returns the fly-cam exactly where Play began (no snap/pop).
+            if let Some((pos, yaw)) = self.ed.play_mode.take_pending_editor_cam() {
+                self.cam.position = pos;
+                self.cam.yaw = yaw;
+            }
             // Exiting play mode: release cursor
             if let Some(w) = self.win.as_ref() {
                 let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
@@ -5750,17 +5930,39 @@ impl App {
             }
         }
 
-        // Play mode: update Time resource and run character controller BEFORE physics.
+        // Play mode: fixed-timestep physics ticks driven by an accumulator so
+        // frame hitches don't cause giant unstable steps.
+        const FIXED_DT: f32 = 1.0 / 60.0;
+        const MAX_SUBSTEPS: u32 = 5;
+
         if self.ed.play_mode.is_playing() {
+            // Advance Time first so delta_seconds() is available (capped by forge-core).
             if let Some(time) = self.world.resource_mut::<forge_core::Time>() {
                 time.update();
             }
-            forge_physics::character_controller_system(&mut self.world);
-            forge_physics::ground_detection_system(&mut self.world);
-        }
+            let frame_dt = self
+                .world
+                .resource::<forge_core::Time>()
+                .map(|t| t.delta_seconds())
+                .unwrap_or(0.0);
+            self.physics_accumulator += frame_dt;
 
-        // TASK 2: Run physics update system
-        forge_physics::physics_update_system(&mut self.world);
+            // Clamp accumulator to avoid runaway on very large catchups.
+            self.physics_accumulator = self.physics_accumulator.min(FIXED_DT * MAX_SUBSTEPS as f32);
+
+            let mut steps_done = 0;
+            while self.physics_accumulator >= FIXED_DT && steps_done < MAX_SUBSTEPS {
+                forge_physics::character_controller_system(&mut self.world);
+                forge_physics::ground_detection_system(&mut self.world);
+                forge_physics::physics_update_system(&mut self.world);
+                self.physics_accumulator -= FIXED_DT;
+                steps_done += 1;
+            }
+        } else {
+            // In editor mode, still tick physics once per frame so voxel physics /
+            // any passive systems stay alive — they don't need fixed-step behaviour.
+            forge_physics::physics_update_system(&mut self.world);
+        }
 
         // Play mode: bridge CharacterController state to GameCameraState, then
         // run game_camera_system to position the camera entity.
@@ -5924,6 +6126,41 @@ impl App {
                     .and_then(|entity| self.world.get::<Transform>(entity).copied());
                 paint_viewport_overlays(ctx, rect, &self.cam, overlay, selected_transform);
 
+                // Play-mode HUD: camera mode + controls hint
+                if self.ed.play_mode.is_playing() {
+                    let cam_mode_text = self
+                        .world
+                        .resource::<GameCameraState>()
+                        .map(|s| match s.mode {
+                            GameCameraMode::FirstPerson => "Camera: First Person",
+                            GameCameraMode::ThirdPerson => "Camera: Third Person",
+                        })
+                        .unwrap_or("Camera: Unknown");
+
+                    let hud_painter = ctx
+                        .layer_painter(LayerId::new(
+                            Order::Foreground,
+                            Id::new("play_hud_overlay"),
+                        ))
+                        .with_clip_rect(rect);
+
+                    let bg = Color32::from_black_alpha(140);
+                    let fg = Color32::WHITE;
+                    let font = FontId::proportional(13.0);
+
+                    // Top-left: camera mode + toggle hint
+                    let pos = rect.min + egui::vec2(8.0, 8.0);
+                    hud_painter.text(pos, Align2::LEFT_TOP, cam_mode_text, font.clone(), fg);
+                    hud_painter.text(
+                        pos + egui::vec2(0.0, 18.0),
+                        Align2::LEFT_TOP,
+                        "F5: toggle camera  |  ESC: unlock cursor",
+                        FontId::proportional(11.0),
+                        Color32::from_white_alpha(160),
+                    );
+                    let _ = bg; // used if we add backgrounds later
+                }
+
                 // Draw placement drag indicator when actively dragging an entity preset.
                 if let Some(drag) = &self.ed.placement_drag {
                     if let Some(world_pos) = drag.world_position {
@@ -6046,9 +6283,11 @@ impl App {
         // ── Multi-viewport cleanup ────────────────────────────────────────
         // Remove child viewports that are no longer referenced in the output.
         {
-            let mut shared = self.viewport_shared.lock().unwrap_or_else(|e| e.into_inner());
-            let active_ids: HashSet<ViewportId> =
-                fo.viewport_output.keys().cloned().collect();
+            let mut shared = self
+                .viewport_shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let active_ids: HashSet<ViewportId> = fo.viewport_output.keys().cloned().collect();
             let stale: Vec<ViewportId> = shared
                 .children
                 .keys()

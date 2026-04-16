@@ -8,6 +8,8 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
+use crate::picking::aabb_from_points;
+
 /// Shadow filtering quality.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ShadowQuality {
@@ -23,6 +25,17 @@ pub enum ShadowQuality {
 impl Default for ShadowQuality {
     fn default() -> Self {
         ShadowQuality::PCF
+    }
+}
+
+impl ShadowQuality {
+    /// Numeric flag for the GPU shader (0=Hard, 1=PCF, 2=PCSS).
+    pub fn as_gpu_flag(&self) -> f32 {
+        match self {
+            ShadowQuality::Hard => 0.0,
+            ShadowQuality::PCF => 1.0,
+            ShadowQuality::PCSS => 2.0,
+        }
     }
 }
 
@@ -81,6 +94,39 @@ pub struct ShadowUniforms {
     pub shadow_params: [f32; 4],
     /// x = light_size (PCSS), y = quality flag (0=Hard, 1=PCF, 2=PCSS), z = 0, w = 0.
     pub shadow_params2: [f32; 4],
+}
+
+impl ShadowUniforms {
+    /// Build `ShadowUniforms` from cascade matrices, splits, and config.
+    ///
+    /// `cascade_vp` and `splits` are filled from the front; unused slots
+    /// default to identity / 0.0.
+    pub fn from_config(
+        config: &ShadowConfig,
+        cascade_vp: &[Mat4],
+        splits: &[f32],
+    ) -> Self {
+        let cascade_count = config.cascade_count.clamp(1, 4);
+        let mut vp_arrays = [Mat4::IDENTITY.to_cols_array_2d(); 4];
+        let mut split_values = [0.0_f32; 4];
+        for (i, mat) in cascade_vp.iter().enumerate().take(4) {
+            vp_arrays[i] = mat.to_cols_array_2d();
+        }
+        for (i, &s) in splits.iter().enumerate().take(4) {
+            split_values[i] = s;
+        }
+        Self {
+            cascade_view_proj: vp_arrays,
+            cascade_splits: split_values,
+            shadow_params: [
+                cascade_count as f32,
+                config.depth_bias,
+                config.normal_bias,
+                1.0,
+            ],
+            shadow_params2: [config.light_size, config.quality.as_gpu_flag(), 0.0, 0.0],
+        }
+    }
 }
 
 /// GPU-side uniform for the shadow depth pass.
@@ -171,24 +217,10 @@ impl CascadedShadowMap {
             ..Default::default()
         });
 
-        let quality_flag = match config.quality {
-            ShadowQuality::Hard => 0.0_f32,
-            ShadowQuality::PCF => 1.0,
-            ShadowQuality::PCSS => 2.0,
-        };
-
         // Initial uniform data.
-        let shadow_uniforms = ShadowUniforms {
-            cascade_view_proj: [Mat4::IDENTITY.to_cols_array_2d(); 4],
-            cascade_splits: [0.0; 4],
-            shadow_params: [
-                cascade_count as f32,
-                config.depth_bias,
-                config.normal_bias,
-                1.0,
-            ],
-            shadow_params2: [config.light_size, quality_flag, 0.0, 0.0],
-        };
+        let initial_matrices = vec![Mat4::IDENTITY; cascade_count as usize];
+        let initial_splits = vec![0.0; cascade_count as usize];
+        let shadow_uniforms = ShadowUniforms::from_config(config, &initial_matrices, &initial_splits);
 
         let shadow_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("csm_uniform_buffer"),
@@ -337,13 +369,11 @@ impl CascadedShadowMap {
         let light_view = Mat4::look_to_rh(center, light_dir_norm, Vec3::Y);
 
         // Find AABB in light space.
-        let mut min_ls = Vec3::splat(f32::MAX);
-        let mut max_ls = Vec3::splat(f32::MIN);
-        for corner in &world_corners {
-            let ls = (light_view * Vec4::new(corner.x, corner.y, corner.z, 1.0)).truncate();
-            min_ls = min_ls.min(ls);
-            max_ls = max_ls.max(ls);
-        }
+        let light_space_corners: Vec<Vec3> = world_corners
+            .iter()
+            .map(|corner| (light_view * Vec4::new(corner.x, corner.y, corner.z, 1.0)).truncate())
+            .collect();
+        let (mut min_ls, max_ls) = aabb_from_points(&light_space_corners);
 
         // Pad Z range to capture shadow casters behind the frustum.
         let z_pad = (max_ls.z - min_ls.z) * 2.0;
@@ -377,9 +407,6 @@ impl CascadedShadowMap {
         );
         self.cascade_splits = splits.clone();
 
-        let mut vp_arrays = [Mat4::IDENTITY.to_cols_array_2d(); 4];
-        let mut split_values = [0.0_f32; 4];
-
         for i in 0..cascade_count as usize {
             let near_split = if i == 0 { camera_near } else { splits[i - 1] };
             let far_split = splits[i];
@@ -394,27 +421,13 @@ impl CascadedShadowMap {
             );
 
             self.cascade_matrices[i] = matrix;
-            vp_arrays[i] = matrix.to_cols_array_2d();
-            split_values[i] = far_split;
         }
 
-        let quality_flag = match self.config.quality {
-            ShadowQuality::Hard => 0.0_f32,
-            ShadowQuality::PCF => 1.0,
-            ShadowQuality::PCSS => 2.0,
-        };
-
-        let uniforms = ShadowUniforms {
-            cascade_view_proj: vp_arrays,
-            cascade_splits: split_values,
-            shadow_params: [
-                cascade_count as f32,
-                self.config.depth_bias,
-                self.config.normal_bias,
-                1.0,
-            ],
-            shadow_params2: [self.config.light_size, quality_flag, 0.0, 0.0],
-        };
+        let uniforms = ShadowUniforms::from_config(
+            &self.config,
+            &self.cascade_matrices,
+            &splits,
+        );
 
         queue.write_buffer(
             &self.shadow_uniform_buffer,
@@ -489,19 +502,27 @@ mod tests {
     }
 
     #[test]
+    fn shadow_quality_gpu_flag_values() {
+        assert!((ShadowQuality::Hard.as_gpu_flag() - 0.0).abs() < f32::EPSILON);
+        assert!((ShadowQuality::PCF.as_gpu_flag() - 1.0).abs() < f32::EPSILON);
+        assert!((ShadowQuality::PCSS.as_gpu_flag() - 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn shadow_config_serde_roundtrip() {
-        let config = ShadowConfig {
-            cascade_count: 3,
-            resolution: 1024,
-            max_distance: 150.0,
-            depth_bias: 0.002,
-            normal_bias: 0.01,
-            split_lambda: 0.5,
-            quality: ShadowQuality::PCSS,
-            light_size: 0.05,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let deserialized: ShadowConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(config, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            ShadowConfig {
+                cascade_count: 3,
+                resolution: 1024,
+                max_distance: 150.0,
+                depth_bias: 0.002,
+                normal_bias: 0.01,
+                split_lambda: 0.5,
+                quality: ShadowQuality::PCSS,
+                light_size: 0.05,
+            },
+            ShadowConfig
+        );
     }
 }

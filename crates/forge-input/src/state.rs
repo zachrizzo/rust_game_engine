@@ -1,5 +1,7 @@
 //! Input state tracking with per-frame transition detection.
 
+use std::hash::Hash;
+
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
@@ -95,33 +97,9 @@ impl InputState {
     /// `JustPressed` becomes `Pressed`, `JustReleased` becomes `Released`.
     /// Mouse/scroll deltas are reset to zero.
     pub fn begin_frame(&mut self) {
-        for key in self.keys_changed.drain() {
-            if let Some(state) = self.keys.get_mut(&key) {
-                match *state {
-                    ButtonState::JustPressed => *state = ButtonState::Pressed,
-                    ButtonState::JustReleased => *state = ButtonState::Released,
-                    _ => {}
-                }
-            }
-        }
-        for btn in self.mouse_changed.drain() {
-            if let Some(state) = self.mouse_buttons.get_mut(&btn) {
-                match *state {
-                    ButtonState::JustPressed => *state = ButtonState::Pressed,
-                    ButtonState::JustReleased => *state = ButtonState::Released,
-                    _ => {}
-                }
-            }
-        }
-        for btn in self.gamepad_changed.drain() {
-            if let Some(state) = self.gamepad_buttons.get_mut(&btn) {
-                match *state {
-                    ButtonState::JustPressed => *state = ButtonState::Pressed,
-                    ButtonState::JustReleased => *state = ButtonState::Released,
-                    _ => {}
-                }
-            }
-        }
+        Self::advance_button_states(&mut self.keys, &mut self.keys_changed);
+        Self::advance_button_states(&mut self.mouse_buttons, &mut self.mouse_changed);
+        Self::advance_button_states(&mut self.gamepad_buttons, &mut self.gamepad_changed);
         self.mouse_delta = (0.0, 0.0);
         self.scroll_delta = (0.0, 0.0);
     }
@@ -130,48 +108,16 @@ impl InputState {
     pub fn process_event(&mut self, event: &RawInputEvent) {
         match *event {
             RawInputEvent::KeyPressed(key) => {
-                let current = self
-                    .keys
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if !current.is_pressed() {
-                    self.keys.insert(key, ButtonState::JustPressed);
-                    self.keys_changed.insert(key);
-                }
+                Self::press_button(&mut self.keys, &mut self.keys_changed, key)
             }
             RawInputEvent::KeyReleased(key) => {
-                let current = self
-                    .keys
-                    .get(&key)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if current.is_pressed() {
-                    self.keys.insert(key, ButtonState::JustReleased);
-                    self.keys_changed.insert(key);
-                }
+                Self::release_button(&mut self.keys, &mut self.keys_changed, key)
             }
             RawInputEvent::MousePressed(btn) => {
-                let current = self
-                    .mouse_buttons
-                    .get(&btn)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if !current.is_pressed() {
-                    self.mouse_buttons.insert(btn, ButtonState::JustPressed);
-                    self.mouse_changed.insert(btn);
-                }
+                Self::press_button(&mut self.mouse_buttons, &mut self.mouse_changed, btn)
             }
             RawInputEvent::MouseReleased(btn) => {
-                let current = self
-                    .mouse_buttons
-                    .get(&btn)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if current.is_pressed() {
-                    self.mouse_buttons.insert(btn, ButtonState::JustReleased);
-                    self.mouse_changed.insert(btn);
-                }
+                Self::release_button(&mut self.mouse_buttons, &mut self.mouse_changed, btn)
             }
             RawInputEvent::MouseMoved { x, y } => {
                 self.mouse_position = (x, y);
@@ -185,26 +131,10 @@ impl InputState {
                 self.scroll_delta.1 += dy;
             }
             RawInputEvent::GamepadButtonPressed(btn) => {
-                let current = self
-                    .gamepad_buttons
-                    .get(&btn)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if !current.is_pressed() {
-                    self.gamepad_buttons.insert(btn, ButtonState::JustPressed);
-                    self.gamepad_changed.insert(btn);
-                }
+                Self::press_button(&mut self.gamepad_buttons, &mut self.gamepad_changed, btn)
             }
             RawInputEvent::GamepadButtonReleased(btn) => {
-                let current = self
-                    .gamepad_buttons
-                    .get(&btn)
-                    .copied()
-                    .unwrap_or(ButtonState::Released);
-                if current.is_pressed() {
-                    self.gamepad_buttons.insert(btn, ButtonState::JustReleased);
-                    self.gamepad_changed.insert(btn);
-                }
+                Self::release_button(&mut self.gamepad_buttons, &mut self.gamepad_changed, btn)
             }
             RawInputEvent::GamepadAxis(axis, value) => {
                 self.gamepad_axes.insert(axis, value);
@@ -212,13 +142,61 @@ impl InputState {
         }
     }
 
+    fn advance_button_states<T>(states: &mut FxHashMap<T, ButtonState>, changed: &mut FxHashSet<T>)
+    where
+        T: Copy + Eq + Hash,
+    {
+        for button in changed.drain() {
+            if let Some(state) = states.get_mut(&button) {
+                match *state {
+                    ButtonState::JustPressed => *state = ButtonState::Pressed,
+                    ButtonState::JustReleased => *state = ButtonState::Released,
+                    ButtonState::Pressed | ButtonState::Released => {}
+                }
+            }
+        }
+    }
+
+    fn press_button<T>(
+        states: &mut FxHashMap<T, ButtonState>,
+        changed: &mut FxHashSet<T>,
+        button: T,
+    ) where
+        T: Copy + Eq + Hash,
+    {
+        if !Self::button_state_from_map(states, button).is_pressed() {
+            states.insert(button, ButtonState::JustPressed);
+            changed.insert(button);
+        }
+    }
+
+    fn release_button<T>(
+        states: &mut FxHashMap<T, ButtonState>,
+        changed: &mut FxHashSet<T>,
+        button: T,
+    ) where
+        T: Copy + Eq + Hash,
+    {
+        if Self::button_state_from_map(states, button).is_pressed() {
+            states.insert(button, ButtonState::JustReleased);
+            changed.insert(button);
+        }
+    }
+
+    fn button_state_from_map<T>(states: &FxHashMap<T, ButtonState>, button: T) -> ButtonState
+    where
+        T: Copy + Eq + Hash,
+    {
+        states
+            .get(&button)
+            .copied()
+            .unwrap_or(ButtonState::Released)
+    }
+
     // ── Keyboard queries ──
 
     pub fn key_state(&self, key: KeyCode) -> ButtonState {
-        self.keys
-            .get(&key)
-            .copied()
-            .unwrap_or(ButtonState::Released)
+        Self::button_state_from_map(&self.keys, key)
     }
 
     pub fn key_pressed(&self, key: KeyCode) -> bool {
@@ -236,10 +214,7 @@ impl InputState {
     // ── Mouse queries ──
 
     pub fn mouse_state(&self, button: MouseButton) -> ButtonState {
-        self.mouse_buttons
-            .get(&button)
-            .copied()
-            .unwrap_or(ButtonState::Released)
+        Self::button_state_from_map(&self.mouse_buttons, button)
     }
 
     pub fn mouse_pressed(&self, button: MouseButton) -> bool {
@@ -269,10 +244,7 @@ impl InputState {
     // ── Gamepad queries ──
 
     pub fn gamepad_state(&self, button: GamepadButton) -> ButtonState {
-        self.gamepad_buttons
-            .get(&button)
-            .copied()
-            .unwrap_or(ButtonState::Released)
+        Self::button_state_from_map(&self.gamepad_buttons, button)
     }
 
     pub fn gamepad_pressed(&self, button: GamepadButton) -> bool {
@@ -369,5 +341,41 @@ mod tests {
         input.process_event(&RawInputEvent::KeyPressed(KeyCode::A));
         assert!(!input.key_just_pressed(KeyCode::A));
         assert!(input.key_pressed(KeyCode::A));
+    }
+
+    #[test]
+    fn test_button_lifecycle_is_consistent_across_inputs() {
+        let mut input = InputState::new();
+
+        input.process_event(&RawInputEvent::KeyPressed(KeyCode::Space));
+        input.process_event(&RawInputEvent::MousePressed(MouseButton::Left));
+        input.process_event(&RawInputEvent::GamepadButtonPressed(GamepadButton::South));
+
+        assert!(input.key_just_pressed(KeyCode::Space));
+        assert!(input.mouse_just_pressed(MouseButton::Left));
+        assert!(input.gamepad_just_pressed(GamepadButton::South));
+
+        input.begin_frame();
+
+        assert!(input.key_pressed(KeyCode::Space));
+        assert!(input.mouse_pressed(MouseButton::Left));
+        assert!(input.gamepad_pressed(GamepadButton::South));
+
+        input.process_event(&RawInputEvent::KeyReleased(KeyCode::Space));
+        input.process_event(&RawInputEvent::MouseReleased(MouseButton::Left));
+        input.process_event(&RawInputEvent::GamepadButtonReleased(GamepadButton::South));
+
+        assert!(input.key_just_released(KeyCode::Space));
+        assert!(input.mouse_just_released(MouseButton::Left));
+        assert!(input.gamepad_just_released(GamepadButton::South));
+
+        input.begin_frame();
+
+        assert_eq!(input.key_state(KeyCode::Space), ButtonState::Released);
+        assert_eq!(input.mouse_state(MouseButton::Left), ButtonState::Released);
+        assert_eq!(
+            input.gamepad_state(GamepadButton::South),
+            ButtonState::Released
+        );
     }
 }

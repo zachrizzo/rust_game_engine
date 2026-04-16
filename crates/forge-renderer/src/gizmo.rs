@@ -4,6 +4,7 @@
 //! hit testing and drag computation for interactive manipulation.
 
 use crate::editor_camera::Ray;
+use crate::picking::RAY_EPSILON;
 use forge_math::Transform;
 use glam::Vec3;
 
@@ -49,6 +50,13 @@ impl GizmoAxis {
 }
 
 const ALL_AXES: [GizmoAxis; 3] = [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z];
+
+/// Return a vector perpendicular to `dir` that avoids degeneracy.
+/// Picks X or Y as the seed axis depending on whether `dir` is close to Y.
+fn perpendicular_to(dir: Vec3) -> Vec3 {
+    let seed = if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+    dir.cross(seed).normalize()
+}
 
 /// A colored line segment for gizmo rendering.
 #[derive(Debug, Clone, Copy)]
@@ -96,34 +104,46 @@ impl GizmoState {
         }
     }
 
-    fn generate_translate_lines(&self, origin: Vec3, s: f32) -> Vec<GizmoLine> {
-        let mut lines = Vec::with_capacity(9);
-
-        for axis in &ALL_AXES {
+    /// Push a shaft line (origin to tip) for each axis, returning the per-axis
+    /// (direction, color, tip) data for callers to append endpoint decorations.
+    fn push_axis_shafts(
+        &self,
+        lines: &mut Vec<GizmoLine>,
+        origin: Vec3,
+        s: f32,
+    ) -> [(Vec3, [f32; 4], Vec3); 3] {
+        let mut axis_data = [(Vec3::ZERO, [0.0f32; 4], Vec3::ZERO); 3];
+        for (i, axis) in ALL_AXES.iter().enumerate() {
             let dir = axis.direction();
             let color = self.axis_color(*axis);
             let tip = origin + dir * s;
-
-            // Shaft
             lines.push(GizmoLine {
                 start: origin,
                 end: tip,
                 color,
             });
+            axis_data[i] = (dir, color, tip);
+        }
+        axis_data
+    }
 
+    fn generate_translate_lines(&self, origin: Vec3, s: f32) -> Vec<GizmoLine> {
+        let mut lines = Vec::with_capacity(9);
+        let axis_data = self.push_axis_shafts(&mut lines, origin, s);
+
+        for (dir, color, tip) in &axis_data {
             // Arrowhead (two angled lines)
             let arrow_len = s * 0.15;
-            let perp = if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
-            let side = dir.cross(perp).normalize() * arrow_len;
+            let side = perpendicular_to(*dir) * arrow_len;
             lines.push(GizmoLine {
-                start: tip,
-                end: tip - dir * arrow_len + side,
-                color,
+                start: *tip,
+                end: *tip - *dir * arrow_len + side,
+                color: *color,
             });
             lines.push(GizmoLine {
-                start: tip,
-                end: tip - dir * arrow_len - side,
-                color,
+                start: *tip,
+                end: *tip - *dir * arrow_len - side,
+                color: *color,
             });
         }
 
@@ -161,32 +181,22 @@ impl GizmoState {
 
     fn generate_scale_lines(&self, origin: Vec3, s: f32) -> Vec<GizmoLine> {
         let mut lines = Vec::with_capacity(9);
+        let axis_data = self.push_axis_shafts(&mut lines, origin, s);
 
-        for axis in &ALL_AXES {
-            let dir = axis.direction();
-            let color = self.axis_color(*axis);
-            let tip = origin + dir * s;
-
-            // Shaft
-            lines.push(GizmoLine {
-                start: origin,
-                end: tip,
-                color,
-            });
-
+        for (dir, color, tip) in &axis_data {
             // Cube endpoint: small cross at tip
             let cube_size = s * 0.08;
-            let perp1 = if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let perp1 = perpendicular_to(*dir);
             let perp2 = dir.cross(perp1).normalize();
             lines.push(GizmoLine {
-                start: tip - perp1 * cube_size,
-                end: tip + perp1 * cube_size,
-                color,
+                start: *tip - perp1 * cube_size,
+                end: *tip + perp1 * cube_size,
+                color: *color,
             });
             lines.push(GizmoLine {
-                start: tip - perp2 * cube_size,
-                end: tip + perp2 * cube_size,
-                color,
+                start: *tip - perp2 * cube_size,
+                end: *tip + perp2 * cube_size,
+                color: *color,
             });
         }
 
@@ -270,7 +280,7 @@ impl GizmoState {
 fn ray_segment_distance(ray: &Ray, seg_start: Vec3, seg_end: Vec3) -> f32 {
     let seg_dir = seg_end - seg_start;
     let seg_len = seg_dir.length();
-    if seg_len < 1e-7 {
+    if seg_len < RAY_EPSILON {
         return (seg_start - ray.origin).cross(ray.direction).length();
     }
     let seg_unit = seg_dir / seg_len;
@@ -283,7 +293,7 @@ fn ray_segment_distance(ray: &Ray, seg_start: Vec3, seg_end: Vec3) -> f32 {
     let e = seg_unit.dot(w0);
 
     let denom = a * c - b * b;
-    if denom.abs() < 1e-7 {
+    if denom.abs() < RAY_EPSILON {
         return w0.cross(ray.direction).length() / ray.direction.length();
     }
 
@@ -309,7 +319,7 @@ fn closest_point_on_axis(ray: &Ray, axis_origin: Vec3, axis_dir: Vec3) -> Vec3 {
     let e = axis_dir.dot(w0);
 
     let denom = a * c - b * b;
-    if denom.abs() < 1e-7 {
+    if denom.abs() < RAY_EPSILON {
         return axis_origin;
     }
 

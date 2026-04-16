@@ -2,12 +2,40 @@
 
 use std::collections::HashMap;
 
-use forge_ecs::{Component, Entity, World};
+use forge_ecs::{Component, Entity, QueryState, World};
 
 /// Name component for entities spawned from scenes.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EntityName(pub String);
 impl Component for EntityName {}
+
+impl EntityName {
+    /// Find the first entity with the given name in the world.
+    ///
+    /// This eliminates the repeated `QueryState::<(Entity, &EntityName)>::new(world)`
+    /// + filter + collect pattern found across multiple crates.
+    pub fn find(world: &World, name: &str) -> Option<Entity> {
+        let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+        query
+            .collect(world)
+            .into_iter()
+            .find(|(_, n)| n.0 == name)
+            .map(|(e, _)| e)
+    }
+
+    /// Collect all `(Entity, String)` pairs from the world.
+    ///
+    /// This eliminates the repeated query + map + clone pattern used in
+    /// outliner, spawner save_world, and MCP list_entities.
+    pub fn collect_all(world: &World) -> Vec<(Entity, String)> {
+        let mut query = QueryState::<(Entity, &EntityName)>::new(world);
+        query
+            .collect(world)
+            .into_iter()
+            .map(|(e, name)| (e, name.0.clone()))
+            .collect()
+    }
+}
 
 /// Parent component for hierarchy.
 #[derive(Debug, Clone, Copy)]
@@ -49,26 +77,13 @@ impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFac
         entity: Entity,
         comp: &crate::ComponentDescriptor,
     ) -> forge_core::ForgeResult<()> {
-        // Deserialize component from RON data.
-        // First try raw_ron (preserves enum variant names from the original file).
-        // Then try serializing the ron::Value back to string and re-parsing
-        // (handles enums that ron::Value::into_rust() can't).
-        // Finally fall back to into_rust() for simple scalar types.
-        let component: T = if let Some(ref raw) = comp.raw_ron {
-            ron::from_str(raw).map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?
-        } else {
-            let ron_str = ron::ser::to_string(&comp.data)
-                .map_err(|e| forge_core::ForgeError::Scene(e.to_string()))?;
-            ron::from_str(&ron_str)
-                .or_else(|_| comp.data.clone().into_rust())
-                .map_err(|e| {
-                    forge_core::ForgeError::Scene(format!(
-                        "Failed to deserialize component '{}': {}",
-                        std::any::type_name::<T>(),
-                        e
-                    ))
-                })?
-        };
+        let component: T = comp.deserialize_as().map_err(|e| {
+            forge_core::ForgeError::scene(format!(
+                "Failed to deserialize component '{}': {}",
+                std::any::type_name::<T>(),
+                e
+            ))
+        })?;
         world.insert(entity, component);
         Ok(())
     }
@@ -80,14 +95,7 @@ impl<T: Component + serde::Serialize + serde::de::DeserializeOwned> ComponentFac
         type_name: &str,
     ) -> Option<crate::ComponentDescriptor> {
         let component = world.get::<T>(entity)?;
-        let raw_ron =
-            ron::ser::to_string_pretty(component, ron::ser::PrettyConfig::default()).ok()?;
-        let data: ron::Value = ron::from_str(&raw_ron).ok()?;
-        Some(crate::ComponentDescriptor {
-            type_name: type_name.to_string(),
-            data,
-            raw_ron: Some(raw_ron),
-        })
+        crate::ComponentDescriptor::from_component(type_name, component)
     }
 }
 
@@ -150,15 +158,8 @@ impl SceneSpawner {
     /// Only entities with an `EntityName` component are included.
     /// Hierarchy (Parent/Children) is reconstructed in the output.
     pub fn save_world(&self, world: &World) -> forge_core::ForgeResult<crate::Scene> {
-        use forge_ecs::QueryState;
-
         // Query all entities that have an EntityName.
-        let mut query = QueryState::<(Entity, &EntityName)>::new(world);
-        let named: Vec<(Entity, String)> = query
-            .collect(world)
-            .into_iter()
-            .map(|(e, name)| (e, name.0.clone()))
-            .collect();
+        let named = EntityName::collect_all(world);
 
         // Build entity descriptors, tracking which are children so we can identify roots.
         let mut descriptors: HashMap<Entity, crate::EntityDescriptor> = HashMap::new();

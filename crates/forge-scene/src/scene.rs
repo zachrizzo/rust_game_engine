@@ -94,6 +94,40 @@ impl ComponentDescriptor {
             raw_ron: Some(ron_str.to_string()),
         })
     }
+
+    /// Create a component descriptor by serializing a typed component value.
+    /// Stores both the parsed `ron::Value` and the raw RON string for enum fidelity.
+    pub fn from_component<T: Serialize>(
+        type_name: impl Into<String>,
+        component: &T,
+    ) -> Option<Self> {
+        let raw_ron =
+            ron::ser::to_string_pretty(component, crate::ron_pretty_config()).ok()?;
+        let data: ron::Value = ron::from_str(&raw_ron).ok()?;
+        Some(Self {
+            type_name: type_name.into(),
+            data,
+            raw_ron: Some(raw_ron),
+        })
+    }
+
+    /// Deserialize the component data into a concrete type `T`.
+    ///
+    /// Uses a 3-tier fallback strategy:
+    /// 1. Parse `raw_ron` (preserves enum variant names from the original file).
+    /// 2. Serialize `data` to a RON string and re-parse (handles enums that
+    ///    `ron::Value::into_rust()` cannot).
+    /// 3. Fall back to `into_rust()` for simple scalar types.
+    pub fn deserialize_as<T: serde::de::DeserializeOwned>(&self) -> Result<T, ron::Error> {
+        if let Some(ref raw) = self.raw_ron {
+            if let Ok(val) = ron::from_str(raw) {
+                return Ok(val);
+            }
+        }
+
+        let ron_str = ron::ser::to_string(&self.data)?;
+        ron::from_str(&ron_str).or_else(|_| self.data.clone().into_rust())
+    }
 }
 
 #[cfg(test)]

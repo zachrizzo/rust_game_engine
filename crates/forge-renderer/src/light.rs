@@ -114,50 +114,54 @@ mod tests {
 
     #[test]
     fn directional_light_serde_roundtrip() {
-        let light = DirectionalLight {
-            color: [1.0, 0.9, 0.8],
-            intensity: 2.5,
-            shadows: false,
-        };
-        let json = serde_json::to_string(&light).unwrap();
-        let deserialized: DirectionalLight = serde_json::from_str(&json).unwrap();
-        assert_eq!(light, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            DirectionalLight {
+                color: [1.0, 0.9, 0.8],
+                intensity: 2.5,
+                shadows: false,
+            },
+            DirectionalLight
+        );
     }
 
     #[test]
     fn point_light_serde_roundtrip() {
-        let light = PointLight {
-            color: [1.0, 0.5, 0.2],
-            intensity: 300.0,
-            range: 50.0,
-        };
-        let json = serde_json::to_string(&light).unwrap();
-        let deserialized: PointLight = serde_json::from_str(&json).unwrap();
-        assert_eq!(light, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            PointLight {
+                color: [1.0, 0.5, 0.2],
+                intensity: 300.0,
+                range: 50.0,
+            },
+            PointLight
+        );
     }
 
     #[test]
     fn spot_light_serde_roundtrip() {
-        let light = SpotLight {
-            color: [0.0, 1.0, 0.0],
-            intensity: 150.0,
-            range: 25.0,
-            inner_angle: 0.3,
-            outer_angle: 0.6,
-        };
-        let json = serde_json::to_string(&light).unwrap();
-        let deserialized: SpotLight = serde_json::from_str(&json).unwrap();
-        assert_eq!(light, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            SpotLight {
+                color: [0.0, 1.0, 0.0],
+                intensity: 150.0,
+                range: 25.0,
+                inner_angle: 0.3,
+                outer_angle: 0.6,
+            },
+            SpotLight
+        );
     }
 
     #[test]
     fn ambient_light_serde_roundtrip() {
-        let light = AmbientLight {
-            color: [0.2, 0.2, 0.3],
-            intensity: 0.05,
-        };
-        let json = serde_json::to_string(&light).unwrap();
-        let deserialized: AmbientLight = serde_json::from_str(&json).unwrap();
-        assert_eq!(light, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            AmbientLight {
+                color: [0.2, 0.2, 0.3],
+                intensity: 0.05,
+            },
+            AmbientLight
+        );
     }
 }

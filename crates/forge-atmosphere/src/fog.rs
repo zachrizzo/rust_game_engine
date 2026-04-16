@@ -1,13 +1,14 @@
 //! Distance and height-based fog system.
 
-use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
 
+use crate::common::{blend_color, clamp_non_negative, clamp_unit, exp_decay, Color3};
+
 /// Configuration for distance/height fog.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FogConfig {
     /// Fog color (typically matches the horizon/sky color).
-    pub color: [f32; 3],
+    pub color: Color3,
     /// Fog density (higher = thicker fog).
     pub density: f32,
     /// Distance at which fog begins to appear.
@@ -41,27 +42,42 @@ impl FogConfig {
         }
 
         let dist = distance - self.start_distance;
-        // Exponential distance fog
-        let distance_factor = 1.0 - (-dist * self.density).exp();
+        // DRY Fix #3: Use shared `exp_decay` instead of inline `(-x * k).exp()`.
+        // Exponential distance fog: 1.0 - e^(-dist * density)
+        let distance_factor = 1.0 - exp_decay(dist, self.density);
         // Height-based falloff: fog is denser near ground
-        let height_factor = (-height.max(0.0) * self.height_falloff).exp();
+        let height_factor = exp_decay(height.max(0.0), self.height_falloff);
 
-        (distance_factor * height_factor).clamp(0.0, 1.0)
+        clamp_unit(distance_factor * height_factor)
+    }
+
+    // DRY Fix #6: `apply_fog` method so every consumer does not have to
+    // manually write `lerp_color(&fragment, &fog.color, fog.fog_factor(...))`.
+    /// Apply fog to a fragment color, blending toward `self.color` by the
+    /// computed fog factor.
+    ///
+    /// Equivalent to `mix(fragment_color, fog_color, fog_factor(distance, height))`.
+    pub fn apply_fog(&self, fragment_color: &Color3, distance: f32, height: f32) -> Color3 {
+        let factor = self.fog_factor(distance, height);
+        blend_color(fragment_color, &self.color, factor)
+    }
+
+    // DRY Fix #8 (fog portion): Validate/clamp fields to valid ranges.
+    /// Clamp all fields to valid ranges in-place.
+    pub fn validate(&mut self) {
+        self.color = crate::common::clamp_color(&self.color);
+        self.density = clamp_non_negative(self.density);
+        self.start_distance = clamp_non_negative(self.start_distance);
+        self.height_falloff = clamp_non_negative(self.height_falloff);
     }
 }
 
-/// ECS component for fog applied to a scene/camera.
-pub struct FogComponent {
-    pub config: FogConfig,
-}
-
-impl Component for FogComponent {}
-
-impl Default for FogComponent {
-    fn default() -> Self {
-        Self {
-            config: FogConfig::default(),
-        }
+// DRY Fix #10: Use the atmosphere_component macro instead of hand-written
+// Component + Default + new() boilerplate.
+crate::atmosphere_component! {
+    /// ECS component for fog applied to a scene/camera.
+    pub struct FogComponent {
+        config_type: FogConfig,
     }
 }
 
@@ -71,20 +87,17 @@ mod tests {
 
     #[test]
     fn fog_config_serde_roundtrip() {
-        let config = FogConfig {
-            color: [0.5, 0.6, 0.7],
-            density: 0.05,
-            start_distance: 100.0,
-            height_falloff: 0.2,
-            enabled: true,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let deserialized: FogConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(config.color, deserialized.color);
-        assert_eq!(config.density, deserialized.density);
-        assert_eq!(config.start_distance, deserialized.start_distance);
-        assert_eq!(config.height_falloff, deserialized.height_falloff);
-        assert_eq!(config.enabled, deserialized.enabled);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            FogConfig {
+                color: [0.5, 0.6, 0.7],
+                density: 0.05,
+                start_distance: 100.0,
+                height_falloff: 0.2,
+                enabled: true,
+            },
+            FogConfig
+        );
     }
 
     #[test]
@@ -145,5 +158,55 @@ mod tests {
             "Far distance should fully fog: {}",
             f
         );
+    }
+
+    // DRY Fix #6 test: apply_fog
+    #[test]
+    fn apply_fog_blends_toward_fog_color() {
+        let fog = FogConfig {
+            color: [1.0, 1.0, 1.0],
+            density: 10.0,
+            start_distance: 0.0,
+            ..Default::default()
+        };
+        let fragment: Color3 = [0.0, 0.0, 0.0];
+        let result = fog.apply_fog(&fragment, 1000.0, 0.0);
+        // With very high density and distance, result should be nearly fog color
+        assert!(result[0] > 0.99 && result[1] > 0.99 && result[2] > 0.99);
+    }
+
+    #[test]
+    fn apply_fog_disabled_returns_fragment() {
+        let fog = FogConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let fragment: Color3 = [0.5, 0.3, 0.1];
+        let result = fog.apply_fog(&fragment, 1000.0, 0.0);
+        assert_eq!(result, fragment);
+    }
+
+    // DRY Fix #8 test: validate
+    #[test]
+    fn fog_config_validate_clamps_negatives() {
+        let mut cfg = FogConfig {
+            color: [-0.1, 0.5, 1.5],
+            density: -1.0,
+            start_distance: -10.0,
+            height_falloff: -0.5,
+            enabled: true,
+        };
+        cfg.validate();
+        assert_eq!(cfg.color, [0.0, 0.5, 1.0]);
+        assert_eq!(cfg.density, 0.0);
+        assert_eq!(cfg.start_distance, 0.0);
+        assert_eq!(cfg.height_falloff, 0.0);
+    }
+
+    // DRY Fix #10 test: FogComponent via macro
+    #[test]
+    fn fog_component_default_matches_fog_config_default() {
+        let comp = FogComponent::default();
+        assert_eq!(comp.config, FogConfig::default());
     }
 }

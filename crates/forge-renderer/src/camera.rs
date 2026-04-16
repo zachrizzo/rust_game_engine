@@ -5,6 +5,13 @@ use forge_math::Transform;
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
+/// Default near clipping plane distance for perspective cameras.
+pub const DEFAULT_NEAR_PLANE: f32 = 0.1;
+/// Default far clipping plane distance for perspective cameras.
+pub const DEFAULT_FAR_PLANE: f32 = 1000.0;
+/// Default camera clear color (dark gray, fully opaque).
+pub const DEFAULT_CLEAR_COLOR: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
+
 /// Projection mode for a camera.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum Projection {
@@ -30,8 +37,8 @@ impl Default for Projection {
     fn default() -> Self {
         Self::Perspective {
             fov: std::f32::consts::FRAC_PI_4, // 45 degrees
-            near: 0.1,
-            far: 1000.0,
+            near: DEFAULT_NEAR_PLANE,
+            far: DEFAULT_FAR_PLANE,
         }
     }
 }
@@ -49,7 +56,7 @@ impl Default for Camera {
         Self {
             projection: Projection::default(),
             is_active: true,
-            clear_color: [0.1, 0.1, 0.1, 1.0],
+            clear_color: DEFAULT_CLEAR_COLOR,
         }
     }
 }
@@ -78,6 +85,17 @@ pub fn projection_matrix(projection: &Projection, aspect: f32) -> Mat4 {
     }
 }
 
+/// Compute a normalized forward direction vector from yaw (horizontal) and
+/// pitch (vertical) angles, using Y-up convention.
+pub fn forward_from_yaw_pitch(yaw: f32, pitch: f32) -> glam::Vec3 {
+    glam::Vec3::new(
+        yaw.cos() * pitch.cos(),
+        pitch.sin(),
+        yaw.sin() * pitch.cos(),
+    )
+    .normalize()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,8 +112,8 @@ mod tests {
     fn perspective_projection_matrix_not_identity() {
         let proj = Projection::Perspective {
             fov: std::f32::consts::FRAC_PI_4,
-            near: 0.1,
-            far: 1000.0,
+            near: DEFAULT_NEAR_PLANE,
+            far: DEFAULT_FAR_PLANE,
         };
         let mat = projection_matrix(&proj, 16.0 / 9.0);
         assert_ne!(mat, Mat4::IDENTITY);
@@ -117,12 +135,13 @@ mod tests {
 
     #[test]
     fn view_matrix_translates_eye_to_origin() {
+        use crate::test_utils::assert_f32_near;
         let transform = Transform::from_translation(Vec3::new(0.0, 0.0, 5.0));
         let view = view_matrix(&transform);
         let transformed = view * glam::Vec4::new(0.0, 0.0, 5.0, 1.0);
-        assert!((transformed.x).abs() < 1e-5);
-        assert!((transformed.y).abs() < 1e-5);
-        assert!((transformed.z).abs() < 1e-5);
+        assert_f32_near!(transformed.x, 0.0);
+        assert_f32_near!(transformed.y, 0.0);
+        assert_f32_near!(transformed.z, 0.0);
     }
 
     #[test]
@@ -148,17 +167,18 @@ mod tests {
 
     #[test]
     fn camera_serde_roundtrip() {
-        let cam = Camera {
-            projection: Projection::Perspective {
-                fov: 1.0,
-                near: 0.5,
-                far: 500.0,
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            Camera {
+                projection: Projection::Perspective {
+                    fov: 1.0,
+                    near: 0.5,
+                    far: 500.0,
+                },
+                is_active: true,
+                clear_color: [0.2, 0.3, 0.4, 1.0],
             },
-            is_active: true,
-            clear_color: [0.2, 0.3, 0.4, 1.0],
-        };
-        let json = serde_json::to_string(&cam).unwrap();
-        let deserialized: Camera = serde_json::from_str(&json).unwrap();
-        assert_eq!(cam, deserialized);
+            Camera
+        );
     }
 }

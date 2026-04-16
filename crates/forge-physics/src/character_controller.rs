@@ -67,6 +67,17 @@ pub struct CharacterController {
 }
 
 impl CharacterController {
+    /// Default air control factor (0 = no air control, 1 = full).
+    pub const DEFAULT_AIR_CONTROL: f32 = 0.3;
+    /// Default ground detection ray length.
+    pub const DEFAULT_GROUND_RAY_LENGTH: f32 = 0.15;
+    /// Default maximum slope angle the character can walk on (degrees).
+    pub const DEFAULT_MAX_SLOPE_ANGLE: f32 = 45.0;
+    /// Default pitch limit in degrees (symmetric around 0).
+    pub const DEFAULT_PITCH_LIMIT_DEG: f32 = 89.0;
+    /// Default third-person camera height offset for the controller.
+    pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 1.5;
+
     /// Compute the current speed multiplier based on sprint/crouch state.
     ///
     /// Returns `sprint_multiplier` when sprinting, `crouch_multiplier` when
@@ -95,21 +106,23 @@ impl Component for CharacterController {}
 
 impl Default for CharacterController {
     fn default() -> Self {
+        use crate::game_mode::PlayerClass;
+
         Self {
-            move_speed: 6.0,
-            sprint_multiplier: 1.8,
-            crouch_multiplier: 0.4,
-            jump_force: 8.0,
-            air_control: 0.3,
-            ground_ray_length: 0.15,
-            max_slope_angle: 45.0,
+            move_speed: PlayerClass::DEFAULT_MOVE_SPEED,
+            sprint_multiplier: PlayerClass::DEFAULT_SPRINT_MULTIPLIER,
+            crouch_multiplier: PlayerClass::DEFAULT_CROUCH_MULTIPLIER,
+            jump_force: PlayerClass::DEFAULT_JUMP_FORCE,
+            air_control: Self::DEFAULT_AIR_CONTROL,
+            ground_ray_length: Self::DEFAULT_GROUND_RAY_LENGTH,
+            max_slope_angle: Self::DEFAULT_MAX_SLOPE_ANGLE,
             camera_mode: CameraMode::FirstPerson,
-            mouse_sensitivity: 0.003,
-            pitch_min: -89.0_f32.to_radians(),
-            pitch_max: 89.0_f32.to_radians(),
-            eye_height: 1.6,
-            camera_distance: 5.0,
-            camera_height_offset: 1.5,
+            mouse_sensitivity: PlayerClass::DEFAULT_MOUSE_SENSITIVITY,
+            pitch_min: (-Self::DEFAULT_PITCH_LIMIT_DEG).to_radians(),
+            pitch_max: Self::DEFAULT_PITCH_LIMIT_DEG.to_radians(),
+            eye_height: PlayerClass::DEFAULT_EYE_HEIGHT,
+            camera_distance: PlayerClass::DEFAULT_CAMERA_DISTANCE,
+            camera_height_offset: Self::DEFAULT_CAMERA_HEIGHT_OFFSET,
             is_grounded: false,
             is_sprinting: false,
             is_crouching: false,

@@ -1,7 +1,7 @@
 use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
 
-use super::config::{CHUNK_WORLD_SPAN, MeshingMode, VoxelWorldConfig, WorldGenConfig};
+use super::config::{MeshingMode, VoxelWorldConfig, WorldGenConfig};
 use super::lod::VoxelLodConfig;
 use super::physics::VoxelPhysicsConfig;
 use super::{VoxelMaterial, default_materials};
@@ -66,13 +66,12 @@ impl Default for VoxelWorldSettings {
 impl VoxelWorldSettings {
     /// Runtime chunk sample resolution derived from fixed chunk span and requested voxel size.
     pub fn chunk_resolution(&self) -> usize {
-        let requested = self.voxel_size.max(0.01);
-        ((CHUNK_WORLD_SPAN / requested).round().max(2.0)) as usize
+        super::config::compute_chunk_resolution(self.voxel_size)
     }
 
     /// Snapped world-space size of one voxel sample for the derived chunk resolution.
     pub fn effective_voxel_scale(&self) -> f32 {
-        CHUNK_WORLD_SPAN / self.chunk_resolution() as f32
+        super::config::compute_effective_voxel_scale(self.voxel_size)
     }
 
     /// Convert authoring settings to runtime generation config.
@@ -89,12 +88,7 @@ impl VoxelWorldSettings {
     }
 
     pub fn vertical_chunk_count(&self) -> usize {
-        let terrain_top = (self.world_gen.base_height + self.world_gen.height_amplitude)
-            .max(self.world_gen.sea_level) as f32;
-        let headroom = 14.0;
-        ((terrain_top + headroom) / CHUNK_WORLD_SPAN)
-            .ceil()
-            .max(1.0) as usize
+        self.as_world_config().vertical_chunk_count()
     }
 
     pub fn estimated_chunk_count(&self) -> usize {

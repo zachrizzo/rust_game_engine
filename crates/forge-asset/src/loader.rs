@@ -93,6 +93,54 @@ impl AssetServer {
         }
     }
 
+    /// Resolves the loader index for a given asset path by its file extension.
+    fn resolve_loader(&self, path: &str) -> ForgeResult<usize> {
+        let ext = Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .ok_or_else(|| ForgeError::AssetNotFound(format!("no extension: {}", path)))?;
+
+        let ext_map = self.ext_map.read();
+        ext_map
+            .get(&ext)
+            .copied()
+            .ok_or_else(|| ForgeError::AssetNotFound(format!("no loader for .{}", ext)))
+    }
+
+    /// Reads a file and runs it through the registered loader, returning the
+    /// type-erased asset data.
+    fn load_bytes_with_loader(
+        &self,
+        path: &str,
+        loader_idx: usize,
+    ) -> ForgeResult<Box<dyn Any + Send + Sync>> {
+        let full_path = self.root.join(path);
+        let bytes = std::fs::read(&full_path)
+            .map_err(|e| ForgeError::asset_load_failed(path, e))?;
+
+        let loaders = self.loaders.read();
+        let entry = &loaders[loader_idx];
+        (entry.load_fn)(&*entry.loader, &bytes)
+            .map_err(|e| ForgeError::asset_load_failed(path, e))
+    }
+
+    /// Resolve the loader, read bytes from disk, and store the asset under the
+    /// given ID and type. Shared implementation for both initial load and reload.
+    fn resolve_and_store(
+        &self,
+        path: &str,
+        id: AssetId,
+        type_id: TypeId,
+    ) -> ForgeResult<()> {
+        let loader_idx = self.resolve_loader(path)?;
+        let data = self.load_bytes_with_loader(path, loader_idx)?;
+
+        let mut assets = self.assets.write();
+        assets.insert(id, AssetEntry::Loaded(StoredAsset { data, type_id }));
+        Ok(())
+    }
+
     /// Load an asset from a path (relative to root), returning a typed handle.
     /// If the asset is already loaded, returns the existing handle.
     pub fn load<T: Send + Sync + 'static>(&self, path: &str) -> ForgeResult<Handle<T>> {
@@ -106,49 +154,8 @@ impl AssetServer {
             }
         }
 
-        // Find loader by extension
-        let ext = Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .ok_or_else(|| ForgeError::AssetNotFound(format!("no extension: {}", path)))?;
-
-        let loader_idx = {
-            let ext_map = self.ext_map.read();
-            *ext_map
-                .get(&ext)
-                .ok_or_else(|| ForgeError::AssetNotFound(format!("no loader for .{}", ext)))?
-        };
-
-        // Read file
-        let full_path = self.root.join(path);
-        let bytes = std::fs::read(&full_path).map_err(|e| ForgeError::AssetLoadFailed {
-            path: path.to_string(),
-            source: Box::new(e),
-        })?;
-
-        // Load via the registered loader
-        let loaders = self.loaders.read();
-        let entry = &loaders[loader_idx];
-        let data =
-            (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
-                path: path.to_string(),
-                source: Box::new(e),
-            })?;
-
         let id = AssetId::new();
-
-        // Store the asset
-        {
-            let mut assets = self.assets.write();
-            assets.insert(
-                id,
-                AssetEntry::Loaded(StoredAsset {
-                    data,
-                    type_id: TypeId::of::<T>(),
-                }),
-            );
-        }
+        self.resolve_and_store(path, id, TypeId::of::<T>())?;
 
         // Register path mapping
         {
@@ -180,16 +187,20 @@ impl AssetServer {
         }
     }
 
+    /// Check if an asset with the given ID has finished loading.
+    fn is_id_loaded(&self, id: AssetId) -> bool {
+        let assets = self.assets.read();
+        matches!(assets.get(&id), Some(AssetEntry::Loaded(_)))
+    }
+
     /// Check if an asset has finished loading.
     pub fn is_loaded(&self, handle: &HandleUntyped) -> bool {
-        let assets = self.assets.read();
-        matches!(assets.get(&handle.id), Some(AssetEntry::Loaded(_)))
+        self.is_id_loaded(handle.id)
     }
 
     /// Check if a typed handle's asset is loaded.
     pub fn is_loaded_typed<T: 'static>(&self, handle: &Handle<T>) -> bool {
-        let assets = self.assets.read();
-        matches!(assets.get(&handle.id), Some(AssetEntry::Loaded(_)))
+        self.is_id_loaded(handle.id)
     }
 
     /// Reload an asset from disk.
@@ -202,36 +213,7 @@ impl AssetServer {
             }
         };
 
-        // Find loader
-        let ext = Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .ok_or_else(|| ForgeError::AssetNotFound(format!("no extension: {}", path)))?;
-
-        let loader_idx = {
-            let ext_map = self.ext_map.read();
-            *ext_map
-                .get(&ext)
-                .ok_or_else(|| ForgeError::AssetNotFound(format!("no loader for .{}", ext)))?
-        };
-
-        let full_path = self.root.join(path);
-        let bytes = std::fs::read(&full_path).map_err(|e| ForgeError::AssetLoadFailed {
-            path: path.to_string(),
-            source: Box::new(e),
-        })?;
-
-        let loaders = self.loaders.read();
-        let entry = &loaders[loader_idx];
-        let data =
-            (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::AssetLoadFailed {
-                path: path.to_string(),
-                source: Box::new(e),
-            })?;
-
-        let mut assets = self.assets.write();
-        assets.insert(id, AssetEntry::Loaded(StoredAsset { data, type_id }));
+        self.resolve_and_store(path, id, type_id)?;
 
         tracing::debug!("Reloaded asset: {} (id: {:?})", path, id);
         Ok(())
@@ -282,10 +264,8 @@ mod tests {
         }
 
         fn load(&self, bytes: &[u8]) -> ForgeResult<String> {
-            String::from_utf8(bytes.to_vec()).map_err(|e| ForgeError::AssetLoadFailed {
-                path: String::new(),
-                source: Box::new(e),
-            })
+            String::from_utf8(bytes.to_vec())
+                .map_err(|e| ForgeError::asset_load_failed("", e))
         }
     }
 

@@ -9,10 +9,18 @@ pub mod script;
 pub mod spawn_point;
 pub mod transform;
 
-use crate::theme::{
-    AXIS_X, AXIS_Y, AXIS_Z, BG_CARD, BORDER, CARD_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::theme::{AXIS_X, AXIS_Y, AXIS_Z, BG_CARD, BORDER, TEXT_PRIMARY, TEXT_SECONDARY};
 use std::ops::RangeInclusive;
+
+// ---------------------------------------------------------------------------
+// Reusable range constants for drag-value clamping (Fix #8)
+// ---------------------------------------------------------------------------
+
+/// Non-negative range: 0.0 to f32::MAX. Used for mass, friction, damping, etc.
+pub const RANGE_POSITIVE: Option<RangeInclusive<f32>> = Some(0.0..=f32::MAX);
+
+/// Strictly positive range: 0.001 to f32::MAX. Used for radii, half-extents, near planes, etc.
+pub const RANGE_POSITIVE_NONZERO: Option<RangeInclusive<f32>> = Some(0.001..=f32::MAX);
 
 // ---------------------------------------------------------------------------
 // Card action
@@ -88,7 +96,7 @@ pub fn card_header(
 pub fn card_body(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(BG_CARD)
-        .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
+        .corner_radius(crate::theme::CARD_ROUNDING)
         .stroke(egui::Stroke::new(1.0, BORDER))
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
@@ -185,4 +193,167 @@ pub fn vec3_row(ui: &mut egui::Ui, label: &str, vals: &mut [f32; 3], speed: f32)
             .changed();
     });
     changed
+}
+
+/// Render a combo box row for a fixed set of enum variants, selected by index.
+///
+/// `variants` is a slice of display labels. `selected` is the currently selected
+/// index (mutated on change). Returns whether the selection changed.
+pub fn enum_combo_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    id_salt: &str,
+    variants: &[&str],
+    selected: &mut usize,
+) -> bool {
+    let display = variants.get(*selected).copied().unwrap_or("Unknown");
+    combo_row(ui, label, id_salt, display, |ui| {
+        let mut changed = false;
+        for (idx, &name) in variants.iter().enumerate() {
+            changed |= ui.selectable_value(selected, idx, name).changed();
+        }
+        changed
+    })
+}
+
+/// Render a lightweight section divider inside a card body: a separator
+/// followed by a plain label. For styled panel-level section headers, use
+/// [`crate::widgets::section_header`] instead. (Fix #10: disambiguated names)
+pub fn card_section(ui: &mut egui::Ui, label: &str) {
+    ui.separator();
+    ui.label(label);
+}
+
+/// Render a read-only label + value row (not editable).
+pub fn read_only_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.label(value);
+    });
+}
+
+/// Render a read-only bool row, displayed as "Yes" / "No".
+pub fn read_only_bool_row(ui: &mut egui::Ui, label: &str, value: bool) {
+    read_only_row(ui, label, if value { "Yes" } else { "No" });
+}
+
+/// Render a row of two labeled drag-values side by side (e.g. Left/Right or Bottom/Top).
+/// Returns `true` if either value changed. (Fix #7: camera ortho bounds)
+pub fn drag_value_pair(
+    ui: &mut egui::Ui,
+    label_a: &str,
+    val_a: &mut f32,
+    label_b: &str,
+    val_b: &mut f32,
+    speed: f32,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label_a);
+        changed |= ui
+            .add(egui::DragValue::new(val_a).speed(speed))
+            .changed();
+        ui.label(label_b);
+        changed |= ui
+            .add(egui::DragValue::new(val_b).speed(speed))
+            .changed();
+    });
+    changed
+}
+
+/// Render a "Half Height" + "Radius" drag-value pair for collider shapes.
+/// Returns `true` if either value changed. (Fix #1: capsule/cylinder dedup)
+pub fn half_height_radius_rows(
+    ui: &mut egui::Ui,
+    half_height: &mut f32,
+    radius: &mut f32,
+) -> bool {
+    let mut changed = false;
+    changed |= drag_value_row(
+        ui,
+        "Half Height",
+        half_height,
+        0.01,
+        RANGE_POSITIVE_NONZERO,
+        None,
+    );
+    changed |= drag_value_row(
+        ui,
+        "Radius",
+        radius,
+        0.01,
+        RANGE_POSITIVE_NONZERO,
+        None,
+    );
+    changed
+}
+
+/// Render the common light property rows: Color, Intensity, and Range.
+/// Returns `true` if any value changed. (Fix #6: PointLight/SpotLight dedup)
+pub fn light_common_rows(
+    ui: &mut egui::Ui,
+    color: &mut [f32; 3],
+    intensity: &mut f32,
+    intensity_speed: f32,
+    range: &mut f32,
+) -> bool {
+    let mut changed = false;
+    changed |= color_row(ui, "Color", color);
+    changed |= drag_value_row(ui, "Intensity", intensity, intensity_speed, None, None);
+    changed |= drag_value_row(ui, "Range", range, 0.5, None, None);
+    changed
+}
+
+/// Full card frame: guard check, header, collapsible body, remove action, and
+/// trailing spacing. Encapsulates the boilerplate shared by every component card.
+///
+/// - `has_component` — whether the entity actually has the component (early-out if false).
+/// - `id_salt` / `label` / `color` — forwarded to [`card_header`].
+/// - `removable` — whether the kebab "Remove Component" menu is shown.
+/// - `body_fn` — renders the card body contents; receives `&mut egui::Ui` and must
+///   return `true` if any value was changed.
+///
+/// Returns `CardResult` indicating what happened.
+pub fn card_frame(
+    ui: &mut egui::Ui,
+    has_component: bool,
+    id_salt: &str,
+    label: &str,
+    color: egui::Color32,
+    removable: bool,
+    body_fn: impl FnOnce(&mut egui::Ui) -> bool,
+) -> CardResult {
+    if !has_component {
+        return CardResult {
+            changed: false,
+            removed: false,
+        };
+    }
+
+    let (is_open, action) = card_header(ui, id_salt, label, color, removable);
+
+    let changed = if is_open {
+        let mut body_changed = false;
+        card_body(ui, |ui| {
+            body_changed = body_fn(ui);
+        });
+        body_changed
+    } else {
+        false
+    };
+
+    let removed = action == CardAction::Remove;
+
+    ui.add_space(4.0);
+
+    CardResult { changed, removed }
+}
+
+/// Result of rendering a component card via [`card_frame`].
+#[derive(Debug, Clone, Copy)]
+pub struct CardResult {
+    /// Whether any property was edited in the body.
+    pub changed: bool,
+    /// Whether the user requested removal of the component.
+    pub removed: bool,
 }

@@ -1,5 +1,4 @@
-use super::Voxel;
-use super::VoxelMaterial;
+use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color};
 use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
 
 struct Face {
@@ -90,37 +89,26 @@ pub fn mesh_chunk_blocky_with_neighbors(
     original_chunk_resolution: usize,
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
-    let cs = chunk.resolution() as i32;
-    // Use the original (pre-downsample) resolution for world-space base so that
-    // LOD-downsampled chunks still map to the correct world coordinates.
-    let ocs = original_chunk_resolution as i32;
-    let base_x = chunk.position.x * ocs;
-    let base_y = chunk.position.y * ocs;
-    let base_z = chunk.position.z * ocs;
+    let cs = chunk.resolution();
+    let (base_x, base_y, base_z) = chunk_voxel_base(chunk.position, original_chunk_resolution);
 
-    for x in 0..cs as usize {
-        for y in 0..cs as usize {
-            for z in 0..cs as usize {
+    for x in 0..cs {
+        for y in 0..cs {
+            for z in 0..cs {
                 let voxel = chunk.get_voxel(x, y, z);
                 if voxel.is_air() {
                     continue;
                 }
 
-                let color = materials
-                    .get(voxel.material.0 as usize)
-                    .map(|m| m.color)
-                    .unwrap_or([1.0, 0.0, 1.0]);
-
+                let color = material_color(materials, voxel.material);
                 let wx = base_x + x as i32;
                 let wy = base_y + y as i32;
                 let wz = base_z + z as i32;
 
                 for (face_idx, offset) in NEIGHBOR_OFFSETS.iter().enumerate() {
-                    // Check neighbor using WORLD coordinates (crosses chunk boundaries)
                     let neighbor = get_world_voxel(wx + offset[0], wy + offset[1], wz + offset[2]);
-
                     if !neighbor.is_air() {
-                        continue; // neighbor is solid — don't draw this face
+                        continue;
                     }
 
                     let face = &FACES[face_idx];
@@ -139,12 +127,7 @@ pub fn mesh_chunk_blocky_with_neighbors(
                         });
                     }
 
-                    mesh.indices.push(base_idx);
-                    mesh.indices.push(base_idx + 1);
-                    mesh.indices.push(base_idx + 2);
-                    mesh.indices.push(base_idx);
-                    mesh.indices.push(base_idx + 2);
-                    mesh.indices.push(base_idx + 3);
+                    mesh.push_quad_indices(base_idx);
                 }
             }
         }
@@ -176,8 +159,13 @@ mod tests {
         chunk.set_voxel(0, 0, 0, Voxel::solid(VoxelMaterialId::STONE));
 
         let materials = default_materials();
-        let mesh =
-            mesh_chunk_blocky_with_neighbors(&chunk, &materials, |_x, _y, _z| Voxel::air(), 1.0, chunk.resolution());
+        let mesh = mesh_chunk_blocky_with_neighbors(
+            &chunk,
+            &materials,
+            |_x, _y, _z| Voxel::air(),
+            1.0,
+            chunk.resolution(),
+        );
         assert!(!mesh.vertices.is_empty());
 
         let min_x = mesh

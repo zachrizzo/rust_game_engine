@@ -14,6 +14,26 @@ use crate::physics_world::PhysicsWorld;
 /// Insert this into the World to enable physics stepping (e.g., during play mode).
 pub struct PhysicsActive;
 
+/// DRY FIX #9: Run a closure with an immutable reference to the
+/// `PhysicsWorld` resource, returning `R::default()` when absent.
+///
+/// Eliminates the repeated `if let Some(pw) = world.resource::<PhysicsWorld>()`
+/// guard that appears in nearly every physics system function.
+fn with_physics<R: Default>(world: &World, f: impl FnOnce(&PhysicsWorld) -> R) -> R {
+    match world.resource::<PhysicsWorld>() {
+        Some(pw) => f(pw),
+        None => R::default(),
+    }
+}
+
+/// DRY FIX #9: Run a closure with a mutable reference to the
+/// `PhysicsWorld` resource, silently doing nothing when absent.
+fn with_physics_mut(world: &mut World, f: impl FnOnce(&mut PhysicsWorld)) {
+    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+        f(pw);
+    }
+}
+
 /// Combined physics update system that only runs when `PhysicsActive` is present.
 ///
 /// This gates all physics work behind a resource check so the editor can
@@ -39,10 +59,8 @@ pub fn physics_update_system(world: &mut World) {
 
 /// Removes physics bodies whose entities are gone or missing required components.
 pub fn cleanup_physics_bodies(world: &mut World) {
-    let entities: Vec<forge_ecs::Entity> = match world.resource::<PhysicsWorld>() {
-        Some(pw) => pw.entity_to_body.keys().copied().collect(),
-        None => return,
-    };
+    let entities: Vec<forge_ecs::Entity> =
+        with_physics(world, |pw| pw.entity_to_body.keys().copied().collect());
 
     if entities.is_empty() {
         return;
@@ -59,12 +77,12 @@ pub fn cleanup_physics_bodies(world: &mut World) {
         }
     }
 
-    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+    with_physics_mut(world, |pw| {
         for entity in to_remove {
             tracing::debug!(?entity, "Removing physics body");
             pw.remove_entity(entity);
         }
-    }
+    });
 }
 
 /// Inserts physics bodies for entities that have RigidBody + Collider components
@@ -78,21 +96,21 @@ pub fn insert_physics_bodies(world: &mut World) {
                 world,
             );
 
-        if let Some(pw) = world.resource::<PhysicsWorld>() {
+        with_physics(world, |pw| {
             query.for_each(world, |(entity, rb, collider, transform)| {
                 if !pw.contains(entity) {
                     to_insert.push((entity, rb.clone(), collider.clone(), transform.translation));
                 }
             });
-        }
+        });
     }
 
-    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+    with_physics_mut(world, |pw| {
         for (entity, rb, collider, pos) in to_insert {
             tracing::debug!(?entity, "Inserting physics body");
             pw.insert_entity(entity, &rb, &collider, pos);
         }
-    }
+    });
 }
 
 /// Pushes ECS Transform / Velocity changes to the Rapier physics world.
@@ -130,7 +148,7 @@ pub fn sync_transforms_to_physics(world: &mut World) {
         });
     }
 
-    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+    with_physics_mut(world, |pw| {
         for (entity, translation, rotation) in position_updates {
             pw.set_body_translation(entity, translation);
             pw.set_body_rotation(entity, rotation);
@@ -139,7 +157,7 @@ pub fn sync_transforms_to_physics(world: &mut World) {
             pw.set_body_linvel(entity, linvel);
             pw.set_body_rotation(entity, rotation);
         }
-    }
+    });
 }
 
 /// Runs the Rapier physics pipeline step.
@@ -151,7 +169,7 @@ pub fn step_physics(world: &mut World) {
         let mut force_query =
             forge_ecs::QueryState::<(forge_ecs::Entity, &ExternalForce)>::new(world);
         force_query.for_each(world, |(entity, ef)| {
-            if ef.force != Vec3::ZERO || ef.torque != Vec3::ZERO {
+            if ef.has_force() {
                 forces.push((entity, ef.force, ef.torque));
             }
         });
@@ -161,80 +179,57 @@ pub fn step_physics(world: &mut World) {
         let mut impulse_query =
             forge_ecs::QueryState::<(forge_ecs::Entity, &ExternalImpulse)>::new(world);
         impulse_query.for_each(world, |(entity, ei)| {
-            if ei.impulse != Vec3::ZERO || ei.torque_impulse != Vec3::ZERO {
+            if ei.has_impulse() {
                 impulses.push((entity, ei.impulse, ei.torque_impulse));
             }
         });
     }
 
-    if let Some(pw) = world.resource_mut::<PhysicsWorld>() {
+    // DRY FIX #5: Use combined force+torque / impulse+torque_impulse
+    // methods to avoid duplicated paired apply calls.
+    with_physics_mut(world, |pw| {
         for (entity, force, torque) in &forces {
-            pw.apply_force(*entity, *force);
-            pw.apply_torque(*entity, *torque);
+            pw.apply_force_and_torque(*entity, *force, *torque);
         }
         for (entity, impulse, torque_impulse) in &impulses {
-            pw.apply_impulse(*entity, *impulse);
-            pw.apply_torque_impulse(*entity, *torque_impulse);
+            pw.apply_impulse_and_torque_impulse(*entity, *impulse, *torque_impulse);
         }
         pw.step();
-    }
+    });
 
     // Impulses are one-shot: clear after applying.
     for (entity, _impulse, _torque_impulse) in impulses {
         if let Some(external) = world.get_mut::<ExternalImpulse>(entity) {
-            external.impulse = Vec3::ZERO;
-            external.torque_impulse = Vec3::ZERO;
+            external.clear();
         }
     }
 }
 
 /// Pulls Rapier positions back to ECS Transform components.
 pub fn sync_physics_to_transforms(world: &mut World) {
-    // Collect transform and velocity updates from the physics world.
-    let mut transform_updates: Vec<(forge_ecs::Entity, Vec3, glam::Quat)> = Vec::new();
-    let mut velocity_updates: Vec<(forge_ecs::Entity, Vec3, Vec3)> = Vec::new();
+    // Collect state snapshots from the physics world via `get_body_state`.
+    let mut state_updates: Vec<(forge_ecs::Entity, crate::physics_world::BodyState)> = Vec::new();
 
     {
         let mut query = forge_ecs::QueryState::<(forge_ecs::Entity, &RigidBody)>::new(world);
 
-        if let Some(pw) = world.resource::<PhysicsWorld>() {
+        with_physics(world, |pw| {
             query.for_each(world, |(entity, _rb)| {
-                if let Some(handle) = pw.entity_to_body.get(&entity) {
-                    if let Some(body) = pw.rigid_body_set.get(*handle) {
-                        let t = body.translation();
-                        let r = body.rotation();
-                        transform_updates.push((
-                            entity,
-                            Vec3::new(t.x, t.y, t.z),
-                            glam::Quat::from_xyzw(r.x, r.y, r.z, r.w),
-                        ));
-
-                        let linvel = body.linvel();
-                        let angvel = body.angvel();
-                        velocity_updates.push((
-                            entity,
-                            Vec3::new(linvel.x, linvel.y, linvel.z),
-                            Vec3::new(angvel.x, angvel.y, angvel.z),
-                        ));
-                    }
+                if let Some(state) = pw.get_body_state(entity) {
+                    state_updates.push((entity, state));
                 }
             });
-        }
+        });
     }
 
-    // Apply transform updates.
-    for (entity, translation, rotation) in transform_updates {
+    for (entity, state) in state_updates {
         if let Some(transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = translation;
-            transform.rotation = rotation;
+            transform.translation = state.translation;
+            transform.rotation = state.rotation;
         }
-    }
-
-    // Apply velocity updates.
-    for (entity, linear, angular) in velocity_updates {
         if let Some(vel) = world.get_mut::<Velocity>(entity) {
-            vel.linear = linear;
-            vel.angular = angular;
+            vel.linear = state.linvel;
+            vel.angular = state.angvel;
         }
     }
 }
@@ -242,24 +237,13 @@ pub fn sync_physics_to_transforms(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{Collider, ColliderShape, ExternalImpulse, RigidBody};
+    use crate::components::ExternalImpulse;
+    use crate::test_utils::{spawn_dynamic_ball, world_with_active_physics, world_with_physics};
 
     #[test]
     fn physics_update_system_skips_when_inactive() {
-        let mut world = World::new();
-        world.insert_resource(PhysicsWorld::with_default_gravity());
-
-        let entity = world.spawn((
-            RigidBody::default(),
-            Collider {
-                shape: ColliderShape::Ball { radius: 1.0 },
-                ..Default::default()
-            },
-            Transform {
-                translation: Vec3::new(0.0, 10.0, 0.0),
-                ..Default::default()
-            },
-        ));
+        let mut world = world_with_physics();
+        let entity = spawn_dynamic_ball(&mut world, Vec3::new(0.0, 10.0, 0.0));
 
         // No PhysicsActive resource — system should be a no-op.
         physics_update_system(&mut world);
@@ -273,21 +257,8 @@ mod tests {
 
     #[test]
     fn physics_update_system_runs_when_active() {
-        let mut world = World::new();
-        world.insert_resource(PhysicsWorld::with_default_gravity());
-        world.insert_resource(PhysicsActive);
-
-        let entity = world.spawn((
-            RigidBody::default(),
-            Collider {
-                shape: ColliderShape::Ball { radius: 1.0 },
-                ..Default::default()
-            },
-            Transform {
-                translation: Vec3::new(0.0, 10.0, 0.0),
-                ..Default::default()
-            },
-        ));
+        let mut world = world_with_active_physics();
+        let entity = spawn_dynamic_ball(&mut world, Vec3::new(0.0, 10.0, 0.0));
 
         // Run the combined system multiple times to let gravity take effect.
         for _ in 0..60 {
@@ -304,17 +275,8 @@ mod tests {
 
     #[test]
     fn physics_cleans_up_missing_components() {
-        let mut world = World::new();
-        world.insert_resource(PhysicsWorld::with_default_gravity());
-
-        let entity = world.spawn((
-            RigidBody::default(),
-            Collider {
-                shape: ColliderShape::Ball { radius: 1.0 },
-                ..Default::default()
-            },
-            Transform::default(),
-        ));
+        let mut world = world_with_physics();
+        let entity = spawn_dynamic_ball(&mut world, Vec3::ZERO);
 
         insert_physics_bodies(&mut world);
         assert!(world.resource::<PhysicsWorld>().unwrap().contains(entity));
@@ -330,22 +292,15 @@ mod tests {
 
     #[test]
     fn physics_impulse_is_one_shot_and_applies_torque() {
-        let mut world = World::new();
-        world.insert_resource(PhysicsWorld::with_default_gravity());
-        world.insert_resource(PhysicsActive);
-
-        let entity = world.spawn((
-            RigidBody::default(),
-            Collider {
-                shape: ColliderShape::Ball { radius: 1.0 },
-                ..Default::default()
-            },
-            Transform::default(),
+        let mut world = world_with_active_physics();
+        let entity = spawn_dynamic_ball(&mut world, Vec3::ZERO);
+        world.insert(
+            entity,
             ExternalImpulse {
                 impulse: Vec3::new(1.0, 0.0, 0.0),
                 torque_impulse: Vec3::new(0.0, 1.0, 0.0),
             },
-        ));
+        );
 
         insert_physics_bodies(&mut world);
         step_physics(&mut world);

@@ -86,6 +86,40 @@ pub const COMP_MESH: Color32 = Color32::from_rgb(120, 180, 220);
 pub const COMP_CHARACTER: Color32 = Color32::from_rgb(220, 140, 100);
 
 // ---------------------------------------------------------------------------
+// RGB channel label colors (material editor sliders)
+// ---------------------------------------------------------------------------
+
+/// Red channel label color.
+pub const CHANNEL_R: Color32 = Color32::from_rgb(220, 100, 100);
+/// Green channel label color.
+pub const CHANNEL_G: Color32 = Color32::from_rgb(100, 200, 100);
+/// Blue channel label color.
+pub const CHANNEL_B: Color32 = Color32::from_rgb(100, 130, 220);
+
+// ---------------------------------------------------------------------------
+// Asset type colors (content browser)
+// ---------------------------------------------------------------------------
+
+pub const ASSET_DIRECTORY: Color32 = Color32::from_rgb(255, 210, 100);
+pub const ASSET_SCENE: Color32 = Color32::from_rgb(120, 200, 255);
+pub const ASSET_MATERIAL: Color32 = Color32::from_rgb(255, 140, 80);
+pub const ASSET_TEXTURE: Color32 = Color32::from_rgb(100, 220, 140);
+pub const ASSET_MESH: Color32 = Color32::from_rgb(160, 130, 255);
+pub const ASSET_SCRIPT: Color32 = Color32::from_rgb(255, 200, 80);
+pub const ASSET_SOUND: Color32 = Color32::from_rgb(80, 200, 220);
+
+// ---------------------------------------------------------------------------
+// Viewport overlay colors
+// ---------------------------------------------------------------------------
+
+/// Viewport placeholder background.
+pub const VIEWPORT_PLACEHOLDER_BG: Color32 = Color32::from_rgb(30, 30, 30);
+/// Play-mode viewport border (green).
+pub const VIEWPORT_PLAY_BORDER: Color32 = Color32::from_rgb(0, 200, 0);
+/// Viewport hint text color (controls overlay).
+pub const VIEWPORT_HINT_TEXT: Color32 = Color32::from_rgb(145, 145, 160);
+
+// ---------------------------------------------------------------------------
 // Sizing constants
 // ---------------------------------------------------------------------------
 
@@ -93,6 +127,10 @@ pub const COMP_CHARACTER: Color32 = Color32::from_rgb(220, 140, 100);
 pub const CORNER_RADIUS: u8 = 4;
 /// Larger rounding for card-style containers.
 pub const CARD_RADIUS: u8 = 8;
+/// Pre-built `CornerRadius` for buttons and inputs.
+pub const CORNER_ROUNDING: CornerRadius = CornerRadius::same(CORNER_RADIUS);
+/// Pre-built `CornerRadius` for card-style containers.
+pub const CARD_ROUNDING: CornerRadius = CornerRadius::same(CARD_RADIUS);
 /// Width of the left-hand mode-selection bar (icon rail).
 pub const MODE_BAR_WIDTH: f32 = 72.0;
 /// Height of the top toolbar.
@@ -105,6 +143,17 @@ pub const PANEL_PADDING: i8 = 8;
 pub const TOOLBAR_ITEM_SPACING: f32 = 4.0;
 /// Fraction of available height used by the content drawer when fully open.
 pub const CONTENT_DRAWER_HEIGHT_FRAC: f32 = 0.35;
+
+// ---------------------------------------------------------------------------
+// Font size constants
+// ---------------------------------------------------------------------------
+
+/// Standard body / label text size.
+pub const FONT_BODY: f32 = 11.0;
+/// Small caption text size (breadcrumbs, source labels, arrows).
+pub const FONT_CAPTION: f32 = 9.0;
+/// Small detail text size (category headers, palette items).
+pub const FONT_SMALL: f32 = 10.0;
 
 // ---------------------------------------------------------------------------
 // apply_theme
@@ -190,4 +239,59 @@ pub fn apply_theme(ctx: &egui::Context) {
     };
 
     ctx.set_style(style);
+}
+
+// ---------------------------------------------------------------------------
+// Style builder helpers
+// ---------------------------------------------------------------------------
+
+/// Return a `Color32` representing the FPS health: green >= 55, yellow >= 30, red below.
+///
+/// Used by the status bar, profiler panel, and viewport FPS overlay.
+pub fn fps_color(fps: f64) -> Color32 {
+    if fps >= 55.0 {
+        STATUS_SUCCESS
+    } else if fps >= 30.0 {
+        STATUS_WARNING
+    } else {
+        STATUS_ERROR
+    }
+}
+
+/// Build the standard panel `Frame`: `BG_PANEL` fill with the given inner margin.
+///
+/// Used by the mode-bar frame, viewport frame, content-drawer frame, and
+/// separate-viewport wrapper.
+pub fn panel_frame(inner_margin: egui::Margin) -> egui::Frame {
+    egui::Frame::new()
+        .fill(BG_PANEL)
+        .inner_margin(inner_margin)
+}
+
+/// Build a `RichText` with caption styling: `FONT_CAPTION` size, `TEXT_SECONDARY` color.
+pub fn caption_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).size(FONT_CAPTION).color(TEXT_SECONDARY)
+}
+
+/// Build a `RichText` with body styling: `FONT_BODY` size, given color.
+pub fn body_text(text: impl Into<String>, color: Color32) -> egui::RichText {
+    egui::RichText::new(text).size(FONT_BODY).color(color)
+}
+
+/// Build a styled toolbar button with standard corner rounding and min size.
+///
+/// Used by the viewport toolbar for transform tools, play/stop/pause buttons,
+/// and toggle switches.
+pub fn toolbar_button(label: egui::RichText, fill: Color32, min_size: egui::Vec2) -> egui::Button<'static> {
+    egui::Button::new(label)
+        .fill(fill)
+        .corner_radius(CORNER_ROUNDING)
+        .min_size(min_size)
+}
+
+/// Render a "Pop Out" button in the standard editor style. Returns `true` when clicked.
+pub fn pop_out_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
+    ui.button(body_text("Pop Out", TEXT_SECONDARY))
+        .on_hover_text(tooltip)
+        .clicked()
 }

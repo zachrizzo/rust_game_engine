@@ -2,18 +2,18 @@
 
 use std::any::TypeId;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A unique identifier for an asset.
+///
+/// Delegates to [`forge_core::HandleId`] for generation so all engine IDs
+/// share a single monotonic counter and can never collide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssetId(pub u64);
-
-static NEXT_ASSET_ID: AtomicU64 = AtomicU64::new(1);
 
 impl AssetId {
     /// Generate a new unique asset ID.
     pub fn new() -> Self {
-        Self(NEXT_ASSET_ID.fetch_add(1, Ordering::Relaxed))
+        Self(forge_core::HandleId::new().0)
     }
 }
 

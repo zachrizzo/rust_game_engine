@@ -2,35 +2,28 @@
 
 use std::path::Path;
 
-use forge_core::{ForgeError, ForgeResult};
+use forge_core::ForgeResult;
 
 use crate::scene::Scene;
 
 /// Load a scene from a RON file on disk.
 pub fn load_scene(path: &Path) -> ForgeResult<Scene> {
-    let contents = std::fs::read_to_string(path)?;
-    load_scene_from_str(&contents)
+    crate::load_ron_file(path, "scene")
 }
 
 /// Load a scene from a RON string.
 pub fn load_scene_from_str(ron_str: &str) -> ForgeResult<Scene> {
-    ron::from_str(ron_str).map_err(|e| ForgeError::Scene(format!("Failed to parse scene: {}", e)))
+    crate::parse_ron(ron_str, "scene")
 }
 
 /// Save a scene to a RON file on disk.
 pub fn save_scene(scene: &Scene, path: &Path) -> ForgeResult<()> {
-    let ron_str = scene_to_string(scene)?;
-    std::fs::write(path, ron_str)?;
-    Ok(())
+    crate::save_ron_file(scene, path, "scene")
 }
 
 /// Serialize a scene to a pretty-printed RON string.
 pub fn scene_to_string(scene: &Scene) -> ForgeResult<String> {
-    let pretty = ron::ser::PrettyConfig::new()
-        .depth_limit(8)
-        .struct_names(true);
-    ron::ser::to_string_pretty(scene, pretty)
-        .map_err(|e| ForgeError::Serialization(format!("Failed to serialize scene: {}", e)))
+    crate::serialize_ron(scene, "scene")
 }
 
 #[cfg(test)]

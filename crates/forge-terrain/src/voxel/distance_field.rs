@@ -3,25 +3,15 @@ use serde::{Deserialize, Serialize};
 
 use super::VoxelMaterialId;
 use super::chunk::VoxelChunk;
+use super::generation::chunk_world_origin;
 use super::world::VoxelWorld;
 
 fn ivec3_to_array(value: IVec3) -> [i32; 3] {
     [value.x, value.y, value.z]
 }
 
-fn normalize_or_default(value: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
-    let length_sq = value[0] * value[0] + value[1] * value[1] + value[2] * value[2];
-    if length_sq > 0.0 {
-        let inv_len = length_sq.sqrt().recip();
-        [value[0] * inv_len, value[1] * inv_len, value[2] * inv_len]
-    } else {
-        fallback
-    }
-}
-
-fn clamp01(value: f32) -> f32 {
-    value.clamp(0.0, 1.0)
-}
+use super::normalize_vec3_or;
+use super::clamp01;
 
 /// One dense terrain sample derived from voxel density data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,16 +167,13 @@ impl TerrainDistanceFieldBuilder {
         let voxel_scale = world.config.effective_voxel_scale();
         let chunk_world_span = world.config.chunk_world_span();
         let surface_band_width = self.surface_band_width.max(voxel_scale);
-        let chunk_world_origin = [
-            chunk_position.x as f32 * chunk_world_span,
-            chunk_position.y as f32 * chunk_world_span,
-            chunk_position.z as f32 * chunk_world_span,
-        ];
-        let bounds_min = chunk_world_origin;
+        let origin = chunk_world_origin(chunk_position);
+        let chunk_origin_arr = [origin.x, origin.y, origin.z];
+        let bounds_min = chunk_origin_arr;
         let bounds_max = [
-            chunk_world_origin[0] + chunk_world_span,
-            chunk_world_origin[1] + chunk_world_span,
-            chunk_world_origin[2] + chunk_world_span,
+            origin.x + chunk_world_span,
+            origin.y + chunk_world_span,
+            origin.z + chunk_world_span,
         ];
 
         let voxel_origin = IVec3::new(
@@ -233,7 +220,7 @@ impl TerrainDistanceFieldBuilder {
                         density_y1 - density_y0,
                         density_z1 - density_z0,
                     ];
-                    let normal = normalize_or_default(
+                    let normal = normalize_vec3_or(
                         [-gradient[0], -gradient[1], -gradient[2]],
                         [0.0, 1.0, 0.0],
                     );
@@ -266,7 +253,7 @@ impl TerrainDistanceFieldBuilder {
             chunk_position: ivec3_to_array(chunk.position),
             resolution: chunk_resolution as u32,
             voxel_scale,
-            world_origin: chunk_world_origin,
+            world_origin: chunk_origin_arr,
             bounds_min,
             bounds_max,
             surface_band_width,
@@ -473,31 +460,12 @@ fn fast_sweep_chunk(chunk: &mut TerrainDistanceFieldChunk) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        VoxelWorldConfig, VoxelWorldSettings,
-        voxel::{Voxel, VoxelMaterialId, world::VoxelWorld},
-    };
-
-    fn build_test_world() -> VoxelWorld {
-        let mut settings = VoxelWorldSettings::default();
-        settings.chunk_load_radius = 0;
-        settings.voxel_size = 1.0;
-        settings.world_gen.seed = 1;
-        let mut world = VoxelWorld::from_settings(&settings);
-        world.chunks.clear();
-        world.config = VoxelWorldConfig {
-            chunk_load_radius: 0,
-            ..settings.as_world_config()
-        };
-        let mut chunk = VoxelChunk::with_resolution(IVec3::ZERO, world.config.chunk_resolution());
-        chunk.set_voxel(1, 1, 1, Voxel::solid(VoxelMaterialId::LAVA));
-        world.chunks.insert(IVec3::ZERO, chunk);
-        world
-    }
+    use crate::test_utils::build_single_chunk_world;
+    use crate::voxel::VoxelMaterialId;
 
     #[test]
     fn builder_produces_chunk_samples_from_density() {
-        let world = build_test_world();
+        let world = build_single_chunk_world();
         let builder = TerrainDistanceFieldBuilder::default();
         let volume = builder.build_world(&world);
 
@@ -526,7 +494,7 @@ mod tests {
 
     #[test]
     fn volume_converts_to_renderer_trace_scene_record() {
-        let world = build_test_world();
+        let world = build_single_chunk_world();
         let builder = TerrainDistanceFieldBuilder::default();
         let volume = builder.build_world(&world);
         let record = volume.to_trace_scene_record(17);
@@ -539,7 +507,7 @@ mod tests {
 
     #[test]
     fn fast_sweep_produces_finite_distances() {
-        let world = build_test_world();
+        let world = build_single_chunk_world();
         let builder = TerrainDistanceFieldBuilder {
             use_fast_sweep: true,
             ..Default::default()
@@ -557,7 +525,7 @@ mod tests {
 
     #[test]
     fn fast_sweep_distances_increase_away_from_surface() {
-        let world = build_test_world();
+        let world = build_single_chunk_world();
         let builder = TerrainDistanceFieldBuilder {
             use_fast_sweep: true,
             ..Default::default()
@@ -597,7 +565,7 @@ mod tests {
 
     #[test]
     fn no_fast_sweep_still_works() {
-        let world = build_test_world();
+        let world = build_single_chunk_world();
         let builder = TerrainDistanceFieldBuilder {
             use_fast_sweep: false,
             ..Default::default()

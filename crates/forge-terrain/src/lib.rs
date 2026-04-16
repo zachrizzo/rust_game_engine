@@ -3,9 +3,13 @@
 //! Provides heightmap-based terrain with splatmap texturing and procedural generation.
 
 pub mod heightmap;
+pub mod noise;
 pub mod procedural;
 pub mod splatmap;
 pub mod voxel;
+
+#[cfg(test)]
+pub(crate) mod test_utils;
 
 pub use voxel::{
     Voxel, VoxelMaterial, VoxelMaterialId,

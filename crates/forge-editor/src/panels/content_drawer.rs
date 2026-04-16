@@ -5,12 +5,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::panels::helpers::{FilterTab, filter_tabs};
 use crate::theme::{
-    ACCENT, ACCENT_ACTIVE, BG_CARD, BG_HOVER, CARD_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_ACTIVE, BG_CARD, BG_HOVER, BORDER, CARD_RADIUS, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::widgets::material_editor::{
-    self, MaterialEditorAction, MaterialEditorState,
-};
+use crate::widgets::material_editor::{self, MaterialEditorAction, MaterialEditorState};
 
 // ---------------------------------------------------------------------------
 // Asset type
@@ -66,14 +65,15 @@ impl AssetType {
 
     /// Colored icon tint for visual variety.
     pub fn color(&self) -> egui::Color32 {
+        use crate::theme;
         match self {
-            Self::Directory => egui::Color32::from_rgb(255, 210, 100),
-            Self::Scene => egui::Color32::from_rgb(120, 200, 255),
-            Self::Material => egui::Color32::from_rgb(255, 140, 80),
-            Self::Texture => egui::Color32::from_rgb(100, 220, 140),
-            Self::Mesh => egui::Color32::from_rgb(160, 130, 255),
-            Self::Script => egui::Color32::from_rgb(255, 200, 80),
-            Self::Sound => egui::Color32::from_rgb(80, 200, 220),
+            Self::Directory => theme::ASSET_DIRECTORY,
+            Self::Scene => theme::ASSET_SCENE,
+            Self::Material => theme::ASSET_MATERIAL,
+            Self::Texture => theme::ASSET_TEXTURE,
+            Self::Mesh => theme::ASSET_MESH,
+            Self::Script => theme::ASSET_SCRIPT,
+            Self::Sound => theme::ASSET_SOUND,
             Self::Unknown => TEXT_SECONDARY,
         }
     }
@@ -157,6 +157,12 @@ impl ContentFilter {
     }
 }
 
+impl FilterTab for ContentFilter {
+    fn label(&self) -> &'static str {
+        ContentFilter::label(self)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Material entries (kept for terrain material editor)
 // ---------------------------------------------------------------------------
@@ -236,6 +242,10 @@ pub struct ContentDrawer {
     pub selected_path: Option<PathBuf>,
     /// Whether the left Sources / folder-tree panel is visible.
     pub show_sources_panel: bool,
+    /// Width of the Sources tree pane when visible.
+    pub sources_panel_width: f32,
+    /// Width of the left material swatch pane in the Materials view.
+    pub material_panel_width: f32,
     /// Folders manually expanded in the folder tree.
     folder_expanded: HashSet<PathBuf>,
     /// Active inline rename operation.
@@ -243,6 +253,24 @@ pub struct ContentDrawer {
     /// Whether the new-folder input row is visible.
     creating_folder: bool,
     new_folder_name: String,
+
+    // ── Script editor signals ───────────────────────────────────────────────
+    /// Set when the user selects "Edit Script" on a `.rhai` file.
+    /// `editor_app.rs` drains this each frame to open the in-editor script editor.
+    pub open_script_path: Option<PathBuf>,
+    /// Set when the user double-clicks a `.rhai` file or selects
+    /// "Open in New Window" from the context menu.
+    /// `forge-editor-bin` drains this each frame to launch the file externally.
+    pub open_external_script_path: Option<PathBuf>,
+    /// Set when the user opens a scene asset from the browser.
+    /// `editor_app.rs` drains this each frame to load the selected scene.
+    pub open_scene_path: Option<PathBuf>,
+    /// Set when the user opens a non-scene asset via the OS/default app.
+    /// `forge-editor-bin` drains this each frame to launch the file externally.
+    pub open_external_asset_path: Option<PathBuf>,
+    /// Set when the user selects "New Script" from the context menu.
+    /// Contains the directory in which to create the new script.
+    pub new_script_dir: Option<PathBuf>,
 }
 
 impl Default for ContentDrawer {
@@ -267,10 +295,17 @@ impl Default for ContentDrawer {
             new_material_requested: false,
             selected_path: None,
             show_sources_panel: true,
+            sources_panel_width: 200.0,
+            material_panel_width: 200.0,
             folder_expanded: HashSet::new(),
             renaming: None,
             creating_folder: false,
             new_folder_name: String::new(),
+            open_script_path: None,
+            open_external_script_path: None,
+            open_scene_path: None,
+            open_external_asset_path: None,
+            new_script_dir: None,
         }
     }
 }
@@ -427,10 +462,7 @@ impl ContentDrawer {
         if new_name.is_empty() {
             return;
         }
-        let new_path = old
-            .parent()
-            .map(|p| p.join(new_name))
-            .unwrap_or_default();
+        let new_path = old.parent().map(|p| p.join(new_name)).unwrap_or_default();
         match std::fs::rename(old, &new_path) {
             Ok(()) => {
                 if self.selected_path.as_deref() == Some(old) {
@@ -472,6 +504,36 @@ impl ContentDrawer {
         }
     }
 
+    fn queue_external_open(&mut self, path: PathBuf, asset_type: AssetType) {
+        if asset_type == AssetType::Script {
+            self.open_external_script_path = Some(path);
+        } else {
+            self.open_external_asset_path = Some(path);
+        }
+    }
+
+    fn queue_asset_open(&mut self, path: PathBuf, asset_type: AssetType) {
+        if asset_type == AssetType::Scene {
+            self.open_scene_path = Some(path);
+        } else if asset_type == AssetType::Script {
+            self.open_script_path = Some(path);
+        } else {
+            self.queue_external_open(path, asset_type);
+        }
+    }
+
+    fn open_action_label(entry: &AssetEntry) -> &'static str {
+        if entry.is_directory {
+            "Open Folder"
+        } else if entry.asset_type == AssetType::Scene {
+            "Open Scene"
+        } else if entry.asset_type == AssetType::Script {
+            "Open Script"
+        } else {
+            "Open in Default App"
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Directory listing
     // -----------------------------------------------------------------------
@@ -503,8 +565,17 @@ impl ContentDrawer {
             } else {
                 asset_type_from_path(&path)
             };
-            let ae = AssetEntry { name, path, asset_type, is_directory: is_dir };
-            if is_dir { dirs.push(ae); } else { files.push(ae); }
+            let ae = AssetEntry {
+                name,
+                path,
+                asset_type,
+                is_directory: is_dir,
+            };
+            if is_dir {
+                dirs.push(ae);
+            } else {
+                files.push(ae);
+            }
         }
 
         dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -526,7 +597,8 @@ impl ContentDrawer {
         ui.separator();
 
         let available = ui.available_size();
-        let sources_w = if self.show_sources_panel { 200.0_f32 } else { 0.0 };
+        let mut resized_sources_width: Option<f32> = None;
+        let splitter_w = 6.0_f32;
 
         // When the Materials filter is active, show the voxel material editor
         // instead of the file browser.
@@ -541,12 +613,24 @@ impl ContentDrawer {
 
         ui.horizontal(|ui| {
             if self.show_sources_panel {
+                let max_sources_width = (available.x - 220.0).max(140.0);
+                let sources_w = self.sources_panel_width.clamp(140.0, max_sources_width);
                 ui.allocate_ui_with_layout(
                     egui::vec2(sources_w, available.y),
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| self.sources_panel_ui(ui),
                 );
-                ui.separator();
+                let (split_rect, split_resp) = ui
+                    .allocate_exact_size(egui::vec2(splitter_w, available.y), egui::Sense::drag());
+                if split_resp.hovered() || split_resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                ui.painter()
+                    .rect_filled(split_rect.shrink2(egui::vec2(2.0, 0.0)), 0.0, BORDER);
+                if split_resp.dragged() {
+                    let dx = ui.ctx().input(|i| i.pointer.delta().x);
+                    resized_sources_width = Some((sources_w + dx).clamp(140.0, max_sources_width));
+                }
             }
 
             ui.vertical(|ui| {
@@ -560,6 +644,10 @@ impl ContentDrawer {
                 }
             });
         });
+
+        if let Some(width) = resized_sources_width {
+            self.sources_panel_width = width;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -568,29 +656,45 @@ impl ContentDrawer {
 
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong(egui::RichText::new("Content Browser").color(TEXT_PRIMARY).size(13.0));
+            crate::panels::helpers::panel_title(ui, "Content Browser", 13.0);
             ui.separator();
 
             let import_btn = egui::Button::new(
-                egui::RichText::new("  Import  ").color(TEXT_PRIMARY).size(11.0),
+                egui::RichText::new("  Import  ")
+                    .color(TEXT_PRIMARY)
+                    .size(11.0),
             )
             .fill(ACCENT_ACTIVE)
             .corner_radius(crate::theme::CORNER_RADIUS);
-            if ui.add(import_btn).on_hover_text("Import files from disk into the current folder").clicked() {
+            if ui
+                .add(import_btn)
+                .on_hover_text("Import files from disk into the current folder")
+                .clicked()
+            {
                 self.import_files();
             }
 
             let folder_btn = egui::Button::new(
-                egui::RichText::new("+ Folder").color(TEXT_PRIMARY).size(11.0),
+                egui::RichText::new("+ Folder")
+                    .color(TEXT_PRIMARY)
+                    .size(11.0),
             )
             .fill(BG_CARD)
             .corner_radius(crate::theme::CORNER_RADIUS);
-            if ui.add(folder_btn).on_hover_text("Create a new folder here").clicked() {
+            if ui
+                .add(folder_btn)
+                .on_hover_text("Create a new folder here")
+                .clicked()
+            {
                 self.creating_folder = true;
                 self.new_folder_name = "NewFolder".to_string();
             }
 
-            let sources_label = if self.show_sources_panel { "Hide Sources" } else { "Sources" };
+            let sources_label = if self.show_sources_panel {
+                "Hide Sources"
+            } else {
+                "Sources"
+            };
             if ui.small_button(sources_label).clicked() {
                 self.show_sources_panel = !self.show_sources_panel;
             }
@@ -599,7 +703,11 @@ impl ContentDrawer {
                 if ui.small_button("Collapse").clicked() {
                     self.is_open = false;
                 }
-                let view_label = if self.grid_view { "  Grid  " } else { "  List  " };
+                let view_label = if self.grid_view {
+                    "  Grid  "
+                } else {
+                    "  List  "
+                };
                 if ui.small_button(view_label).clicked() {
                     self.grid_view = !self.grid_view;
                 }
@@ -617,7 +725,11 @@ impl ContentDrawer {
             let mut cancelled = false;
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Folder name:").size(11.0).color(TEXT_SECONDARY));
+                ui.label(
+                    egui::RichText::new("Folder name:")
+                        .size(11.0)
+                        .color(TEXT_SECONDARY),
+                );
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.new_folder_name)
                         .desired_width(200.0)
@@ -653,22 +765,7 @@ impl ContentDrawer {
     // -----------------------------------------------------------------------
 
     fn filter_tabs_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for filter in ContentFilter::all() {
-                let is_active = self.active_filter == *filter;
-                let text_color = if is_active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-                let bg = if is_active { ACCENT } else { egui::Color32::TRANSPARENT };
-                let btn = egui::Button::new(
-                    egui::RichText::new(filter.label()).size(10.0).color(text_color),
-                )
-                .fill(bg)
-                .corner_radius(crate::theme::CORNER_RADIUS)
-                .min_size(egui::vec2(0.0, 20.0));
-                if ui.add(btn).clicked() {
-                    self.active_filter = *filter;
-                }
-            }
-        });
+        filter_tabs(ui, ContentFilter::all(), &mut self.active_filter);
     }
 
     // -----------------------------------------------------------------------
@@ -676,7 +773,7 @@ impl ContentDrawer {
     // -----------------------------------------------------------------------
 
     fn sources_panel_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("SOURCES").size(9.0).color(TEXT_SECONDARY));
+        ui.label(crate::theme::caption_text("SOURCES"));
         ui.add_space(2.0);
 
         let root = self.asset_root.clone();
@@ -749,11 +846,15 @@ impl ContentDrawer {
         let indent = depth as f32 * 14.0;
 
         let folder_icon_color = if is_selected {
-            egui::Color32::from_rgb(255, 210, 100)
+            crate::theme::ASSET_DIRECTORY
         } else {
-            egui::Color32::from_rgb(180, 150, 60)
+            crate::theme::ASSET_DIRECTORY.linear_multiply(0.5)
         };
-        let text_color = if is_selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
+        let text_color = if is_selected {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        };
 
         ui.horizontal(|ui| {
             ui.add_space(indent);
@@ -761,11 +862,10 @@ impl ContentDrawer {
             // Expand/collapse arrow.
             if has_children {
                 let arrow = if is_expanded { "▼" } else { "▶" };
-                let arrow_btn = egui::Button::new(
-                    egui::RichText::new(arrow).size(9.0).color(TEXT_SECONDARY),
-                )
-                .frame(false)
-                .min_size(egui::vec2(14.0, 14.0));
+                let arrow_btn =
+                    egui::Button::new(egui::RichText::new(arrow).size(9.0).color(TEXT_SECONDARY))
+                        .frame(false)
+                        .min_size(egui::vec2(14.0, 14.0));
                 if ui.add(arrow_btn).clicked() && !force_expanded {
                     *toggle_expand = Some(path.to_path_buf());
                 }
@@ -824,10 +924,9 @@ impl ContentDrawer {
                 if i > 0 {
                     ui.colored_label(TEXT_SECONDARY, "/");
                 }
-                let crumb = egui::Label::new(
-                    egui::RichText::new(label).size(11.0).color(TEXT_SECONDARY),
-                )
-                .sense(egui::Sense::click());
+                let crumb =
+                    egui::Label::new(egui::RichText::new(label).size(11.0).color(TEXT_SECONDARY))
+                        .sense(egui::Sense::click());
                 if ui.add(crumb).clicked() {
                     navigate_to = Some(path.clone());
                 }
@@ -856,8 +955,13 @@ impl ContentDrawer {
         let mut commit_rename = false;
         let mut cancel_rename = false;
         let mut select_path: Option<Option<PathBuf>> = None; // Some(Some) = set, Some(None) = deselect
+        let mut open_asset: Option<(PathBuf, AssetType)> = None;
+        let mut open_script_external: Option<PathBuf> = None;
+        let bg_id = ui.id().with("grid_bg");
+        let bg_rect = ui.available_rect_before_wrap();
+        let bg_resp = ui.interact(bg_rect, bg_id, egui::Sense::click());
 
-        let scroll_out = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .id_salt("content_files_grid_scroll")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
@@ -872,9 +976,10 @@ impl ContentDrawer {
                 let filtered: Vec<usize> = (0..self.entries.len())
                     .filter(|&i| {
                         let e = &self.entries[i];
-                        let name_ok =
-                            filter_lower.is_empty() || e.name.to_lowercase().contains(&filter_lower);
-                        let type_ok = e.is_directory || type_filter.matches_asset_type(e.asset_type);
+                        let name_ok = filter_lower.is_empty()
+                            || e.name.to_lowercase().contains(&filter_lower);
+                        let type_ok =
+                            e.is_directory || type_filter.matches_asset_type(e.asset_type);
                         name_ok && type_ok
                     })
                     .collect();
@@ -896,9 +1001,10 @@ impl ContentDrawer {
                     && !ui.ctx().wants_keyboard_input()
                     && ui.input(|i| i.key_pressed(egui::Key::F2))
                 {
-                    if let Some(idx) = filtered.iter().find(|&&i| {
-                        self.selected_path.as_deref() == Some(&self.entries[i].path)
-                    }) {
+                    if let Some(idx) = filtered
+                        .iter()
+                        .find(|&&i| self.selected_path.as_deref() == Some(&self.entries[i].path))
+                    {
                         start_rename = Some(*idx);
                     }
                 }
@@ -910,12 +1016,9 @@ impl ContentDrawer {
                     .show(ui, |ui| {
                         for (grid_pos, &entry_i) in filtered.iter().enumerate() {
                             let entry = &self.entries[entry_i];
-                            let is_selected =
-                                self.selected_path.as_deref() == Some(&entry.path);
-                            let is_renaming = self
-                                .renaming
-                                .as_ref()
-                                .is_some_and(|r| r.path == entry.path);
+                            let is_selected = self.selected_path.as_deref() == Some(&entry.path);
+                            let is_renaming =
+                                self.renaming.as_ref().is_some_and(|r| r.path == entry.path);
 
                             let (rect, response) = ui.allocate_exact_size(
                                 egui::vec2(card_w, card_h),
@@ -923,7 +1026,11 @@ impl ContentDrawer {
                             );
 
                             // Card background.
-                            let bg = if response.hovered() { BG_HOVER } else { BG_CARD };
+                            let bg = if response.hovered() {
+                                BG_HOVER
+                            } else {
+                                BG_CARD
+                            };
                             ui.painter().rect_filled(
                                 rect,
                                 egui::CornerRadius::same(CARD_RADIUS),
@@ -990,41 +1097,27 @@ impl ContentDrawer {
                             if response.clicked() {
                                 select_path = Some(Some(entry.path.clone()));
                             }
-                            if response.double_clicked() && entry.is_directory {
-                                navigate_to = Some(entry.path.clone());
+                            if response.double_clicked() {
+                                if entry.is_directory {
+                                    navigate_to = Some(entry.path.clone());
+                                } else {
+                                    open_asset = Some((entry.path.clone(), entry.asset_type));
+                                }
                             }
 
                             // Context menu.
+                            let entry_path = entry.path.clone();
+                            let entry_asset_type = entry.asset_type;
+                            let entry_is_directory = entry.is_directory;
+                            let open_label = Self::open_action_label(entry);
                             response.context_menu(|ui| {
-                                ui.set_min_width(150.0);
-                                if ui.button("Rename  (F2)").clicked() {
-                                    start_rename = Some(entry_i);
-                                    ui.close();
-                                }
-                                if !entry.is_directory && ui.button("Duplicate").clicked() {
-                                    duplicate_path = Some(entry.path.clone());
-                                    ui.close();
-                                }
-                                if entry.is_directory && ui.button("Open Folder").clicked() {
-                                    navigate_to = Some(entry.path.clone());
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui
-                                    .add(egui::Button::new(
-                                        egui::RichText::new("Delete  (Del)")
-                                            .color(egui::Color32::from_rgb(220, 80, 80)),
-                                    ))
-                                    .clicked()
-                                {
-                                    delete_path = Some(entry.path.clone());
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Copy Path").clicked() {
-                                    ui.ctx().copy_text(entry.path.display().to_string());
-                                    ui.close();
-                                }
+                                Self::asset_context_menu(
+                                    ui, &entry_path, entry_asset_type, entry_is_directory,
+                                    open_label, entry_i,
+                                    &mut navigate_to, &mut open_asset,
+                                    &mut open_script_external, &mut start_rename,
+                                    &mut duplicate_path, &mut delete_path,
+                                );
                             });
 
                             if (grid_pos + 1) % cols == 0 {
@@ -1033,31 +1126,7 @@ impl ContentDrawer {
                         }
                     });
             });
-
-        // Right-click on empty background → context menu.
-        let bg_id = ui.id().with("grid_bg");
-        let bg_resp = ui.interact(
-            scroll_out.inner_rect,
-            bg_id,
-            egui::Sense::click(),
-        );
-        bg_resp.context_menu(|ui| {
-            ui.set_min_width(150.0);
-            if ui.button("Import Assets...").clicked() {
-                self.import_files();
-                ui.close();
-            }
-            if ui.button("New Folder").clicked() {
-                self.creating_folder = true;
-                self.new_folder_name = "NewFolder".to_string();
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Refresh").clicked() {
-                self.needs_refresh = true;
-                ui.close();
-            }
-        });
+        bg_resp.context_menu(|ui| self.background_context_menu(ui));
 
         // Click on blank area deselects.
         if bg_resp.clicked() {
@@ -1065,33 +1134,10 @@ impl ContentDrawer {
         }
 
         // Deferred state mutations.
-        if let Some(p) = select_path {
-            self.selected_path = p;
-        }
-        if let Some(p) = navigate_to {
-            self.navigate_to(p);
-        }
-        if let Some(i) = start_rename {
-            let e = &self.entries[i];
-            self.renaming = Some(RenameState {
-                path: e.path.clone(),
-                buffer: e.name.clone(),
-                first_frame: true,
-            });
-        }
-        if commit_rename {
-            if let Some(s) = self.renaming.take() {
-                self.rename_path(&s.path, &s.buffer);
-            }
-        } else if cancel_rename {
-            self.renaming = None;
-        }
-        if let Some(p) = duplicate_path {
-            self.duplicate_path(&p);
-        }
-        if let Some(p) = delete_path {
-            self.delete_path(&p);
-        }
+        self.apply_deferred_file_actions(
+            select_path, navigate_to, start_rename, commit_rename, cancel_rename,
+            open_asset, open_script_external, duplicate_path, delete_path,
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1108,6 +1154,12 @@ impl ContentDrawer {
         let mut start_rename: Option<usize> = None;
         let mut commit_rename = false;
         let mut cancel_rename = false;
+        let mut select_path: Option<Option<PathBuf>> = None;
+        let mut open_asset: Option<(PathBuf, AssetType)> = None;
+        let mut open_script_external: Option<PathBuf> = None;
+        let bg_id = ui.id().with("list_bg");
+        let bg_rect = ui.available_rect_before_wrap();
+        let bg_resp = ui.interact(bg_rect, bg_id, egui::Sense::click());
 
         egui::ScrollArea::vertical()
             .id_salt("content_files_list_scroll")
@@ -1130,11 +1182,14 @@ impl ContentDrawer {
                         continue;
                     }
 
+                    // Clone fields used inside closures after filtering.
+                    let entry_path = entry.path.clone();
+                    let entry_asset_type = entry.asset_type;
+                    let entry_is_directory = entry.is_directory;
+                    let open_label = Self::open_action_label(entry);
+
                     let is_selected = self.selected_path.as_deref() == Some(&entry.path);
-                    let is_renaming = self
-                        .renaming
-                        .as_ref()
-                        .is_some_and(|r| r.path == entry.path);
+                    let is_renaming = self.renaming.as_ref().is_some_and(|r| r.path == entry.path);
 
                     let resp = if is_renaming {
                         let rename = self.renaming.as_mut().unwrap();
@@ -1150,9 +1205,7 @@ impl ContentDrawer {
                             r.inner.request_focus();
                             rename.first_frame = false;
                         }
-                        if r.inner.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        {
+                        if r.inner.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             commit_rename = true;
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1166,20 +1219,28 @@ impl ContentDrawer {
                             entry.asset_type.label(),
                             entry.name
                         );
-                        let r = ui.selectable_label(
+                        let text_color = if is_selected {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        ui.selectable_label(
                             is_selected,
                             egui::RichText::new(&label_text)
-                                .color(if is_selected { TEXT_PRIMARY } else { TEXT_SECONDARY })
+                                .color(text_color)
                                 .size(11.0),
-                        );
-                        r
+                        )
                     };
 
                     if resp.clicked() {
-                        self.selected_path = Some(entry.path.clone());
+                        select_path = Some(Some(entry_path.clone()));
                     }
-                    if resp.double_clicked() && entry.is_directory {
-                        navigate_to = Some(entry.path.clone());
+                    if resp.double_clicked() {
+                        if entry_is_directory {
+                            navigate_to = Some(entry_path.clone());
+                        } else {
+                            open_asset = Some((entry_path.clone(), entry_asset_type));
+                        }
                     }
                     if is_selected
                         && !ui.ctx().wants_keyboard_input()
@@ -1189,39 +1250,130 @@ impl ContentDrawer {
                     }
 
                     resp.context_menu(|ui| {
-                        ui.set_min_width(150.0);
-                        if ui.button("Rename  (F2)").clicked() {
-                            start_rename = Some(i);
-                            ui.close();
-                        }
-                        if !entry.is_directory && ui.button("Duplicate").clicked() {
-                            duplicate_path = Some(entry.path.clone());
-                            ui.close();
-                        }
-                        if entry.is_directory && ui.button("Open Folder").clicked() {
-                            navigate_to = Some(entry.path.clone());
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui
-                            .add(egui::Button::new(
-                                egui::RichText::new("Delete  (Del)")
-                                    .color(egui::Color32::from_rgb(220, 80, 80)),
-                            ))
-                            .clicked()
-                        {
-                            delete_path = Some(entry.path.clone());
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Copy Path").clicked() {
-                            ui.ctx().copy_text(entry.path.display().to_string());
-                            ui.close();
-                        }
+                        Self::asset_context_menu(
+                            ui, &entry_path, entry_asset_type, entry_is_directory,
+                            open_label, i,
+                            &mut navigate_to, &mut open_asset,
+                            &mut open_script_external, &mut start_rename,
+                            &mut duplicate_path, &mut delete_path,
+                        );
                     });
                 }
             });
+        bg_resp.context_menu(|ui| self.background_context_menu(ui));
 
+        if bg_resp.clicked() {
+            select_path = Some(None);
+        }
+
+        // Deferred state mutations.
+        self.apply_deferred_file_actions(
+            select_path, navigate_to, start_rename, commit_rename, cancel_rename,
+            open_asset, open_script_external, duplicate_path, delete_path,
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Shared context-menu helpers (DRY fix: grid + list had identical menus)
+    // -----------------------------------------------------------------------
+
+    /// Render the right-click context menu for an individual asset entry.
+    ///
+    /// All captured deferred-action `Option`s are written through the provided
+    /// mutable references so the caller's mutation phase can process them.
+    #[allow(clippy::too_many_arguments)]
+    fn asset_context_menu(
+        ui: &mut egui::Ui,
+        entry_path: &std::path::Path,
+        entry_asset_type: AssetType,
+        entry_is_directory: bool,
+        open_label: &str,
+        entry_index: usize,
+        navigate_to: &mut Option<PathBuf>,
+        open_asset: &mut Option<(PathBuf, AssetType)>,
+        open_script_external: &mut Option<PathBuf>,
+        start_rename: &mut Option<usize>,
+        duplicate_path: &mut Option<PathBuf>,
+        delete_path: &mut Option<PathBuf>,
+    ) {
+        ui.set_min_width(150.0);
+        if ui.button(open_label).clicked() {
+            if entry_is_directory {
+                *navigate_to = Some(entry_path.to_path_buf());
+            } else {
+                *open_asset = Some((entry_path.to_path_buf(), entry_asset_type));
+            }
+            ui.close();
+        }
+        if entry_asset_type == AssetType::Script {
+            if ui.button("Open in New Window").clicked() {
+                *open_script_external = Some(entry_path.to_path_buf());
+                ui.close();
+            }
+            ui.separator();
+        }
+        if ui.button("Rename  (F2)").clicked() {
+            *start_rename = Some(entry_index);
+            ui.close();
+        }
+        if !entry_is_directory && ui.button("Duplicate").clicked() {
+            *duplicate_path = Some(entry_path.to_path_buf());
+            ui.close();
+        }
+        ui.separator();
+        if crate::panels::helpers::danger_button(ui, "Delete  (Del)") {
+            *delete_path = Some(entry_path.to_path_buf());
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Copy Path").clicked() {
+            ui.ctx().copy_text(entry_path.display().to_string());
+            ui.close();
+        }
+    }
+
+    /// Render the right-click context menu for the empty background area.
+    fn background_context_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(150.0);
+        if ui.button("Import Assets...").clicked() {
+            self.import_files();
+            ui.close();
+        }
+        if ui.button("New Folder").clicked() {
+            self.creating_folder = true;
+            self.new_folder_name = "NewFolder".to_string();
+            ui.close();
+        }
+        if ui.button("New Script").clicked() {
+            self.new_script_dir = Some(self.current_path.clone());
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Refresh").clicked() {
+            self.needs_refresh = true;
+            ui.close();
+        }
+    }
+
+    /// Apply deferred file-browser actions collected during grid or list rendering.
+    ///
+    /// This block was copy-pasted verbatim between `file_grid_ui` and `file_list_ui`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_deferred_file_actions(
+        &mut self,
+        select_path: Option<Option<PathBuf>>,
+        navigate_to: Option<PathBuf>,
+        start_rename: Option<usize>,
+        commit_rename: bool,
+        cancel_rename: bool,
+        open_asset: Option<(PathBuf, AssetType)>,
+        open_script_external: Option<PathBuf>,
+        duplicate_path: Option<PathBuf>,
+        delete_path: Option<PathBuf>,
+    ) {
+        if let Some(p) = select_path {
+            self.selected_path = p;
+        }
         if let Some(p) = navigate_to {
             self.navigate_to(p);
         }
@@ -1240,6 +1392,12 @@ impl ContentDrawer {
         } else if cancel_rename {
             self.renaming = None;
         }
+        if let Some((path, asset_type)) = open_asset {
+            self.queue_asset_open(path, asset_type);
+        }
+        if let Some(path) = open_script_external {
+            self.open_external_script_path = Some(path);
+        }
         if let Some(p) = duplicate_path {
             self.duplicate_path(&p);
         }
@@ -1248,14 +1406,15 @@ impl ContentDrawer {
         }
     }
 
-
     // -----------------------------------------------------------------------
     // Material browser — grid of material swatches + inline editor
     // -----------------------------------------------------------------------
 
     fn material_browser_ui(&mut self, ui: &mut egui::Ui) {
         let available = ui.available_size();
-        let grid_width = 200.0_f32;
+        let max_grid_width = (available.x - 240.0).max(180.0);
+        let grid_width = self.material_panel_width.clamp(180.0, max_grid_width);
+        let mut resized_grid_width: Option<f32> = None;
 
         ui.horizontal(|ui| {
             // Left side: material swatch grid
@@ -1296,18 +1455,13 @@ impl ContentDrawer {
                                 .max_col_width(card_w)
                                 .show(ui, |ui| {
                                     for (i, entry) in self.edit_entries.iter().enumerate() {
-                                        let is_selected =
-                                            self.selected_material == Some(i);
+                                        let is_selected = self.selected_material == Some(i);
                                         let (rect, response) = ui.allocate_exact_size(
                                             egui::vec2(card_w, card_h),
                                             egui::Sense::click(),
                                         );
 
-                                        let col = egui::Color32::from_rgb(
-                                            (entry.color[0] * 255.0) as u8,
-                                            (entry.color[1] * 255.0) as u8,
-                                            (entry.color[2] * 255.0) as u8,
-                                        );
+                                        let col = crate::widgets::color32_from_rgb(entry.color);
 
                                         // Card background
                                         let bg = if response.hovered() {
@@ -1375,10 +1529,7 @@ impl ContentDrawer {
                                         // Dirty indicator
                                         if entry.dirty {
                                             ui.painter().circle_filled(
-                                                egui::pos2(
-                                                    rect.right() - 5.0,
-                                                    rect.top() + 5.0,
-                                                ),
+                                                egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
                                                 3.0,
                                                 egui::Color32::from_rgb(255, 150, 50),
                                             );
@@ -1397,13 +1548,27 @@ impl ContentDrawer {
                 },
             );
 
-            ui.separator();
+            let (split_rect, split_resp) =
+                ui.allocate_exact_size(egui::vec2(6.0, available.y), egui::Sense::drag());
+            if split_resp.hovered() || split_resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            ui.painter()
+                .rect_filled(split_rect.shrink2(egui::vec2(2.0, 0.0)), 0.0, BORDER);
+            if split_resp.dragged() {
+                let dx = ui.ctx().input(|i| i.pointer.delta().x);
+                resized_grid_width = Some((grid_width + dx).clamp(180.0, max_grid_width));
+            }
 
             // Right side: material editor
             ui.vertical(|ui| {
                 self.material_editor(ui);
             });
         });
+
+        if let Some(width) = resized_grid_width {
+            self.material_panel_width = width;
+        }
     }
 
     /// Render the material editor for the currently selected material.
@@ -1439,13 +1604,7 @@ impl ContentDrawer {
             MaterialEditorAction::None => {}
             MaterialEditorAction::Duplicate(i) => {
                 if let Some(src) = self.edit_entries.get(i).cloned() {
-                    let new_id = self
-                        .edit_entries
-                        .iter()
-                        .map(|e| e.id)
-                        .max()
-                        .unwrap_or(0)
-                        + 1;
+                    let new_id = self.edit_entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
                     let dup = MaterialEditEntry {
                         name: format!("{} Copy", src.name),
                         id: new_id,

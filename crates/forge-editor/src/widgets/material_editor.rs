@@ -8,8 +8,12 @@
 
 use crate::panels::content_drawer::MaterialEditEntry;
 use crate::theme::{
-    ACCENT, ACCENT_ACTIVE, BG_CARD, BG_HOVER, CORNER_RADIUS, TEXT_DISABLED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ACCENT, ACCENT_ACTIVE, BG_CARD, CHANNEL_B, CHANNEL_G, CHANNEL_R, CORNER_RADIUS, TEXT_DISABLED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use super::{
+    color32_from_rgb, file_browse_row, mat_checkbox_row, mat_drag_row, mat_slider_row,
+    preset_button_row, rgb_channel_drag, section_header, slider_with_hints,
 };
 
 // ---------------------------------------------------------------------------
@@ -427,22 +431,6 @@ fn draw_material_preview(
 }
 
 // ---------------------------------------------------------------------------
-// Section header helper
-// ---------------------------------------------------------------------------
-
-fn section_header(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new(label)
-            .size(11.0)
-            .color(TEXT_SECONDARY)
-            .strong(),
-    );
-    ui.separator();
-    ui.add_space(2.0);
-}
-
-// ---------------------------------------------------------------------------
 // Main material editor UI
 // ---------------------------------------------------------------------------
 
@@ -519,7 +507,11 @@ pub fn material_editor_ui(
                 )
                 .fill(BG_CARD)
                 .corner_radius(CORNER_RADIUS);
-                if ui.add(dup_btn).on_hover_text("Create a copy of this material").clicked() {
+                if ui
+                    .add(dup_btn)
+                    .on_hover_text("Create a copy of this material")
+                    .clicked()
+                {
                     action = MaterialEditorAction::Duplicate(entry_index);
                 }
 
@@ -531,7 +523,11 @@ pub fn material_editor_ui(
                 )
                 .fill(BG_CARD)
                 .corner_radius(CORNER_RADIUS);
-                if ui.add(del_btn).on_hover_text("Delete this material").clicked() {
+                if ui
+                    .add(del_btn)
+                    .on_hover_text("Delete this material")
+                    .clicked()
+                {
                     action = MaterialEditorAction::Delete(entry_index);
                 }
             });
@@ -555,11 +551,8 @@ pub fn material_editor_ui(
                 // Quick info next to sphere
                 ui.vertical(|ui| {
                     ui.add_space(8.0);
-                    let base_col = egui::Color32::from_rgb(
-                        (entry.color[0] * 255.0) as u8,
-                        (entry.color[1] * 255.0) as u8,
-                        (entry.color[2] * 255.0) as u8,
-                    );
+                    let base_col = color32_from_rgb(entry.color);
+                    let [cr, cg, cb, _] = base_col.to_array();
                     ui.label(
                         egui::RichText::new(&entry.name)
                             .size(13.0)
@@ -577,10 +570,7 @@ pub fn material_editor_ui(
                         );
                         ui.label(
                             egui::RichText::new(format!(
-                                "#{:02X}{:02X}{:02X}",
-                                (entry.color[0] * 255.0) as u8,
-                                (entry.color[1] * 255.0) as u8,
-                                (entry.color[2] * 255.0) as u8,
+                                "#{:02X}{:02X}{:02X}", cr, cg, cb,
                             ))
                             .size(10.0)
                             .color(TEXT_SECONDARY),
@@ -613,20 +603,13 @@ pub fn material_editor_ui(
 
             // Color swatch bar
             ui.add_space(2.0);
-            let base_col = egui::Color32::from_rgb(
-                (entry.color[0] * 255.0) as u8,
-                (entry.color[1] * 255.0) as u8,
-                (entry.color[2] * 255.0) as u8,
-            );
+            let base_col = color32_from_rgb(entry.color);
             let (bar_rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width().min(320.0), 16.0),
                 egui::Sense::hover(),
             );
-            ui.painter().rect_filled(
-                bar_rect,
-                egui::CornerRadius::same(3),
-                base_col,
-            );
+            ui.painter()
+                .rect_filled(bar_rect, egui::CornerRadius::same(3), base_col);
 
             ui.add_space(6.0);
 
@@ -634,8 +617,16 @@ pub fn material_editor_ui(
             ui.horizontal(|ui| {
                 for tab in MaterialEditorTab::all() {
                     let is_active = state.active_tab == *tab;
-                    let text_color = if is_active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-                    let bg = if is_active { ACCENT } else { egui::Color32::TRANSPARENT };
+                    let text_color = if is_active {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    };
+                    let bg = if is_active {
+                        ACCENT
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
                     let btn = egui::Button::new(
                         egui::RichText::new(tab.label())
                             .size(11.0)
@@ -699,54 +690,43 @@ fn properties_tab(ui: &mut egui::Ui, entry: &mut MaterialEditEntry) -> bool {
     section_header(ui, "BASE COLOR");
 
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Color:").size(11.0).color(TEXT_SECONDARY));
+        ui.label(
+            egui::RichText::new("Color:")
+                .size(11.0)
+                .color(TEXT_SECONDARY),
+        );
         if ui.color_edit_button_rgb(&mut entry.color).changed() {
             changed = true;
         }
     });
 
-    // RGB sliders
+    // RGB sliders (Fix #3: extracted rgb_channel_drag)
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("R:").size(10.0).color(egui::Color32::from_rgb(220, 100, 100)));
-        let mut r_u8 = (entry.color[0] * 255.0) as u8;
-        if ui
-            .add(egui::DragValue::new(&mut r_u8).range(0..=255).speed(1.0))
-            .changed()
-        {
-            entry.color[0] = r_u8 as f32 / 255.0;
-            changed = true;
-        }
-
-        ui.label(egui::RichText::new("G:").size(10.0).color(egui::Color32::from_rgb(100, 200, 100)));
-        let mut g_u8 = (entry.color[1] * 255.0) as u8;
-        if ui
-            .add(egui::DragValue::new(&mut g_u8).range(0..=255).speed(1.0))
-            .changed()
-        {
-            entry.color[1] = g_u8 as f32 / 255.0;
-            changed = true;
-        }
-
-        ui.label(egui::RichText::new("B:").size(10.0).color(egui::Color32::from_rgb(100, 130, 220)));
-        let mut b_u8 = (entry.color[2] * 255.0) as u8;
-        if ui
-            .add(egui::DragValue::new(&mut b_u8).range(0..=255).speed(1.0))
-            .changed()
-        {
-            entry.color[2] = b_u8 as f32 / 255.0;
-            changed = true;
-        }
+        changed |= rgb_channel_drag(
+            ui,
+            "R:",
+            CHANNEL_R,
+            &mut entry.color[0],
+        );
+        changed |= rgb_channel_drag(
+            ui,
+            "G:",
+            CHANNEL_G,
+            &mut entry.color[1],
+        );
+        changed |= rgb_channel_drag(
+            ui,
+            "B:",
+            CHANNEL_B,
+            &mut entry.color[2],
+        );
     });
 
     // Hex color input
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Hex:").size(10.0).color(TEXT_SECONDARY));
-        let mut hex = format!(
-            "#{:02X}{:02X}{:02X}",
-            (entry.color[0] * 255.0) as u8,
-            (entry.color[1] * 255.0) as u8,
-            (entry.color[2] * 255.0) as u8,
-        );
+        let [r, g, b, _] = color32_from_rgb(entry.color).to_array();
+        let mut hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
         let resp = ui.add(
             egui::TextEdit::singleline(&mut hex)
                 .desired_width(80.0)
@@ -760,98 +740,40 @@ fn properties_tab(ui: &mut egui::Ui, entry: &mut MaterialEditEntry) -> bool {
         }
     });
 
-    // ── Surface ──
+    // ── Surface ── (Fix #5: extracted slider_with_hints)
     section_header(ui, "SURFACE");
 
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Roughness:").size(11.0).color(TEXT_SECONDARY));
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.roughness, 0.0..=1.0)
-                    .text("")
-                    .min_decimals(2)
-                    .max_decimals(2),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(76.0);
-        ui.label(
-            egui::RichText::new("smooth")
-                .size(9.0)
-                .color(TEXT_DISABLED),
-        );
-        ui.add_space(ui.available_width() - 60.0);
-        ui.label(
-            egui::RichText::new("rough")
-                .size(9.0)
-                .color(TEXT_DISABLED),
-        );
-    });
+    changed |= slider_with_hints(
+        ui,
+        "Roughness:",
+        &mut entry.roughness,
+        0.0..=1.0,
+        2,
+        2,
+        "smooth",
+        "rough",
+    );
 
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Metallic:").size(11.0).color(TEXT_SECONDARY));
-        ui.add_space(6.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.metallic, 0.0..=1.0)
-                    .text("")
-                    .min_decimals(2)
-                    .max_decimals(2),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(76.0);
-        ui.label(
-            egui::RichText::new("dielectric")
-                .size(9.0)
-                .color(TEXT_DISABLED),
-        );
-        ui.add_space(ui.available_width() - 60.0);
-        ui.label(
-            egui::RichText::new("metal")
-                .size(9.0)
-                .color(TEXT_DISABLED),
-        );
-    });
+    changed |= slider_with_hints(
+        ui,
+        "Metallic:",
+        &mut entry.metallic,
+        0.0..=1.0,
+        2,
+        2,
+        "dielectric",
+        "metal",
+    );
 
-    // ── Flags ──
+    // ── Flags ── (Fix #4: extracted mat_checkbox_row)
     section_header(ui, "FLAGS");
 
-    ui.horizontal(|ui| {
-        if ui.checkbox(&mut entry.emissive, "Emissive").changed() {
-            changed = true;
-        }
-    });
+    changed |= mat_checkbox_row(ui, "Emissive", &mut entry.emissive);
     // Note: emission strength could be added later when VoxelMaterial supports it
+    changed |= mat_checkbox_row(ui, "Transparent", &mut entry.transparent);
 
-    ui.horizontal(|ui| {
-        if ui.checkbox(&mut entry.transparent, "Transparent").changed() {
-            changed = true;
-        }
-    });
-
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Hardness:").size(11.0).color(TEXT_SECONDARY));
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.hardness, 0.0..=10.0)
-                    .text("")
-                    .min_decimals(1)
-                    .max_decimals(1),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
+    // Fix #2: extracted mat_slider_row for hardness
+    changed |= mat_slider_row(ui, "Hardness:", &mut entry.hardness, 0.0..=10.0, 1, 1, "");
 
     changed
 }
@@ -865,153 +787,73 @@ fn textures_tab(ui: &mut egui::Ui, entry: &mut MaterialEditEntry) -> bool {
 
     section_header(ui, "TEXTURE MAPS");
 
-    // Albedo texture
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Albedo:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut entry.albedo_texture)
-                .desired_width(200.0)
-                .hint_text("path/to/albedo.png"),
-        );
-        if resp.changed() {
-            changed = true;
-        }
-        if ui.small_button("Browse...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Albedo Texture")
-                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "tga", "hdr"])
-                .pick_file()
-            {
-                entry.albedo_texture = path.display().to_string();
-                changed = true;
-            }
-        }
-    });
+    let image_extensions: &[&str] = &["png", "jpg", "jpeg", "bmp", "tga", "hdr"];
 
+    changed |= file_browse_row(
+        ui,
+        "Albedo:",
+        &mut entry.albedo_texture,
+        "Select Albedo Texture",
+        "path/to/albedo.png",
+        image_extensions,
+        200.0,
+    );
     ui.add_space(4.0);
 
-    // Normal map
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Normal:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut entry.normal_texture)
-                .desired_width(200.0)
-                .hint_text("path/to/normal.png"),
-        );
-        if resp.changed() {
-            changed = true;
-        }
-        if ui.small_button("Browse...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Normal Map")
-                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "tga", "hdr"])
-                .pick_file()
-            {
-                entry.normal_texture = path.display().to_string();
-                changed = true;
-            }
-        }
-    });
-
+    changed |= file_browse_row(
+        ui,
+        "Normal:",
+        &mut entry.normal_texture,
+        "Select Normal Map",
+        "path/to/normal.png",
+        image_extensions,
+        200.0,
+    );
     ui.add_space(4.0);
 
-    // Roughness/Metallic map
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Rough/Metal:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut entry.roughness_metallic_texture)
-                .desired_width(180.0)
-                .hint_text("path/to/roughness_metallic.png"),
-        );
-        if resp.changed() {
-            changed = true;
-        }
-        if ui.small_button("Browse...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Roughness/Metallic Map")
-                .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "tga", "hdr"])
-                .pick_file()
-            {
-                entry.roughness_metallic_texture = path.display().to_string();
-                changed = true;
-            }
-        }
-    });
+    changed |= file_browse_row(
+        ui,
+        "Rough/Metal:",
+        &mut entry.roughness_metallic_texture,
+        "Select Roughness/Metallic Map",
+        "path/to/roughness_metallic.png",
+        image_extensions,
+        180.0,
+    );
 
     section_header(ui, "TEXTURE SETTINGS");
 
-    // Texture scale
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Texture Scale:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        if ui
-            .add(
-                egui::DragValue::new(&mut entry.texture_scale)
-                    .speed(0.05)
-                    .range(0.01..=100.0)
-                    .min_decimals(2)
-                    .max_decimals(2),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
+    // Texture scale (Fix #9: extracted mat_drag_row)
+    changed |= mat_drag_row(
+        ui,
+        "Texture Scale:",
+        &mut entry.texture_scale,
+        0.05,
+        0.01..=100.0,
+        2,
+        2,
+    );
 
-    // Detail fade
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Detail Fade Start:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.detail_fade_start, 0.0..=256.0)
-                    .text("m")
-                    .min_decimals(0)
-                    .max_decimals(0),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
+    // Detail fade (Fix #2: extracted mat_slider_row)
+    changed |= mat_slider_row(
+        ui,
+        "Detail Fade Start:",
+        &mut entry.detail_fade_start,
+        0.0..=256.0,
+        0,
+        0,
+        "m",
+    );
 
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("Detail Fade End:")
-                .size(11.0)
-                .color(TEXT_SECONDARY),
-        );
-        ui.add_space(6.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.detail_fade_end, 0.0..=256.0)
-                    .text("m")
-                    .min_decimals(0)
-                    .max_decimals(0),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
+    changed |= mat_slider_row(
+        ui,
+        "Detail Fade End:",
+        &mut entry.detail_fade_end,
+        0.0..=256.0,
+        0,
+        0,
+        "m",
+    );
 
     changed
 }
@@ -1025,21 +867,8 @@ fn advanced_tab(ui: &mut egui::Ui, entry: &mut MaterialEditEntry) -> bool {
 
     section_header(ui, "METADATA");
 
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Rarity:").size(11.0).color(TEXT_SECONDARY));
-        ui.add_space(10.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut entry.rarity, 0.0..=1.0)
-                    .text("")
-                    .min_decimals(2)
-                    .max_decimals(2),
-            )
-            .changed()
-        {
-            changed = true;
-        }
-    });
+    // Fix #2: extracted mat_slider_row for rarity
+    changed |= mat_slider_row(ui, "Rarity:", &mut entry.rarity, 0.0..=1.0, 2, 2, "");
 
     ui.horizontal(|ui| {
         ui.label(
@@ -1132,8 +961,7 @@ fn ai_generation_section(
     );
 
     // Generate on Enter or button click
-    let enter_pressed =
-        prompt_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter_pressed = prompt_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
     ui.horizontal(|ui| {
         let gen_btn = egui::Button::new(
@@ -1163,63 +991,18 @@ fn ai_generation_section(
             .color(TEXT_SECONDARY),
     );
 
-    // Preset buttons — row 1
-    let presets_row1 = ["Metal", "Wood", "Stone", "Glass", "Fabric"];
-    ui.horizontal(|ui| {
-        for preset in &presets_row1 {
-            let btn = egui::Button::new(
-                egui::RichText::new(*preset).size(10.0).color(TEXT_PRIMARY),
-            )
-            .fill(BG_HOVER)
-            .corner_radius(CORNER_RADIUS)
-            .min_size(egui::vec2(52.0, 20.0));
-            if ui.add(btn).clicked() {
-                let props = generate_material_from_prompt(preset);
-                apply_generated_props(entry, &props);
-                // Also set the name to the preset
-                entry.name = preset.to_string();
-                changed = true;
-            }
-        }
-    });
-
-    // Preset buttons — row 2
-    let presets_row2 = ["Rust", "Gold", "Marble", "Concrete", "Ice"];
-    ui.horizontal(|ui| {
-        for preset in &presets_row2 {
-            let btn = egui::Button::new(
-                egui::RichText::new(*preset).size(10.0).color(TEXT_PRIMARY),
-            )
-            .fill(BG_HOVER)
-            .corner_radius(CORNER_RADIUS)
-            .min_size(egui::vec2(52.0, 20.0));
-            if ui.add(btn).clicked() {
-                let props = generate_material_from_prompt(preset);
-                apply_generated_props(entry, &props);
-                entry.name = preset.to_string();
-                changed = true;
-            }
-        }
-    });
-
-    // Preset buttons — row 3
-    let presets_row3 = ["Lava", "Water", "Grass", "Sand", "Brick"];
-    ui.horizontal(|ui| {
-        for preset in &presets_row3 {
-            let btn = egui::Button::new(
-                egui::RichText::new(*preset).size(10.0).color(TEXT_PRIMARY),
-            )
-            .fill(BG_HOVER)
-            .corner_radius(CORNER_RADIUS)
-            .min_size(egui::vec2(52.0, 20.0));
-            if ui.add(btn).clicked() {
-                let props = generate_material_from_prompt(preset);
-                apply_generated_props(entry, &props);
-                entry.name = preset.to_string();
-                changed = true;
-            }
-        }
-    });
+    let preset_rows: &[&[&str]] = &[
+        &["Metal", "Wood", "Stone", "Glass", "Fabric"],
+        &["Rust", "Gold", "Marble", "Concrete", "Ice"],
+        &["Lava", "Water", "Grass", "Sand", "Brick"],
+    ];
+    for row in preset_rows {
+        changed |= preset_button_row(ui, row, |name| {
+            let props = generate_material_from_prompt(name);
+            apply_generated_props(entry, &props);
+            entry.name = name.to_string();
+        });
+    }
 
     changed
 }

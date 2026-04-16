@@ -25,6 +25,9 @@ pub mod storage;
 pub mod system;
 pub mod world;
 
+#[cfg(test)]
+pub(crate) mod test_utils;
+
 // Re-export primary types for convenience.
 pub use bundle::Bundle;
 pub use change_detection::{ComponentTicks, Mut, Ref, Tick};

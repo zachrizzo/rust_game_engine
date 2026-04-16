@@ -5,12 +5,68 @@
 //! searchable combo-box of available materials.
 
 use crate::theme;
+use super::color32_from_rgb;
 
 /// Information about an available material for the picker.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaterialEntry {
     pub name: String,
     pub color: [f32; 3],
     pub id: u16,
+}
+
+fn render_picker(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    display_text: &str,
+    current_color: egui::Color32,
+    materials: &[MaterialEntry],
+    include_none: bool,
+    none_selected: bool,
+    mut is_selected: impl FnMut(&MaterialEntry) -> bool,
+    mut on_select: impl FnMut(Option<&MaterialEntry>),
+) {
+    ui.horizontal(|ui| {
+        // Color swatch preview
+        let (swatch_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(swatch_rect, egui::CornerRadius::same(2), current_color);
+
+        // Combo box with material list
+        let combo = egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(display_text)
+            .width(ui.available_width().min(200.0));
+
+        combo.show_ui(ui, |ui| {
+            if include_none {
+                // "None" option
+                if ui.selectable_label(none_selected, "None").clicked() {
+                    on_select(None);
+                }
+
+                ui.separator();
+            }
+
+            for mat in materials {
+                let selected = is_selected(mat);
+                let color = color32_from_rgb(mat.color);
+
+                let response = ui.horizontal(|ui| {
+                    // Color swatch
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(2), color);
+
+                    ui.selectable_label(selected, &mat.name)
+                });
+
+                if response.inner.clicked() {
+                    on_select(Some(mat));
+                }
+            }
+        });
+    });
 }
 
 /// Render a searchable material picker. Returns `true` if the selection changed.
@@ -27,75 +83,36 @@ pub fn material_picker(
 ) -> bool {
     let original = current_value.clone();
 
-    let display_text = if current_value.is_empty() {
-        "None".to_string()
+    let display_text: &str = if original.is_empty() {
+        "None"
     } else {
-        current_value.clone()
+        &original
     };
 
     // Find the color of the current material for the preview swatch.
     let current_color = materials
         .iter()
-        .find(|m| m.name == *current_value)
-        .map(|m| {
-            egui::Color32::from_rgb(
-                (m.color[0] * 255.0) as u8,
-                (m.color[1] * 255.0) as u8,
-                (m.color[2] * 255.0) as u8,
-            )
-        })
+        .find(|m| m.name == original)
+        .map(|m| color32_from_rgb(m.color))
         .unwrap_or(theme::TEXT_SECONDARY);
 
-    ui.horizontal(|ui| {
-        // Color swatch preview
-        let (swatch_rect, _) =
-            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-        ui.painter().rect_filled(
-            swatch_rect,
-            egui::CornerRadius::same(2),
-            current_color,
-        );
-
-        // Combo box with material list
-        let combo = egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(&display_text)
-            .width(ui.available_width().min(200.0));
-
-        combo.show_ui(ui, |ui| {
-            // "None" option
-            if ui
-                .selectable_label(current_value.is_empty(), "None")
-                .clicked()
-            {
+    render_picker(
+        ui,
+        id_salt,
+        display_text,
+        current_color,
+        materials,
+        true,
+        original.is_empty(),
+        |mat| original == mat.name,
+        |selection| {
+            if let Some(mat) = selection {
+                *current_value = mat.name.clone();
+            } else {
                 current_value.clear();
             }
-
-            ui.separator();
-
-            for mat in materials {
-                let is_selected = *current_value == mat.name;
-                let color = egui::Color32::from_rgb(
-                    (mat.color[0] * 255.0) as u8,
-                    (mat.color[1] * 255.0) as u8,
-                    (mat.color[2] * 255.0) as u8,
-                );
-
-                let response = ui.horizontal(|ui| {
-                    // Color swatch
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(2), color);
-
-                    ui.selectable_label(is_selected, &mat.name)
-                });
-
-                if response.inner.clicked() {
-                    *current_value = mat.name.clone();
-                }
-            }
-        });
-    });
+        },
+    );
 
     *current_value != original
 }
@@ -112,61 +129,27 @@ pub fn material_id_picker(
 ) -> bool {
     let original = *current_id;
 
-    let current_name = materials
-        .iter()
-        .find(|m| m.id == *current_id)
-        .map(|m| m.name.as_str())
-        .unwrap_or("Unknown");
-
-    let current_color = materials
-        .iter()
-        .find(|m| m.id == *current_id)
-        .map(|m| {
-            egui::Color32::from_rgb(
-                (m.color[0] * 255.0) as u8,
-                (m.color[1] * 255.0) as u8,
-                (m.color[2] * 255.0) as u8,
-            )
-        })
+    let current_entry = materials.iter().find(|m| m.id == original);
+    let current_name = current_entry.map(|m| m.name.as_str()).unwrap_or("Unknown");
+    let current_color = current_entry
+        .map(|m| color32_from_rgb(m.color))
         .unwrap_or(theme::TEXT_SECONDARY);
 
-    ui.horizontal(|ui| {
-        // Color swatch
-        let (swatch_rect, _) =
-            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-        ui.painter().rect_filled(
-            swatch_rect,
-            egui::CornerRadius::same(2),
-            current_color,
-        );
-
-        let combo = egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(current_name)
-            .width(ui.available_width().min(200.0));
-
-        combo.show_ui(ui, |ui| {
-            for mat in materials {
-                let is_selected = *current_id == mat.id;
-                let color = egui::Color32::from_rgb(
-                    (mat.color[0] * 255.0) as u8,
-                    (mat.color[1] * 255.0) as u8,
-                    (mat.color[2] * 255.0) as u8,
-                );
-
-                let response = ui.horizontal(|ui| {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(2), color);
-                    ui.selectable_label(is_selected, &mat.name)
-                });
-
-                if response.inner.clicked() {
-                    *current_id = mat.id;
-                }
+    render_picker(
+        ui,
+        id_salt,
+        current_name,
+        current_color,
+        materials,
+        false,
+        false,
+        |mat| original == mat.id,
+        |selection| {
+            if let Some(mat) = selection {
+                *current_id = mat.id;
             }
-        });
-    });
+        },
+    );
 
     *current_id != original
 }

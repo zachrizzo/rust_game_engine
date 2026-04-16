@@ -68,7 +68,7 @@ impl World {
         let entity = self.entities.alloc();
         let archetype = self.archetypes.get_mut(ArchetypeId::EMPTY);
         let row = archetype.push_entity(entity);
-        let table_row = self.tables[TableId(0).0].allocate_row();
+        let table_row = self.table_mut(TableId(0)).allocate_row();
         debug_assert_eq!(row, table_row);
         self.entities.set_location(
             entity,
@@ -92,8 +92,7 @@ impl World {
         // Allocate a row in the archetype and table.
         let archetype = self.archetypes.get_mut(archetype_id);
         let row = archetype.push_entity(entity);
-        let table = &mut self.tables[table_id.0];
-        let _table_row = table.allocate_row();
+        let _table_row = self.table_mut(table_id).allocate_row();
         debug_assert_eq!(row, _table_row);
 
         // Write component data into the table.
@@ -125,32 +124,24 @@ impl World {
             None => return false,
         };
 
-        let archetype = self.archetypes.get_mut(location.archetype_id);
-        let table_id = archetype.table_id();
         let row = location.table_row;
 
+        // Gather archetype metadata before taking mutable borrows.
+        let archetype = self.archetypes.get(location.archetype_id);
+        let table_id = archetype.table_id();
+        let components = archetype.components().clone();
+
         // Remove all component data from the table.
-        let table = &mut self.tables[table_id.0];
-        for comp_id in archetype.components().clone() {
+        let table = self.table_mut(table_id);
+        for comp_id in components {
             if let Some(column) = table.get_column_mut(comp_id) {
                 unsafe { column.swap_remove_and_drop(row) };
             }
         }
         table.decrement_len();
 
-        // Remove entity from archetype (swap-remove).
-        let moved_entity = archetype.swap_remove_entity(row);
-
-        // Update the moved entity's location if one was swapped.
-        if let Some(moved) = moved_entity {
-            self.entities.set_location(
-                moved,
-                EntityLocation {
-                    archetype_id: location.archetype_id,
-                    table_row: row,
-                },
-            );
-        }
+        // Remove entity from archetype and update the swapped entity's location.
+        self.swap_remove_and_update_location(location.archetype_id, row);
 
         self.entities.free(entity);
         true
@@ -180,32 +171,37 @@ impl World {
         self.components.component_id::<T>()
     }
 
-    /// Gets an immutable reference to a component on an entity.
-    pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
+    /// Resolves the component ID, entity location, and table ID for a
+    /// (component type, entity) pair, returning `None` if the component is
+    /// unregistered, the entity is dead, or the archetype does not contain
+    /// the component. This eliminates the repeated lookup chain in `get`,
+    /// `get_mut`, and `has`.
+    fn resolve_entity_component<T: Component>(
+        &self,
+        entity: Entity,
+    ) -> Option<(ComponentId, EntityLocation, TableId)> {
         let comp_id = self.components.component_id::<T>()?;
         let location = self.entities.get_location(entity)?;
         let archetype = self.archetypes.get(location.archetype_id);
         if !archetype.contains(comp_id) {
             return None;
         }
-        let table = &self.tables[archetype.table_id().0];
-        let column = table.get_column(comp_id)?;
+        Some((comp_id, location, archetype.table_id()))
+    }
+
+    /// Gets an immutable reference to a component on an entity.
+    pub fn get<T: Component>(&self, entity: Entity) -> Option<&T> {
+        let (comp_id, location, table_id) = self.resolve_entity_component::<T>(entity)?;
+        let column = self.table(table_id).get_column(comp_id)?;
         let ptr = unsafe { column.get_data_unchecked(location.table_row) };
         Some(unsafe { &*(ptr as *const T) })
     }
 
     /// Gets a mutable reference to a component on an entity.
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
-        let comp_id = self.components.component_id::<T>()?;
-        let location = self.entities.get_location(entity)?;
-        let archetype = self.archetypes.get(location.archetype_id);
-        if !archetype.contains(comp_id) {
-            return None;
-        }
-        let table_id = archetype.table_id();
-        let table = &mut self.tables[table_id.0];
+        let (comp_id, location, table_id) = self.resolve_entity_component::<T>(entity)?;
         let change_tick = self.change_tick;
-        let column = table.get_column_mut(comp_id)?;
+        let column = self.table_mut(table_id).get_column_mut(comp_id)?;
         if let Some(ticks) = column.get_ticks_mut(location.table_row) {
             ticks.set_changed(change_tick);
         }
@@ -215,15 +211,7 @@ impl World {
 
     /// Checks if an entity has a component of type T.
     pub fn has<T: Component>(&self, entity: Entity) -> bool {
-        let comp_id = match self.components.component_id::<T>() {
-            Some(id) => id,
-            None => return false,
-        };
-        let location = match self.entities.get_location(entity) {
-            Some(loc) => loc,
-            None => return false,
-        };
-        self.archetypes.get(location.archetype_id).contains(comp_id)
+        self.resolve_entity_component::<T>(entity).is_some()
     }
 
     /// Adds a component to an entity, moving it to a new archetype.
@@ -243,8 +231,7 @@ impl World {
             if archetype.contains(comp_id) {
                 let table_id = archetype.table_id();
                 let change_tick = self.change_tick;
-                let table = &mut self.tables[table_id.0];
-                let column = table.get_column_mut(comp_id).unwrap();
+                let column = self.table_mut(table_id).get_column_mut(comp_id).unwrap();
                 unsafe {
                     column.replace(old_row, &value as *const T as *const u8, change_tick);
                 }
@@ -253,21 +240,16 @@ impl World {
             }
         }
 
-        // Build new component set.
-        let mut new_components = self.archetypes.get(old_archetype_id).components().clone();
-        new_components.insert(comp_id);
-
-        let new_archetype_id = self.get_or_create_archetype(&new_components);
+        // Derive the archetype that includes the new component.
+        let new_archetype_id = self.archetype_with_added(old_archetype_id, comp_id);
 
         // Move entity data from old archetype/table to new.
         self.move_entity(entity, old_archetype_id, old_row, new_archetype_id);
 
         // Now push the new component.
-        let _new_location = self.entities.get_location(entity).unwrap();
         let new_table_id = self.archetypes.get(new_archetype_id).table_id();
-        let table = &mut self.tables[new_table_id.0];
-        let column = table.get_column_mut(comp_id).unwrap();
         let ticks = ComponentTicks::new(self.change_tick);
+        let column = self.table_mut(new_table_id).get_column_mut(comp_id).unwrap();
         unsafe { column.push(&value as *const T as *const u8, ticks) };
         std::mem::forget(value);
 
@@ -288,19 +270,18 @@ impl World {
 
         // Extract the component value before moving.
         let old_table_id = archetype.table_id();
-        let table = &mut self.tables[old_table_id.0];
-        let column = table.get_column_mut(comp_id).unwrap();
         let mut value = std::mem::MaybeUninit::<T>::uninit();
-        unsafe {
-            column.swap_remove_and_forget(old_row, value.as_mut_ptr() as *mut u8);
+        {
+            let table = self.table_mut(old_table_id);
+            let column = table.get_column_mut(comp_id).unwrap();
+            unsafe {
+                column.swap_remove_and_forget(old_row, value.as_mut_ptr() as *mut u8);
+            }
+            table.decrement_len();
         }
-        table.decrement_len();
 
-        // Build new component set without this component.
-        let mut new_components = self.archetypes.get(old_archetype_id).components().clone();
-        new_components.remove(&comp_id);
-
-        let new_archetype_id = self.get_or_create_archetype(&new_components);
+        // Derive the archetype that excludes the removed component.
+        let new_archetype_id = self.archetype_with_removed(old_archetype_id, comp_id);
 
         // Move remaining components. We need to handle this carefully since we already
         // removed the component column for comp_id.
@@ -364,6 +345,64 @@ impl World {
 
     // ── Internal helpers ──
 
+    /// Returns a shared reference to the table for the given `TableId`.
+    #[inline]
+    fn table(&self, id: TableId) -> &Table {
+        &self.tables[id.0]
+    }
+
+    /// Returns a mutable reference to the table for the given `TableId`.
+    #[inline]
+    fn table_mut(&mut self, id: TableId) -> &mut Table {
+        &mut self.tables[id.0]
+    }
+
+    /// Swap-removes an entity from an archetype and, if another entity was
+    /// moved into the vacated slot, updates that entity's stored location.
+    /// This pattern is shared by `despawn` and `move_entity_inner`.
+    fn swap_remove_and_update_location(
+        &mut self,
+        archetype_id: ArchetypeId,
+        row: usize,
+    ) {
+        let moved_entity = self.archetypes.get_mut(archetype_id).swap_remove_entity(row);
+        if let Some(moved) = moved_entity {
+            self.entities.set_location(
+                moved,
+                EntityLocation {
+                    archetype_id,
+                    table_row: row,
+                },
+            );
+        }
+    }
+
+    /// Derives a new archetype from an existing one by adding a component.
+    /// Clones the old archetype's component set, inserts `comp_id`, and creates
+    /// or looks up the resulting archetype.
+    fn archetype_with_added(
+        &mut self,
+        old_archetype_id: ArchetypeId,
+        comp_id: ComponentId,
+    ) -> ArchetypeId {
+        let mut new_components = self.archetypes.get(old_archetype_id).components().clone();
+        new_components.insert(comp_id);
+        self.get_or_create_archetype(&new_components)
+    }
+
+    /// Derives a new archetype from an existing one by removing a component.
+    /// Clones the old archetype's component set, removes `comp_id`, and creates
+    /// or looks up the resulting archetype.
+    fn archetype_with_removed(
+        &mut self,
+        old_archetype_id: ArchetypeId,
+        comp_id: ComponentId,
+    ) -> ArchetypeId {
+        let mut new_components = self.archetypes.get(old_archetype_id).components().clone();
+        new_components.remove(&comp_id);
+        self.get_or_create_archetype(&new_components)
+    }
+
     /// Gets or creates an archetype for the given component set, including its table.
     fn get_or_create_archetype(&mut self, components: &BTreeSet<ComponentId>) -> ArchetypeId {
         if let Some(id) = self.archetypes.find(components) {
@@ -396,82 +435,7 @@ impl World {
         old_row: usize,
         new_archetype_id: ArchetypeId,
     ) {
-        let old_table_id = self.archetypes.get(old_archetype_id).table_id();
-        let new_table_id = self.archetypes.get(new_archetype_id).table_id();
-        let old_components = self.archetypes.get(old_archetype_id).components().clone();
-        let new_components = self.archetypes.get(new_archetype_id).components().clone();
-
-        // For each component in the old archetype that also exists in the new one, move data.
-        let shared: Vec<ComponentId> = old_components
-            .intersection(&new_components)
-            .copied()
-            .collect();
-
-        // Allocate a row in the new table.
-        let new_table = &mut self.tables[new_table_id.0];
-        let new_row = new_table.allocate_row();
-
-        // Move shared component data.
-        for comp_id in &shared {
-            let info = self.components.get_info(*comp_id).unwrap();
-            let size = info.layout().size();
-            let mut buf = vec![0u8; size.max(1)];
-
-            // Remove from old table.
-            let old_table = &mut self.tables[old_table_id.0];
-            if let Some(column) = old_table.get_column_mut(*comp_id) {
-                let ticks = unsafe { column.swap_remove_and_forget(old_row, buf.as_mut_ptr()) };
-                // Push to new table.
-                let new_table = &mut self.tables[new_table_id.0];
-                if let Some(new_column) = new_table.get_column_mut(*comp_id) {
-                    unsafe { new_column.push(buf.as_ptr(), ticks) };
-                }
-            }
-        }
-
-        // Drop components that exist in old but not in new.
-        let removed: Vec<ComponentId> = old_components
-            .difference(&new_components)
-            .copied()
-            .collect();
-        for comp_id in &removed {
-            let old_table = &mut self.tables[old_table_id.0];
-            if let Some(column) = old_table.get_column_mut(*comp_id) {
-                unsafe { column.swap_remove_and_drop(old_row) };
-            }
-        }
-
-        let old_table = &mut self.tables[old_table_id.0];
-        old_table.decrement_len();
-
-        // Swap-remove entity from old archetype.
-        let old_archetype = self.archetypes.get_mut(old_archetype_id);
-        let moved_entity = old_archetype.swap_remove_entity(old_row);
-
-        // Update the swapped entity's location.
-        if let Some(moved) = moved_entity {
-            self.entities.set_location(
-                moved,
-                EntityLocation {
-                    archetype_id: old_archetype_id,
-                    table_row: old_row,
-                },
-            );
-        }
-
-        // Add entity to new archetype.
-        let new_archetype = self.archetypes.get_mut(new_archetype_id);
-        let arch_row = new_archetype.push_entity(entity);
-        debug_assert_eq!(arch_row, new_row);
-
-        // Update entity location.
-        self.entities.set_location(
-            entity,
-            EntityLocation {
-                archetype_id: new_archetype_id,
-                table_row: new_row,
-            },
-        );
+        self.move_entity_inner(entity, old_archetype_id, old_row, new_archetype_id, None);
     }
 
     /// Moves an entity, skipping a specific component that was already removed.
@@ -483,20 +447,46 @@ impl World {
         new_archetype_id: ArchetypeId,
         skip_component: ComponentId,
     ) {
+        self.move_entity_inner(
+            entity,
+            old_archetype_id,
+            old_row,
+            new_archetype_id,
+            Some(skip_component),
+        );
+    }
+
+    /// Shared implementation for moving an entity between archetypes.
+    ///
+    /// When `skip_component` is `Some`, that component is excluded from both the
+    /// shared-data transfer and the old-only cleanup (the caller has already
+    /// handled it, e.g., during `remove`). When `None`, all components are
+    /// processed and the old table length is decremented here.
+    fn move_entity_inner(
+        &mut self,
+        entity: Entity,
+        old_archetype_id: ArchetypeId,
+        old_row: usize,
+        new_archetype_id: ArchetypeId,
+        skip_component: Option<ComponentId>,
+    ) {
         let old_table_id = self.archetypes.get(old_archetype_id).table_id();
         let new_table_id = self.archetypes.get(new_archetype_id).table_id();
         let old_components = self.archetypes.get(old_archetype_id).components().clone();
         let new_components = self.archetypes.get(new_archetype_id).components().clone();
 
+        let should_process =
+            |id: &ComponentId| -> bool { skip_component != Some(*id) };
+
+        // Components shared between old and new archetypes (excluding skip).
         let shared: Vec<ComponentId> = old_components
             .intersection(&new_components)
             .copied()
-            .filter(|id| *id != skip_component)
+            .filter(&should_process)
             .collect();
 
         // Allocate a row in the new table.
-        let new_table = &mut self.tables[new_table_id.0];
-        let new_row = new_table.allocate_row();
+        let new_row = self.table_mut(new_table_id).allocate_row();
 
         // Move shared component data.
         for comp_id in &shared {
@@ -514,12 +504,11 @@ impl World {
             }
         }
 
-        // The skip_component was already removed from the old table by the caller, so we
-        // only need to handle swap-remove fallout for remaining old-only components.
+        // Drop components that exist in old but not in new (excluding skip).
         let removed: Vec<ComponentId> = old_components
             .difference(&new_components)
             .copied()
-            .filter(|id| *id != skip_component)
+            .filter(&should_process)
             .collect();
         for comp_id in &removed {
             let old_table = &mut self.tables[old_table_id.0];
@@ -528,33 +517,22 @@ impl World {
             }
         }
 
-        // Note: the caller already decremented old table len for the skip_component column.
-        // But we need to account for the fact that we also swap-removed from shared columns.
-        // Actually the old table len was only decremented once by the caller, but swap_remove_and_forget
-        // on the shared columns also changed their individual column lens. The table len itself
-        // was only decremented once. But each column now has the right len after swap_remove_and_forget.
-        // The table's own len counter was decremented once by the caller (for the skip_component removal).
-        // Since all other columns also had swap_remove_and_forget, their lens are now consistent
-        // with the table's len. This is correct since all columns in the table should have the same len.
-
-        // Swap-remove entity from old archetype.
-        let old_archetype = self.archetypes.get_mut(old_archetype_id);
-        let moved_entity = old_archetype.swap_remove_entity(old_row);
-
-        if let Some(moved) = moved_entity {
-            self.entities.set_location(
-                moved,
-                EntityLocation {
-                    archetype_id: old_archetype_id,
-                    table_row: old_row,
-                },
-            );
+        // Only decrement the old table len when no component was already removed
+        // by the caller. When skip_component is Some, the caller already
+        // decremented and all per-column lens are consistent after swap_remove_and_forget.
+        if skip_component.is_none() {
+            self.table_mut(old_table_id).decrement_len();
         }
 
+        // Swap-remove entity from old archetype and update the swapped entity's location.
+        self.swap_remove_and_update_location(old_archetype_id, old_row);
+
+        // Add entity to new archetype.
         let new_archetype = self.archetypes.get_mut(new_archetype_id);
         let arch_row = new_archetype.push_entity(entity);
         debug_assert_eq!(arch_row, new_row);
 
+        // Update entity location.
         self.entities.set_location(
             entity,
             EntityLocation {
@@ -617,28 +595,7 @@ impl Default for World {
 mod tests {
     use super::*;
     use crate::query::{QueryState, With, Without};
-
-    #[derive(Debug, PartialEq, Clone)]
-    struct Position {
-        x: f32,
-        y: f32,
-    }
-    impl Component for Position {}
-
-    #[derive(Debug, PartialEq, Clone)]
-    struct Velocity {
-        dx: f32,
-        dy: f32,
-    }
-    impl Component for Velocity {}
-
-    #[derive(Debug, PartialEq)]
-    struct Health(u32);
-    impl Component for Health {}
-
-    #[derive(Debug, PartialEq)]
-    struct Marker;
-    impl Component for Marker {}
+    use crate::test_utils::{Health, Marker, Position, Velocity};
 
     #[test]
     fn test_spawn_and_get() {

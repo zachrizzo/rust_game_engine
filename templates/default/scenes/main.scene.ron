@@ -1,66 +1,168 @@
 Scene(
     entities: [
-        EntityDescriptor(
-            name: Some("Camera"),
+        (
+            name: "Camera",
             components: [
-                ComponentDescriptor(
+                (
                     type_name: "Transform",
-                    data: {
-                        "translation": [0.0, 2.0, 5.0],
-                        "rotation": [0.0, 0.0, 0.0, 1.0],
-                        "scale": [1.0, 1.0, 1.0],
-                    },
+                    data: (
+                        translation: (0.0, 2.0, 5.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
                 ),
-                ComponentDescriptor(
+                (
                     type_name: "Camera",
-                    data: {
-                        "projection": "Perspective",
-                        "is_active": true,
-                        "clear_color": [0.1, 0.1, 0.1, 1.0],
-                    },
+                    data: (
+                        projection: Perspective(fov: 0.7854, near: 0.1, far: 1000.0),
+                        is_active: true,
+                        clear_color: (0.1, 0.1, 0.1, 1.0),
+                    ),
+                    raw_ron: Some("(
+                        projection: Perspective(fov: 0.7854, near: 0.1, far: 1000.0),
+                        is_active: true,
+                        clear_color: (0.1, 0.1, 0.1, 1.0),
+                    )"),
                 ),
             ],
             children: [],
         ),
-        EntityDescriptor(
-            name: Some("DirectionalLight"),
+        (
+            name: "Directional Light",
             components: [
-                ComponentDescriptor(
+                (
                     type_name: "Transform",
-                    data: {
-                        "translation": [2.0, 4.0, 3.0],
-                        "rotation": [0.0, 0.0, 0.0, 1.0],
-                        "scale": [1.0, 1.0, 1.0],
-                    },
+                    data: (
+                        translation: (2.0, 4.0, 3.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
                 ),
-                ComponentDescriptor(
+                (
                     type_name: "DirectionalLight",
-                    data: {
-                        "color": [1.0, 1.0, 1.0],
-                        "intensity": 1.0,
-                        "shadows": true,
-                    },
+                    data: (
+                        color: (1.0, 1.0, 1.0),
+                        intensity: 1.0,
+                        shadows: true,
+                    ),
                 ),
             ],
             children: [],
         ),
-        EntityDescriptor(
-            name: Some("Cube"),
+        (
+            name: "Floor",
             components: [
-                ComponentDescriptor(
+                (
                     type_name: "Transform",
-                    data: {
-                        "translation": [0.0, 0.0, 0.0],
-                        "rotation": [0.0, 0.0, 0.0, 1.0],
-                        "scale": [1.0, 1.0, 1.0],
-                    },
+                    data: (
+                        translation: (0.0, 0.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (20.0, 0.1, 20.0),
+                    ),
                 ),
-                ComponentDescriptor(
+                (
                     type_name: "MeshRenderer",
-                    data: {
-                        "mesh": "cube",
-                        "material": None,
-                    },
+                    data: (
+                        mesh: "plane",
+                        material: None,
+                    ),
+                ),
+                (
+                    type_name: "RigidBody",
+                    data: (
+                        body_type: Fixed,
+                        mass: 0.0,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                    ),
+                    raw_ron: Some("(
+                        body_type: Fixed,
+                        mass: 0.0,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                    )"),
+                ),
+                (
+                    type_name: "Collider",
+                    data: (
+                        shape: Box(half_extents: (10.0, 0.05, 10.0)),
+                        friction: 0.5,
+                        restitution: 0.0,
+                        is_sensor: false,
+                    ),
+                    raw_ron: Some("(
+                        shape: Box(half_extents: (10.0, 0.05, 10.0)),
+                        friction: 0.5,
+                        restitution: 0.0,
+                        is_sensor: false,
+                    )"),
+                ),
+            ],
+            children: [],
+        ),
+        (
+            name: "Cube",
+            components: [
+                (
+                    type_name: "Transform",
+                    data: (
+                        translation: (0.0, 0.5, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                ),
+                (
+                    type_name: "MeshRenderer",
+                    data: (
+                        mesh: "cube",
+                        material: None,
+                    ),
+                ),
+                (
+                    type_name: "Collider",
+                    data: (
+                        shape: Box(half_extents: (0.5, 0.5, 0.5)),
+                        friction: 0.5,
+                        restitution: 0.0,
+                        is_sensor: false,
+                    ),
+                    raw_ron: Some("(
+                        shape: Box(half_extents: (0.5, 0.5, 0.5)),
+                        friction: 0.5,
+                        restitution: 0.0,
+                        is_sensor: false,
+                    )"),
+                ),
+            ],
+            children: [],
+        ),
+        (
+            name: "SpawnPoint",
+            components: [
+                (
+                    type_name: "Transform",
+                    data: (
+                        translation: (0.0, 1.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                ),
+                (
+                    type_name: "SpawnPoint",
+                    data: (
+                        is_default: true,
+                        label: "Spawn Point",
+                        player_class: "",
+                    ),
+                ),
+                (
+                    type_name: "MeshRenderer",
+                    data: (
+                        mesh: "capsule",
+                        material: None,
+                    ),
                 ),
             ],
             children: [],

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use wgpu::util::DeviceExt;
 
-use crate::mesh::{Mesh, MeshRenderer, Vertex};
+use crate::mesh::{Mesh, MeshRenderer, Vertex, builtin_mesh};
 use forge_ecs::{QueryState, World};
 use forge_render_backend::GpuContext;
 
@@ -17,6 +17,7 @@ pub struct GpuMesh {
 }
 
 /// Storage for all uploaded GPU meshes, keyed by name.
+#[derive(Default)]
 pub struct GpuMeshStorage {
     pub meshes: HashMap<String, GpuMesh>,
     pub cpu_meshes: HashMap<String, Mesh>,
@@ -24,10 +25,7 @@ pub struct GpuMeshStorage {
 
 impl GpuMeshStorage {
     pub fn new() -> Self {
-        Self {
-            meshes: HashMap::new(),
-            cpu_meshes: HashMap::new(),
-        }
+        Self::default()
     }
 }
 
@@ -68,43 +66,40 @@ pub fn upload_mesh(device: &wgpu::Device, mesh: &Mesh, label: &str) -> GpuMesh {
 fn load_mesh_asset(path: &Path) -> Option<Mesh> {
     let (document, buffers, _) = gltf::import(path).ok()?;
 
-    for mesh in document.meshes() {
-        for primitive in mesh.primitives() {
-            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    // Extract the first primitive from the first mesh in the document.
+    let primitive = document.meshes().next()?.primitives().next()?;
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
 
-            let positions: Vec<[f32; 3]> = reader.read_positions()?.collect();
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|values| values.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-            let tex_coords: Vec<[f32; 2]> = reader
-                .read_tex_coords(0)
-                .map(|values| values.into_f32().collect())
-                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+    let positions: Vec<[f32; 3]> = reader.read_positions()?.collect();
+    let normals: Vec<[f32; 3]> = reader
+        .read_normals()
+        .map(|values| values.collect())
+        .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+    let tex_coords: Vec<[f32; 2]> = reader
+        .read_tex_coords(0)
+        .map(|values| values.into_f32().collect())
+        .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
 
-            let vertices: Vec<Vertex> = positions
-                .iter()
-                .enumerate()
-                .map(|(index, position)| Vertex {
-                    position: *position,
-                    normal: normals[index],
-                    uv: tex_coords[index],
-                })
-                .collect();
+    let vertices: Vec<Vertex> = positions
+        .iter()
+        .enumerate()
+        .map(|(index, position)| Vertex {
+            position: *position,
+            normal: normals[index],
+            uv: tex_coords[index],
+        })
+        .collect();
 
-            let indices: Vec<u32> = reader
-                .read_indices()
-                .map(|values| values.into_u32().collect())
-                .unwrap_or_else(|| (0..vertices.len() as u32).collect());
+    let indices: Vec<u32> = reader
+        .read_indices()
+        .map(|values| values.into_u32().collect())
+        .unwrap_or_else(|| (0..vertices.len() as u32).collect());
 
-            return Some(Mesh { vertices, indices });
-        }
-    }
-
-    None
+    Some(Mesh { vertices, indices })
 }
 
-/// System that queries MeshRenderers and uploads missing meshes (cube/plane/sphere primitives).
+/// System that queries MeshRenderers and uploads missing meshes, including
+/// built-in primitives and glTF assets.
 pub fn mesh_upload_system(world: &mut World) {
     // Collect mesh names that need uploading.
     let mut needed: Vec<String> = Vec::new();
@@ -140,18 +135,13 @@ pub fn mesh_upload_system(world: &mut World) {
             continue;
         }
 
-        let cpu_mesh = match name.as_str() {
-            "cube" => Some(Mesh::cube()),
-            "plane" => Some(Mesh::plane(10.0)),
-            "sphere" => Some(Mesh::sphere(32, 16)),
-            _ => {
-                let path = Path::new(name);
-                match path.extension().and_then(|ext| ext.to_str()) {
-                    Some("gltf") | Some("glb") => load_mesh_asset(path),
-                    _ => None,
-                }
+        let cpu_mesh = builtin_mesh(name).or_else(|| {
+            let path = Path::new(name);
+            match path.extension().and_then(|ext| ext.to_str()) {
+                Some("gltf") | Some("glb") => load_mesh_asset(path),
+                _ => None,
             }
-        };
+        });
 
         if let Some(mesh) = cpu_mesh {
             let gpu_mesh = upload_mesh(device, &mesh, name);
@@ -160,12 +150,12 @@ pub fn mesh_upload_system(world: &mut World) {
     }
 
     // Insert new meshes into storage.
-    if !new_meshes.is_empty() {
-        if let Some(storage) = world.resource_mut::<GpuMeshStorage>() {
-            for (name, gpu_mesh, cpu_mesh) in new_meshes {
-                storage.meshes.insert(name.clone(), gpu_mesh);
-                storage.cpu_meshes.insert(name, cpu_mesh);
-            }
+    if !new_meshes.is_empty()
+        && let Some(storage) = world.resource_mut::<GpuMeshStorage>()
+    {
+        for (name, gpu_mesh, cpu_mesh) in new_meshes {
+            storage.meshes.insert(name.clone(), gpu_mesh);
+            storage.cpu_meshes.insert(name, cpu_mesh);
         }
     }
 }

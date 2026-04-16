@@ -3,10 +3,8 @@ use std::collections::{HashSet, VecDeque};
 
 use glam::IVec3;
 
-use super::{Voxel, VoxelMaterialId};
-
-// ── Chunk size constant (must match config::CHUNK_WORLD_SPAN at default voxel scale) ──
-const CHUNK_SIZE: i32 = 16;
+use super::{Voxel, VoxelMaterialId, world_to_chunk_local};
+use super::config::CHUNK_WORLD_SPAN;
 
 // ── C1: Data types and configuration ──────────────────────────────────────────
 
@@ -46,88 +44,52 @@ impl Default for VoxelPhysicsConfig {
     }
 }
 
+impl VoxelPhysicsProperties {
+    /// Solid block affected by gravity with the given stability.
+    const fn gravity(stability: u8) -> Self {
+        Self {
+            affected_by_gravity: true,
+            stability,
+            is_anchor: false,
+            flows: false,
+        }
+    }
+
+    /// Non-gravity fluid (water, lava).
+    const fn fluid() -> Self {
+        Self {
+            affected_by_gravity: false,
+            stability: 0,
+            is_anchor: false,
+            flows: true,
+        }
+    }
+
+    /// Weightless, non-flowing (air).
+    const fn inert() -> Self {
+        Self {
+            affected_by_gravity: false,
+            stability: 0,
+            is_anchor: false,
+            flows: false,
+        }
+    }
+}
+
 /// Return default physics properties for a given material id.
 pub fn default_physics_for(mat: VoxelMaterialId) -> VoxelPhysicsProperties {
     match mat {
-        VoxelMaterialId::AIR => VoxelPhysicsProperties {
-            affected_by_gravity: false,
-            stability: 0,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::STONE => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 3,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::DIRT => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 1,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::GRASS => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 1,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::SAND => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 0,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::WATER => VoxelPhysicsProperties {
-            affected_by_gravity: false,
-            stability: 0,
-            is_anchor: false,
-            flows: true,
-        },
-        VoxelMaterialId::IRON_ORE => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 3,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::GOLD_ORE => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 3,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::DIAMOND => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 4,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::WOOD => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 2,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::LEAVES => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 0,
-            is_anchor: false,
-            flows: false,
-        },
-        VoxelMaterialId::LAVA => VoxelPhysicsProperties {
-            affected_by_gravity: false,
-            stability: 0,
-            is_anchor: false,
-            flows: true,
-        },
+        VoxelMaterialId::AIR => VoxelPhysicsProperties::inert(),
+        VoxelMaterialId::STONE | VoxelMaterialId::IRON_ORE | VoxelMaterialId::GOLD_ORE => {
+            VoxelPhysicsProperties::gravity(3)
+        }
+        VoxelMaterialId::DIRT | VoxelMaterialId::GRASS => VoxelPhysicsProperties::gravity(1),
+        VoxelMaterialId::SAND | VoxelMaterialId::LEAVES => VoxelPhysicsProperties::gravity(0),
+        VoxelMaterialId::WATER | VoxelMaterialId::LAVA => VoxelPhysicsProperties::fluid(),
+        VoxelMaterialId::DIAMOND => VoxelPhysicsProperties::gravity(4),
+        VoxelMaterialId::WOOD => VoxelPhysicsProperties::gravity(2),
         // Unknown materials: treat as gravity-affected with stability 1
-        _ => VoxelPhysicsProperties {
-            affected_by_gravity: true,
-            stability: 1,
-            is_anchor: false,
-            flows: false,
-        },
+        _ => VoxelPhysicsProperties::gravity(1),
     }
 }
 
@@ -374,10 +336,11 @@ fn face_adjacent_6(pos: IVec3) -> [IVec3; 6] {
 
 /// Convert a world-space voxel position to a chunk coordinate using integer floor division.
 fn world_pos_to_chunk(pos: IVec3) -> IVec3 {
+    let chunk_size = CHUNK_WORLD_SPAN as i32;
     IVec3::new(
-        pos.x.div_euclid(CHUNK_SIZE),
-        pos.y.div_euclid(CHUNK_SIZE),
-        pos.z.div_euclid(CHUNK_SIZE),
+        world_to_chunk_local(pos.x, chunk_size).0,
+        world_to_chunk_local(pos.y, chunk_size).0,
+        world_to_chunk_local(pos.z, chunk_size).0,
     )
 }
 

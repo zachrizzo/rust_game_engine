@@ -18,6 +18,13 @@ impl ForgeServer {
     pub fn new(bridge: Arc<McpBridge>) -> Self {
         Self {
             bridge,
+            tools: tools::stable_tools(),
+        }
+    }
+
+    pub fn new_with_all_tools(bridge: Arc<McpBridge>) -> Self {
+        Self {
+            bridge,
             tools: tools::all_tools(),
         }
     }
@@ -28,8 +35,8 @@ impl ForgeServer {
             name: "forge-engine".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             description: "Forge Engine MCP server. Use the forge_* tools to interact with the \
-                running game engine — load scenes, spawn entities, modify components, \
-                run scripts, and more."
+                running game engine — load scenes, inspect entities, edit common components, \
+                control play state, and read diagnostics."
                 .to_string(),
         }
     }
@@ -90,12 +97,21 @@ mod tests {
         let (bridge, _engine) = crate::bridge::create_bridge();
         let server = ForgeServer::new(Arc::new(bridge));
         let tools = server.list_tools_info();
-        assert!(tools.len() >= 17);
+        assert!(tools.len() >= 12);
         for tool in &tools {
             assert!(tool.get("name").is_some());
             assert!(tool.get("description").is_some());
             assert!(tool.get("inputSchema").is_some());
         }
+    }
+
+    #[test]
+    fn test_new_with_all_tools_exposes_more_than_stable_subset() {
+        let (bridge, _engine) = crate::bridge::create_bridge();
+        let stable = ForgeServer::new(Arc::new(bridge));
+        let (bridge, _engine) = crate::bridge::create_bridge();
+        let full = ForgeServer::new_with_all_tools(Arc::new(bridge));
+        assert!(full.list_tools_info().len() > stable.list_tools_info().len());
     }
 
     #[test]

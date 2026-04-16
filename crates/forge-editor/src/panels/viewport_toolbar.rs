@@ -5,7 +5,7 @@
 
 use crate::play_mode::PlayMode;
 use crate::theme::{
-    ACCENT, BG_TOOLBAR, BORDER, CARD_RADIUS, CORNER_RADIUS, STATUS_ERROR, STATUS_SUCCESS,
+    ACCENT, BG_TOOLBAR, BORDER, STATUS_ERROR, STATUS_SUCCESS,
     TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_HEIGHT,
 };
 use forge_renderer::GizmoMode;
@@ -93,7 +93,7 @@ impl ViewportToolbar {
 
         // -- Paint background & border -------------------------------------
         let painter = ui.painter();
-        let rounding = egui::CornerRadius::same(CARD_RADIUS as u8);
+        let rounding = crate::theme::CARD_ROUNDING;
         painter.rect_filled(toolbar_rect, rounding, BG_TOOLBAR);
         painter.rect_stroke(
             toolbar_rect,
@@ -117,15 +117,17 @@ impl ViewportToolbar {
 
         // -- Local / World toggle ------------------------------------------
         let space_label = if self.local_space { "Local" } else { "World" };
-        let space_btn = egui::Button::new(
-            egui::RichText::new(space_label)
-                .color(TEXT_PRIMARY)
-                .small(),
-        )
-        .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-        .min_size(egui::vec2(48.0, 24.0));
+        let space_btn = crate::theme::toolbar_button(
+            egui::RichText::new(space_label).color(TEXT_PRIMARY).small(),
+            egui::Color32::TRANSPARENT,
+            egui::vec2(48.0, 24.0),
+        );
 
-        if child_ui.add(space_btn).on_hover_text("Toggle Local / World space").clicked() {
+        if child_ui
+            .add(space_btn)
+            .on_hover_text("Toggle Local / World space")
+            .clicked()
+        {
             self.local_space = !self.local_space;
         }
 
@@ -140,30 +142,10 @@ impl ViewportToolbar {
 
         // -- Right group: viewport toggles (push to right) ----------------
         child_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Grid toggle
-            let grid_label = if self.show_grid { "Grid" } else { "Grid" };
-            let grid_color = if self.show_grid { TEXT_PRIMARY } else { TEXT_SECONDARY };
-            let grid_fill = if self.show_grid { ACCENT } else { egui::Color32::TRANSPARENT };
-            let grid_btn = egui::Button::new(
-                egui::RichText::new(grid_label).color(grid_color).small(),
-            )
-            .fill(grid_fill)
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(36.0, 24.0));
-            if ui.add(grid_btn).on_hover_text("Toggle grid (G)").clicked() {
+            if toggle_button(ui, "Grid", self.show_grid, 36.0, "Toggle grid (G)") {
                 self.show_grid = !self.show_grid;
             }
-
-            // Gizmo toggle
-            let giz_color = if self.show_gizmos { TEXT_PRIMARY } else { TEXT_SECONDARY };
-            let giz_fill = if self.show_gizmos { ACCENT } else { egui::Color32::TRANSPARENT };
-            let giz_btn = egui::Button::new(
-                egui::RichText::new("Giz").color(giz_color).small(),
-            )
-            .fill(giz_fill)
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(32.0, 24.0));
-            if ui.add(giz_btn).on_hover_text("Toggle gizmos").clicked() {
+            if toggle_button(ui, "Giz", self.show_gizmos, 32.0, "Toggle gizmos") {
                 self.show_gizmos = !self.show_gizmos;
             }
         });
@@ -182,22 +164,16 @@ impl ViewportToolbar {
 
         for (mode, label, tooltip) in &tools {
             let is_active = self.gizmo_mode == *mode;
-
             let fill = if is_active {
                 ACCENT
             } else {
                 egui::Color32::TRANSPARENT
             };
-
-            let btn = egui::Button::new(
-                egui::RichText::new(*label)
-                    .color(TEXT_PRIMARY)
-                    .strong(),
-            )
-            .fill(fill)
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(28.0, 24.0));
-
+            let btn = crate::theme::toolbar_button(
+                egui::RichText::new(*label).color(TEXT_PRIMARY).strong(),
+                fill,
+                egui::vec2(28.0, 24.0),
+            );
             if ui.add(btn).on_hover_text(*tooltip).clicked() {
                 self.gizmo_mode = *mode;
             }
@@ -214,46 +190,61 @@ impl ViewportToolbar {
         let is_paused = play_mode == PlayMode::Paused;
 
         if !is_playing {
-            // -- Play button (green) ---------------------------------------
-            let play_btn = egui::Button::new(
-                egui::RichText::new("Play")
-                    .color(STATUS_SUCCESS)
-                    .strong(),
-            )
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(52.0, 24.0));
-
+            let play_btn = crate::theme::toolbar_button(
+                egui::RichText::new("Play").color(STATUS_SUCCESS).strong(),
+                egui::Color32::TRANSPARENT,
+                egui::vec2(52.0, 24.0),
+            );
             if ui.add(play_btn).clicked() {
                 actions.play_requested = Some(true);
             }
         } else {
-            // -- Stop button (red) -----------------------------------------
-            let stop_btn = egui::Button::new(
-                egui::RichText::new("Stop")
-                    .color(STATUS_ERROR)
-                    .strong(),
-            )
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(52.0, 24.0));
-
+            let stop_btn = crate::theme::toolbar_button(
+                egui::RichText::new("Stop").color(STATUS_ERROR).strong(),
+                egui::Color32::TRANSPARENT,
+                egui::vec2(52.0, 24.0),
+            );
             if ui.add(stop_btn).clicked() {
                 actions.play_requested = Some(false);
             }
 
-            // -- Pause / Resume button -------------------------------------
             let pause_label = if is_paused { "Resume" } else { "Pause" };
-            let pause_btn = egui::Button::new(
-                egui::RichText::new(pause_label)
-                    .color(TEXT_PRIMARY),
-            )
-            .corner_radius(egui::CornerRadius::same(CORNER_RADIUS as u8))
-            .min_size(egui::vec2(58.0, 24.0));
-
+            let pause_btn = crate::theme::toolbar_button(
+                egui::RichText::new(pause_label).color(TEXT_PRIMARY),
+                egui::Color32::TRANSPARENT,
+                egui::vec2(58.0, 24.0),
+            );
             if ui.add(pause_btn).clicked() {
                 actions.pause_requested = true;
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Render a small toggle button that highlights when `active`. Returns `true` if clicked.
+fn toggle_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    min_width: f32,
+    tooltip: &str,
+) -> bool {
+    let color = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let fill = if active {
+        ACCENT
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let btn = crate::theme::toolbar_button(
+        egui::RichText::new(label).color(color).small(),
+        fill,
+        egui::vec2(min_width, 24.0),
+    );
+    ui.add(btn).on_hover_text(tooltip).clicked()
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,11 @@
+use forge_core::{ForgeError, ForgeResult};
 use forge_renderer::mesh::{Mesh, Vertex};
 
 /// Load a .glb or .gltf file and extract the first mesh.
-pub fn load_gltf(path: &std::path::Path) -> Result<Mesh, Box<dyn std::error::Error>> {
-    let (document, buffers, _) = gltf::import(path)?;
+pub fn load_gltf(path: &std::path::Path) -> ForgeResult<Mesh> {
+    let path_str = path.display().to_string();
+    let (document, buffers, _) =
+        gltf::import(path).map_err(|e| ForgeError::asset_load_failed(&path_str, e))?;
 
     for mesh in document.meshes() {
         for primitive in mesh.primitives() {
@@ -10,7 +13,7 @@ pub fn load_gltf(path: &std::path::Path) -> Result<Mesh, Box<dyn std::error::Err
 
             let positions: Vec<[f32; 3]> = reader
                 .read_positions()
-                .ok_or("No position data in mesh")?
+                .ok_or_else(|| ForgeError::asset_load_failed(&path_str, MissingPositionData))?
                 .collect();
             let normals: Vec<[f32; 3]> = reader
                 .read_normals()
@@ -40,8 +43,28 @@ pub fn load_gltf(path: &std::path::Path) -> Result<Mesh, Box<dyn std::error::Err
         }
     }
 
-    Err("No meshes found in glTF file".into())
+    Err(ForgeError::asset_load_failed(&path_str, NoMeshesFound))
 }
+
+/// Sentinel error for missing position data in a glTF primitive.
+#[derive(Debug)]
+struct MissingPositionData;
+impl std::fmt::Display for MissingPositionData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No position data in mesh")
+    }
+}
+impl std::error::Error for MissingPositionData {}
+
+/// Sentinel error for glTF files containing no meshes.
+#[derive(Debug)]
+struct NoMeshesFound;
+impl std::fmt::Display for NoMeshesFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No meshes found in glTF file")
+    }
+}
+impl std::error::Error for NoMeshesFound {}
 
 #[cfg(test)]
 mod tests {

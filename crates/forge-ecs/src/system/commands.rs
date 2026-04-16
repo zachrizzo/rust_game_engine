@@ -139,10 +139,7 @@ impl<F: FnOnce(&mut World) + Send + Sync + 'static> Command for ClosureCommand<F
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[derive(Debug, PartialEq)]
-    struct Name(String);
-    impl crate::component::Component for Name {}
+    use crate::test_utils::Name;
 
     #[test]
     fn test_commands_spawn_and_apply() {

@@ -17,6 +17,22 @@ pub enum RigidBodyType {
     KinematicVelocityBased,
 }
 
+impl RigidBodyType {
+    /// Convert this body type to the corresponding Rapier `RigidBodyBuilder`.
+    pub(crate) fn to_rapier_builder(self) -> rapier3d::prelude::RigidBodyBuilder {
+        match self {
+            Self::Dynamic => rapier3d::prelude::RigidBodyBuilder::dynamic(),
+            Self::Fixed => rapier3d::prelude::RigidBodyBuilder::fixed(),
+            Self::KinematicPositionBased => {
+                rapier3d::prelude::RigidBodyBuilder::kinematic_position_based()
+            }
+            Self::KinematicVelocityBased => {
+                rapier3d::prelude::RigidBodyBuilder::kinematic_velocity_based()
+            }
+        }
+    }
+}
+
 impl Default for RigidBodyType {
     fn default() -> Self {
         Self::Dynamic
@@ -56,6 +72,26 @@ pub enum ColliderShape {
     Cylinder { half_height: f32, radius: f32 },
 }
 
+impl ColliderShape {
+    /// Convert this shape to the corresponding Rapier `SharedShape`.
+    pub(crate) fn to_shared_shape(&self) -> rapier3d::prelude::SharedShape {
+        match self {
+            Self::Ball { radius } => rapier3d::prelude::SharedShape::ball(*radius),
+            Self::Box { half_extents } => {
+                rapier3d::prelude::SharedShape::cuboid(half_extents.x, half_extents.y, half_extents.z)
+            }
+            Self::Capsule {
+                half_height,
+                radius,
+            } => rapier3d::prelude::SharedShape::capsule_y(*half_height, *radius),
+            Self::Cylinder {
+                half_height,
+                radius,
+            } => rapier3d::prelude::SharedShape::cylinder(*half_height, *radius),
+        }
+    }
+}
+
 impl Default for ColliderShape {
     fn default() -> Self {
         Self::Ball { radius: 0.5 }
@@ -71,6 +107,18 @@ pub struct Collider {
     pub is_sensor: bool,
 }
 
+impl Collider {
+    /// Build a Rapier `Collider` from this component's shape, friction,
+    /// restitution, and sensor settings.
+    pub(crate) fn to_rapier_collider(&self) -> rapier3d::geometry::Collider {
+        rapier3d::prelude::ColliderBuilder::new(self.shape.to_shared_shape())
+            .friction(self.friction)
+            .restitution(self.restitution)
+            .sensor(self.is_sensor)
+            .build()
+    }
+}
+
 impl Default for Collider {
     fn default() -> Self {
         Self {
@@ -78,6 +126,19 @@ impl Default for Collider {
             friction: 0.5,
             restitution: 0.0,
             is_sensor: false,
+        }
+    }
+}
+
+impl Collider {
+    /// A unit-radius ball collider with default friction/restitution.
+    ///
+    /// Useful as a lightweight test collider.
+    #[cfg(test)]
+    pub(crate) fn unit_ball() -> Self {
+        Self {
+            shape: ColliderShape::Ball { radius: 1.0 },
+            ..Default::default()
         }
     }
 }
@@ -100,43 +161,107 @@ impl Default for Velocity {
     }
 }
 
+impl Velocity {
+    /// Create a velocity with the given linear component and zero angular velocity.
+    ///
+    /// Shorthand for `Velocity { linear, angular: Vec3::ZERO }`.
+    pub fn from_linear(linear: Vec3) -> Self {
+        Self {
+            linear,
+            angular: Vec3::ZERO,
+        }
+    }
+}
+
 impl Component for Velocity {}
 
-/// An external force and torque applied to a rigid body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExternalForce {
-    pub force: Vec3,
-    pub torque: Vec3,
+/// DRY FIX #6: Generates a dual-Vec3 physics component (primary + secondary
+/// vector fields) with shared `is_non_zero()` and `clear()` methods.
+///
+/// Both `ExternalForce` and `ExternalImpulse` follow the same structure:
+/// two `Vec3` fields, a zero-check method, and a clear method. This macro
+/// eliminates the duplicated struct shape, Default impl, and helper methods.
+macro_rules! impl_dual_vec3_component {
+    (
+        $(#[doc = $doc:expr])*
+        $name:ident {
+            $(#[doc = $primary_doc:expr])*
+            primary: $primary:ident,
+            $(#[doc = $secondary_doc:expr])*
+            secondary: $secondary:ident,
+        }
+    ) => {
+        $(#[doc = $doc])*
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub struct $name {
+            $(#[doc = $primary_doc])*
+            pub $primary: Vec3,
+            $(#[doc = $secondary_doc])*
+            pub $secondary: Vec3,
+        }
+
+        impl $name {
+            /// Returns `true` if either vector is non-zero.
+            pub fn is_non_zero(&self) -> bool {
+                self.$primary != Vec3::ZERO || self.$secondary != Vec3::ZERO
+            }
+
+            /// Reset both vectors to zero.
+            pub fn clear(&mut self) {
+                self.$primary = Vec3::ZERO;
+                self.$secondary = Vec3::ZERO;
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self {
+                    $primary: Vec3::ZERO,
+                    $secondary: Vec3::ZERO,
+                }
+            }
+        }
+
+        impl Component for $name {}
+    };
 }
 
-impl Default for ExternalForce {
-    fn default() -> Self {
-        Self {
-            force: Vec3::ZERO,
-            torque: Vec3::ZERO,
-        }
+impl_dual_vec3_component! {
+    /// An external force and torque applied to a rigid body.
+    ExternalForce {
+        /// Linear force vector.
+        primary: force,
+        /// Torque vector.
+        secondary: torque,
     }
 }
 
-impl Component for ExternalForce {}
-
-/// An external impulse and torque impulse applied to a rigid body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExternalImpulse {
-    pub impulse: Vec3,
-    pub torque_impulse: Vec3,
-}
-
-impl Default for ExternalImpulse {
-    fn default() -> Self {
-        Self {
-            impulse: Vec3::ZERO,
-            torque_impulse: Vec3::ZERO,
-        }
+impl ExternalForce {
+    /// Backwards-compatible alias for `is_non_zero()`.
+    pub fn has_force(&self) -> bool {
+        self.is_non_zero()
     }
 }
 
-impl Component for ExternalImpulse {}
+impl_dual_vec3_component! {
+    /// An external impulse and torque impulse applied to a rigid body.
+    ///
+    /// Impulses are one-shot: they should be cleared after being applied
+    /// to the physics simulation each tick.
+    ExternalImpulse {
+        /// Linear impulse vector.
+        primary: impulse,
+        /// Torque impulse vector.
+        secondary: torque_impulse,
+    }
+}
+
+impl ExternalImpulse {
+    /// Backwards-compatible alias for `is_non_zero()`.
+    pub fn has_impulse(&self) -> bool {
+        self.is_non_zero()
+    }
+}
 
 #[cfg(test)]
 mod tests {

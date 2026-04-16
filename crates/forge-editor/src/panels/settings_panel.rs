@@ -1,19 +1,23 @@
 //! Settings panel — rendering, environment, and game mode settings.
 
-use crate::theme;
-use forge_physics::{
-    character_controller::CameraMode, GameModeConfig, PlayerClass, SpawnBehavior,
+use crate::panels::helpers::{
+    apply_deferred_delete, checkbox_with_options, labeled_color_row, labeled_drag_row,
+    labeled_slider_row, selectable_enum_combo, themed_collapsing_header,
 };
+use crate::theme;
+use forge_physics::{GameModeConfig, PlayerClass, SpawnBehavior, character_controller::CameraMode};
 use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
 use forge_renderer::{
     RendererDebugView, RendererSettings, ShadowConfig as RendererShadowConfig,
     ShadowQuality as RendererShadowQuality, TracingBackend,
 };
+use tracing::warn;
 
 /// Shadow filtering quality preset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShadowQuality {
     Hard = 0,
+    #[default]
     Pcf = 1,
     Pcss = 2,
 }
@@ -37,8 +41,9 @@ impl ShadowQuality {
 }
 
 /// Tone-mapping operator selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TonemapOperator {
+    #[default]
     Aces = 0,
     Reinhard = 1,
     AgX = 2,
@@ -66,10 +71,11 @@ impl TonemapOperator {
 }
 
 /// GI mode selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GiMode {
     ScreenOnly = 0,
     Software = 1,
+    #[default]
     Hybrid = 2,
     Hardware = 3,
 }
@@ -95,8 +101,9 @@ impl GiMode {
 }
 
 /// Debug view mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DebugViewMode {
+    #[default]
     None,
     GBufferAlbedo,
     GBufferNormal,
@@ -147,7 +154,7 @@ impl DebugViewMode {
 /// Settings panel state — shown when Settings mode is active.
 pub struct SettingsPanel {
     // ── Rendering settings ──────────────────────────────────────────
-    pub shadow_quality: u32,
+    pub shadow_quality: ShadowQuality,
     pub pcss_light_size: f32,
     pub taa_enabled: bool,
     pub gtao_enabled: bool,
@@ -160,9 +167,9 @@ pub struct SettingsPanel {
     pub bloom_intensity: f32,
     pub volumetric_fog_enabled: bool,
     pub volumetric_fog_density: f32,
-    pub tonemap_operator: u32,
-    pub gi_mode: u32,
-    pub debug_view: u32,
+    pub tonemap_operator: TonemapOperator,
+    pub gi_mode: GiMode,
+    pub debug_view: DebugViewMode,
     pub ibl_enabled: bool,
 
     // ── Environment settings ────────────────────────────────────────
@@ -177,21 +184,14 @@ pub struct SettingsPanel {
     pub ambient_intensity: f32,
 
     // ── Game mode settings ──────────────────────────────────────────
-    pub gravity: [f32; 3],
-    pub spawn_behavior: u32,
-    pub cursor_lock_on_play: bool,
-    pub show_crosshair: bool,
-
-    // ── Player Class settings ────────────────────────────────────
-    pub player_classes: Vec<PlayerClass>,
-    pub default_player_class: usize,
+    pub game_mode: GameModeConfig,
 }
 
 impl Default for SettingsPanel {
     fn default() -> Self {
         Self {
             // Rendering defaults
-            shadow_quality: 1, // PCF
+            shadow_quality: ShadowQuality::default(),
             pcss_light_size: 0.02,
             taa_enabled: false,
             gtao_enabled: false,
@@ -204,9 +204,9 @@ impl Default for SettingsPanel {
             bloom_intensity: 0.04,
             volumetric_fog_enabled: false,
             volumetric_fog_density: 0.02,
-            tonemap_operator: 0, // ACES
-            gi_mode: 2,          // Hybrid
-            debug_view: 0,       // None
+            tonemap_operator: TonemapOperator::default(),
+            gi_mode: GiMode::default(),
+            debug_view: DebugViewMode::default(),
             ibl_enabled: false,
 
             // Environment defaults
@@ -221,14 +221,7 @@ impl Default for SettingsPanel {
             ambient_intensity: 0.35,
 
             // Game mode defaults
-            gravity: [0.0, -9.81, 0.0],
-            spawn_behavior: 0, // Auto
-            cursor_lock_on_play: true,
-            show_crosshair: true,
-
-            // Player Class defaults
-            player_classes: vec![PlayerClass::default()],
-            default_player_class: 0,
+            game_mode: GameModeConfig::default(),
         }
     }
 }
@@ -249,9 +242,9 @@ impl SettingsPanel {
     ) {
         // Shadow quality
         self.shadow_quality = match shadow.quality {
-            RendererShadowQuality::Hard => 0,
-            RendererShadowQuality::PCF => 1,
-            RendererShadowQuality::PCSS => 2,
+            RendererShadowQuality::Hard => ShadowQuality::Hard,
+            RendererShadowQuality::PCF => ShadowQuality::Pcf,
+            RendererShadowQuality::PCSS => ShadowQuality::Pcss,
         };
         self.pcss_light_size = shadow.light_size;
 
@@ -271,10 +264,10 @@ impl SettingsPanel {
         self.volumetric_fog_density = post_process.volumetric_fog.density;
         self.ibl_enabled = post_process.ibl.enabled;
         self.tonemap_operator = match post_process.tonemap.operator {
-            RendererToneMapOperator::AcesFilmic => 0,
-            RendererToneMapOperator::Reinhard => 1,
-            RendererToneMapOperator::AgX => 2,
-            RendererToneMapOperator::None => 3,
+            RendererToneMapOperator::AcesFilmic => TonemapOperator::Aces,
+            RendererToneMapOperator::Reinhard => TonemapOperator::Reinhard,
+            RendererToneMapOperator::AgX => TonemapOperator::AgX,
+            RendererToneMapOperator::None => TonemapOperator::None,
         };
 
         // GI mode — derived from tracing backends
@@ -282,14 +275,14 @@ impl SettingsPanel {
             renderer_settings.global_illumination.tracing_backend,
             renderer_settings.reflections.tracing_backend,
         ) {
-            (TracingBackend::ScreenOnly, TracingBackend::ScreenOnly) => 0,
-            (TracingBackend::Software, TracingBackend::Software) => 1,
-            (TracingBackend::Hardware, TracingBackend::Hardware) => 3,
-            _ => 2, // Hybrid
+            (TracingBackend::ScreenOnly, TracingBackend::ScreenOnly) => GiMode::ScreenOnly,
+            (TracingBackend::Software, TracingBackend::Software) => GiMode::Software,
+            (TracingBackend::Hardware, TracingBackend::Hardware) => GiMode::Hardware,
+            _ => GiMode::Hybrid,
         };
 
         // Debug view
-        self.debug_view = renderer_debug_view_to_index(renderer_settings.debug_view);
+        self.debug_view = renderer_settings.debug_view.into();
     }
 
     /// Write panel state TO world resources (called each frame after UI changes).
@@ -301,9 +294,9 @@ impl SettingsPanel {
     ) {
         // Shadow quality
         shadow.quality = match self.shadow_quality {
-            0 => RendererShadowQuality::Hard,
-            2 => RendererShadowQuality::PCSS,
-            _ => RendererShadowQuality::PCF,
+            ShadowQuality::Hard => RendererShadowQuality::Hard,
+            ShadowQuality::Pcf => RendererShadowQuality::PCF,
+            ShadowQuality::Pcss => RendererShadowQuality::PCSS,
         };
         shadow.light_size = self.pcss_light_size;
 
@@ -326,56 +319,34 @@ impl SettingsPanel {
         post_process.volumetric_fog.density = self.volumetric_fog_density;
         post_process.ibl.enabled = self.ibl_enabled;
         post_process.tonemap.operator = match self.tonemap_operator {
-            0 => RendererToneMapOperator::AcesFilmic,
-            1 => RendererToneMapOperator::Reinhard,
-            2 => RendererToneMapOperator::AgX,
-            _ => RendererToneMapOperator::None,
+            TonemapOperator::Aces => RendererToneMapOperator::AcesFilmic,
+            TonemapOperator::Reinhard => RendererToneMapOperator::Reinhard,
+            TonemapOperator::AgX => RendererToneMapOperator::AgX,
+            TonemapOperator::None => RendererToneMapOperator::None,
         };
 
         // GI mode → tracing backends
         let backend = match self.gi_mode {
-            0 => TracingBackend::ScreenOnly,
-            1 => TracingBackend::Software,
-            3 => TracingBackend::Hardware,
-            _ => TracingBackend::Hybrid,
+            GiMode::ScreenOnly => TracingBackend::ScreenOnly,
+            GiMode::Software => TracingBackend::Software,
+            GiMode::Hybrid => TracingBackend::Hybrid,
+            GiMode::Hardware => TracingBackend::Hardware,
         };
         renderer_settings.global_illumination.tracing_backend = backend;
         renderer_settings.reflections.tracing_backend = backend;
 
         // Debug view
-        renderer_settings.debug_view = renderer_debug_view_from_index(self.debug_view);
+        renderer_settings.debug_view = self.debug_view.into();
     }
 
     /// Build a `GameModeConfig` from the current panel state.
     pub fn game_mode_config(&self) -> GameModeConfig {
-        GameModeConfig {
-            gravity: glam::Vec3::new(self.gravity[0], self.gravity[1], self.gravity[2]),
-            spawn_behavior: match self.spawn_behavior {
-                1 => SpawnBehavior::AtEditorCamera,
-                2 => SpawnBehavior::AtSpawnPoint,
-                3 => SpawnBehavior::AtOrigin,
-                _ => SpawnBehavior::Auto,
-            },
-            cursor_lock_on_play: self.cursor_lock_on_play,
-            show_crosshair: self.show_crosshair,
-            player_classes: self.player_classes.clone(),
-            default_player_class: self.default_player_class,
-        }
+        self.game_mode.clone()
     }
 
     /// Update panel state from an existing `GameModeConfig`.
     pub fn sync_from_game_mode_config(&mut self, config: &GameModeConfig) {
-        self.gravity = [config.gravity.x, config.gravity.y, config.gravity.z];
-        self.spawn_behavior = match config.spawn_behavior {
-            SpawnBehavior::Auto => 0,
-            SpawnBehavior::AtEditorCamera => 1,
-            SpawnBehavior::AtSpawnPoint => 2,
-            SpawnBehavior::AtOrigin => 3,
-        };
-        self.cursor_lock_on_play = config.cursor_lock_on_play;
-        self.show_crosshair = config.show_crosshair;
-        self.player_classes = config.player_classes.clone();
-        self.default_player_class = config.default_player_class;
+        self.game_mode = config.clone();
     }
 
     /// Render the settings panel UI.
@@ -392,318 +363,254 @@ impl SettingsPanel {
     // ── Rendering ───────────────────────────────────────────────────
 
     fn rendering_section(&mut self, ui: &mut egui::Ui) {
-        let header = egui::CollapsingHeader::new(
-            egui::RichText::new("Rendering").color(theme::TEXT_PRIMARY),
-        )
-        .default_open(true);
+        themed_collapsing_header("Rendering")
+            .default_open(true)
+            .show(ui, |ui| {
+                // Shadow Quality
+                selectable_enum_combo(
+                    ui,
+                    "Shadow Quality",
+                    "settings_shadow_quality",
+                    &mut self.shadow_quality,
+                    &[
+                        (ShadowQuality::Hard, "Hard"),
+                        (ShadowQuality::Pcf, "PCF"),
+                        (ShadowQuality::Pcss, "PCSS"),
+                    ],
+                );
 
-        header.show(ui, |ui| {
-            // Shadow Quality
-            let sq = ShadowQuality::from_index(self.shadow_quality);
-            ui.horizontal(|ui| {
-                ui.label("Shadow Quality");
-                egui::ComboBox::from_id_salt("settings_shadow_quality")
-                    .selected_text(sq.label())
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(self.shadow_quality == 0, ShadowQuality::Hard.label())
-                            .clicked()
-                        {
-                            self.shadow_quality = 0;
-                        }
-                        if ui
-                            .selectable_label(self.shadow_quality == 1, ShadowQuality::Pcf.label())
-                            .clicked()
-                        {
-                            self.shadow_quality = 1;
-                        }
-                        if ui
-                            .selectable_label(self.shadow_quality == 2, ShadowQuality::Pcss.label())
-                            .clicked()
-                        {
-                            self.shadow_quality = 2;
-                        }
-                    });
-            });
-
-            // PCSS Light Size (only when PCSS is selected)
-            if self.shadow_quality == 2 {
-                ui.horizontal(|ui| {
-                    ui.label("PCSS Light Size");
-                    ui.add(
-                        egui::Slider::new(&mut self.pcss_light_size, 0.001..=0.1).logarithmic(true),
+                // PCSS Light Size (only when PCSS is selected)
+                if self.shadow_quality == ShadowQuality::Pcss {
+                    labeled_slider_row(
+                        ui,
+                        "PCSS Light Size",
+                        egui::Slider::new(&mut self.pcss_light_size, 0.001..=0.1)
+                            .logarithmic(true),
                     );
-                });
-            }
+                }
 
-            ui.separator();
+                ui.separator();
 
-            // TAA
-            ui.checkbox(&mut self.taa_enabled, "Temporal Anti-Aliasing");
+                // TAA
+                ui.checkbox(&mut self.taa_enabled, "Temporal Anti-Aliasing");
 
-            ui.separator();
+                ui.separator();
 
-            // GTAO
-            ui.checkbox(&mut self.gtao_enabled, "Ambient Occlusion (GTAO)");
-            if self.gtao_enabled {
-                ui.indent("settings_gtao_opts", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Radius");
-                        ui.add(egui::Slider::new(&mut self.gtao_radius, 0.1..=5.0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Intensity");
-                        ui.add(egui::Slider::new(&mut self.gtao_intensity, 0.0..=3.0));
-                    });
-                });
-            }
+                // GTAO
+                checkbox_with_options(
+                    ui,
+                    "Ambient Occlusion (GTAO)",
+                    "settings_gtao_opts",
+                    &mut self.gtao_enabled,
+                    |ui| {
+                        labeled_slider_row(
+                            ui,
+                            "Radius",
+                            egui::Slider::new(&mut self.gtao_radius, 0.1..=5.0),
+                        );
+                        labeled_slider_row(
+                            ui,
+                            "Intensity",
+                            egui::Slider::new(&mut self.gtao_intensity, 0.0..=3.0),
+                        );
+                    },
+                );
 
-            ui.separator();
+                ui.separator();
 
-            // SSR
-            ui.checkbox(&mut self.ssr_enabled, "Screen-Space Reflections");
-            if self.ssr_enabled {
-                ui.indent("settings_ssr_opts", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Max Steps");
-                        ui.add(egui::Slider::new(&mut self.ssr_max_steps, 8..=256));
-                    });
-                });
-            }
+                // SSR
+                checkbox_with_options(
+                    ui,
+                    "Screen-Space Reflections",
+                    "settings_ssr_opts",
+                    &mut self.ssr_enabled,
+                    |ui| {
+                        labeled_slider_row(
+                            ui,
+                            "Max Steps",
+                            egui::Slider::new(&mut self.ssr_max_steps, 8..=256),
+                        );
+                    },
+                );
 
-            ui.separator();
+                ui.separator();
 
-            // Bloom
-            ui.checkbox(&mut self.bloom_enabled, "Bloom");
-            if self.bloom_enabled {
-                ui.indent("settings_bloom_opts", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Threshold");
-                        ui.add(egui::Slider::new(&mut self.bloom_threshold, 0.0..=5.0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Intensity");
-                        ui.add(egui::Slider::new(&mut self.bloom_intensity, 0.0..=1.0));
-                    });
-                });
-            }
+                // Bloom
+                checkbox_with_options(
+                    ui,
+                    "Bloom",
+                    "settings_bloom_opts",
+                    &mut self.bloom_enabled,
+                    |ui| {
+                        labeled_slider_row(
+                            ui,
+                            "Threshold",
+                            egui::Slider::new(&mut self.bloom_threshold, 0.0..=5.0),
+                        );
+                        labeled_slider_row(
+                            ui,
+                            "Intensity",
+                            egui::Slider::new(&mut self.bloom_intensity, 0.0..=1.0),
+                        );
+                    },
+                );
 
-            ui.separator();
+                ui.separator();
 
-            // Volumetric Fog
-            ui.checkbox(&mut self.volumetric_fog_enabled, "Volumetric Fog");
-            if self.volumetric_fog_enabled {
-                ui.indent("settings_vol_fog_opts", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Density");
-                        ui.add(
+                // Volumetric Fog
+                checkbox_with_options(
+                    ui,
+                    "Volumetric Fog",
+                    "settings_vol_fog_opts",
+                    &mut self.volumetric_fog_enabled,
+                    |ui| {
+                        labeled_slider_row(
+                            ui,
+                            "Density",
                             egui::Slider::new(&mut self.volumetric_fog_density, 0.001..=1.0)
                                 .logarithmic(true),
                         );
-                    });
-                });
-            }
+                    },
+                );
 
-            ui.separator();
+                ui.separator();
 
-            // Tone Mapping
-            let tm = TonemapOperator::from_index(self.tonemap_operator);
-            ui.horizontal(|ui| {
-                ui.label("Tone Mapping");
-                egui::ComboBox::from_id_salt("settings_tonemap_op")
-                    .selected_text(tm.label())
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(
-                                self.tonemap_operator == 0,
-                                TonemapOperator::Aces.label(),
-                            )
-                            .clicked()
-                        {
-                            self.tonemap_operator = 0;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.tonemap_operator == 1,
-                                TonemapOperator::Reinhard.label(),
-                            )
-                            .clicked()
-                        {
-                            self.tonemap_operator = 1;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.tonemap_operator == 2,
-                                TonemapOperator::AgX.label(),
-                            )
-                            .clicked()
-                        {
-                            self.tonemap_operator = 2;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.tonemap_operator == 3,
-                                TonemapOperator::None.label(),
-                            )
-                            .clicked()
-                        {
-                            self.tonemap_operator = 3;
-                        }
-                    });
+                // Tone Mapping
+                selectable_enum_combo(
+                    ui,
+                    "Tone Mapping",
+                    "settings_tonemap_op",
+                    &mut self.tonemap_operator,
+                    &[
+                        (TonemapOperator::Aces, "ACES"),
+                        (TonemapOperator::Reinhard, "Reinhard"),
+                        (TonemapOperator::AgX, "AgX"),
+                        (TonemapOperator::None, "None (Linear)"),
+                    ],
+                );
+
+                ui.separator();
+
+                // GI Mode
+                selectable_enum_combo(
+                    ui,
+                    "GI Mode",
+                    "settings_gi_mode",
+                    &mut self.gi_mode,
+                    &[
+                        (GiMode::ScreenOnly, "Screen Only"),
+                        (GiMode::Software, "Software"),
+                        (GiMode::Hybrid, "Hybrid"),
+                        (GiMode::Hardware, "Hardware"),
+                    ],
+                );
+
+                ui.separator();
+
+                // IBL
+                ui.checkbox(&mut self.ibl_enabled, "Image-Based Lighting");
+
+                ui.separator();
+
+                // Debug View
+                selectable_enum_combo(
+                    ui,
+                    "Debug View",
+                    "settings_debug_view",
+                    &mut self.debug_view,
+                    &DebugViewMode::all()
+                        .iter()
+                        .map(|m| (*m, m.label()))
+                        .collect::<Vec<_>>(),
+                );
             });
-
-            ui.separator();
-
-            // GI Mode
-            let gi = GiMode::from_index(self.gi_mode);
-            ui.horizontal(|ui| {
-                ui.label("GI Mode");
-                egui::ComboBox::from_id_salt("settings_gi_mode")
-                    .selected_text(gi.label())
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(self.gi_mode == 0, GiMode::ScreenOnly.label())
-                            .clicked()
-                        {
-                            self.gi_mode = 0;
-                        }
-                        if ui
-                            .selectable_label(self.gi_mode == 1, GiMode::Software.label())
-                            .clicked()
-                        {
-                            self.gi_mode = 1;
-                        }
-                        if ui
-                            .selectable_label(self.gi_mode == 2, GiMode::Hybrid.label())
-                            .clicked()
-                        {
-                            self.gi_mode = 2;
-                        }
-                        if ui
-                            .selectable_label(self.gi_mode == 3, GiMode::Hardware.label())
-                            .clicked()
-                        {
-                            self.gi_mode = 3;
-                        }
-                    });
-            });
-
-            ui.separator();
-
-            // IBL
-            ui.checkbox(&mut self.ibl_enabled, "Image-Based Lighting");
-
-            ui.separator();
-
-            // Debug View
-            let dv = debug_view_from_index(self.debug_view);
-            ui.horizontal(|ui| {
-                ui.label("Debug View");
-                egui::ComboBox::from_id_salt("settings_debug_view")
-                    .selected_text(dv.label())
-                    .show_ui(ui, |ui| {
-                        for (i, mode) in DebugViewMode::all().iter().enumerate() {
-                            if ui
-                                .selectable_label(self.debug_view == i as u32, mode.label())
-                                .clicked()
-                            {
-                                self.debug_view = i as u32;
-                            }
-                        }
-                    });
-            });
-        });
     }
 
     // ── Environment ─────────────────────────────────────────────────
 
     fn environment_section(&mut self, ui: &mut egui::Ui) {
-        let header = egui::CollapsingHeader::new(
-            egui::RichText::new("Environment").color(theme::TEXT_PRIMARY),
-        )
-        .default_open(true);
+        themed_collapsing_header("Environment")
+            .default_open(true)
+            .show(ui, |ui| {
+                // Sky
+                ui.checkbox(&mut self.sky_enabled, "Sky Enabled");
+                if self.sky_enabled {
+                    labeled_slider_row(
+                        ui,
+                        "Time of Day",
+                        egui::Slider::new(&mut self.time_of_day, 0.0..=24.0).suffix("h"),
+                    );
+                }
 
-        header.show(ui, |ui| {
-            // Sky
-            ui.checkbox(&mut self.sky_enabled, "Sky Enabled");
-            if self.sky_enabled {
-                ui.horizontal(|ui| {
-                    ui.label("Time of Day");
-                    ui.add(egui::Slider::new(&mut self.time_of_day, 0.0..=24.0).suffix("h"));
-                });
-            }
+                ui.separator();
 
-            ui.separator();
+                // Sun
+                labeled_color_row(ui, "Sun Color", &mut self.sun_color);
+                labeled_slider_row(
+                    ui,
+                    "Sun Intensity",
+                    egui::Slider::new(&mut self.sun_intensity, 0.0..=10.0),
+                );
 
-            // Sun
-            ui.horizontal(|ui| {
-                ui.label("Sun Color");
-                ui.color_edit_button_rgb(&mut self.sun_color);
-            });
-            ui.horizontal(|ui| {
-                ui.label("Sun Intensity");
-                ui.add(egui::Slider::new(&mut self.sun_intensity, 0.0..=10.0));
-            });
+                ui.separator();
 
-            ui.separator();
-
-            // Fog
-            ui.checkbox(&mut self.fog_enabled, "Fog Enabled");
-            if self.fog_enabled {
-                ui.indent("settings_env_fog", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Density");
-                        ui.add(
+                // Fog
+                checkbox_with_options(
+                    ui,
+                    "Fog Enabled",
+                    "settings_env_fog",
+                    &mut self.fog_enabled,
+                    |ui| {
+                        labeled_slider_row(
+                            ui,
+                            "Density",
                             egui::Slider::new(&mut self.fog_density, 0.0001..=1.0)
                                 .logarithmic(true),
                         );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Color");
-                        ui.color_edit_button_rgb(&mut self.fog_color);
-                    });
-                });
-            }
+                        labeled_color_row(ui, "Color", &mut self.fog_color);
+                    },
+                );
 
-            ui.separator();
+                ui.separator();
 
-            // Ambient
-            ui.horizontal(|ui| {
-                ui.label("Ambient Color");
-                ui.color_edit_button_rgb(&mut self.ambient_color);
+                // Ambient
+                labeled_color_row(ui, "Ambient Color", &mut self.ambient_color);
+                labeled_slider_row(
+                    ui,
+                    "Ambient Intensity",
+                    egui::Slider::new(&mut self.ambient_intensity, 0.0..=2.0),
+                );
             });
-            ui.horizontal(|ui| {
-                ui.label("Ambient Intensity");
-                ui.add(egui::Slider::new(&mut self.ambient_intensity, 0.0..=2.0));
-            });
-        });
     }
 
     // ── Game Mode ───────────────────────────────────────────────────
 
     fn game_mode_section(&mut self, ui: &mut egui::Ui) {
-        let header = egui::CollapsingHeader::new(
-            egui::RichText::new("Game Mode")
-                .color(theme::TEXT_PRIMARY)
-                .strong(),
-        )
-        .default_open(true);
-
-        header.show(ui, |ui| {
-            // ── Player Classs ────────────────────────────────────
-            ui.label(egui::RichText::new("Player Classs").strong());
+        themed_collapsing_header("Game Mode")
+            .default_open(true)
+            .show(ui, |ui| {
+            // ── Player Classes ────────────────────────────────────
+            ui.label(egui::RichText::new("Player Classes").strong());
             ui.add_space(2.0);
 
             let mut remove_index: Option<usize> = None;
-            let bp_count = self.player_classes.len();
+            let bp_count = self.game_mode.player_classes.len();
+
+            // Snapshot old names so we can detect renames.
+            let old_names: Vec<String> = self
+                .game_mode
+                .player_classes
+                .iter()
+                .map(|bp| bp.name.clone())
+                .collect();
 
             for i in 0..bp_count {
                 let bp_id = format!("settings_bp_{}", i);
                 let bp_header = egui::CollapsingHeader::new(
                     egui::RichText::new(format!(
                         "{}{}",
-                        self.player_classes[i].name,
-                        if i == self.default_player_class {
+                        self.game_mode.player_classes[i].name,
+                        if i == self.game_mode.default_player_class {
                             " (Default)"
                         } else {
                             ""
@@ -715,7 +622,7 @@ impl SettingsPanel {
                 .default_open(i == 0 && bp_count == 1);
 
                 bp_header.show(ui, |ui| {
-                    let bp = &mut self.player_classes[i];
+                    let bp = &mut self.game_mode.player_classes[i];
 
                     // Name
                     ui.horizontal(|ui| {
@@ -734,37 +641,22 @@ impl SettingsPanel {
                     });
 
                     // Camera Mode
-                    ui.horizontal(|ui| {
-                        ui.label("Camera Mode");
-                        let cam_label = match bp.camera_mode {
-                            CameraMode::FirstPerson => "First Person",
-                            CameraMode::ThirdPerson => "Third Person",
-                        };
-                        egui::ComboBox::from_id_salt(format!("settings_bp_cam_{}", i))
-                            .selected_text(cam_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut bp.camera_mode,
-                                    CameraMode::FirstPerson,
-                                    "First Person",
-                                );
-                                ui.selectable_value(
-                                    &mut bp.camera_mode,
-                                    CameraMode::ThirdPerson,
-                                    "Third Person",
-                                );
-                            });
-                    });
+                    selectable_enum_combo(
+                        ui,
+                        "Camera Mode",
+                        &format!("settings_bp_cam_{}", i),
+                        &mut bp.camera_mode,
+                        &[
+                            (CameraMode::FirstPerson, "First Person"),
+                            (CameraMode::ThirdPerson, "Third Person"),
+                        ],
+                    );
 
                     // Move Speed
-                    ui.add(
-                        egui::Slider::new(&mut bp.move_speed, 1.0..=20.0).text("Move Speed"),
-                    );
+                    ui.add(egui::Slider::new(&mut bp.move_speed, 1.0..=20.0).text("Move Speed"));
 
                     // Jump Force
-                    ui.add(
-                        egui::Slider::new(&mut bp.jump_force, 1.0..=20.0).text("Jump Force"),
-                    );
+                    ui.add(egui::Slider::new(&mut bp.jump_force, 1.0..=20.0).text("Jump Force"));
 
                     // Sprint Multiplier
                     ui.add(
@@ -772,46 +664,62 @@ impl SettingsPanel {
                             .text("Sprint Multiplier"),
                     );
 
+                    // Crouch Multiplier
+                    ui.add(
+                        egui::Slider::new(&mut bp.crouch_multiplier, 0.1..=1.0)
+                            .text("Crouch Multiplier"),
+                    );
+
+                    // Mouse Sensitivity
+                    ui.add(
+                        egui::Slider::new(&mut bp.mouse_sensitivity, 0.0005..=0.01)
+                            .text("Mouse Sensitivity")
+                            .logarithmic(true),
+                    );
+
+                    // Camera Distance (third-person)
+                    ui.add(
+                        egui::Slider::new(&mut bp.camera_distance, 1.0..=20.0)
+                            .text("Camera Distance"),
+                    );
+
+                    // Camera Height Offset
+                    ui.add(
+                        egui::Slider::new(&mut bp.camera_height_offset, 0.0..=5.0)
+                            .text("Camera Height Offset"),
+                    );
+
                     // Collider Half Height
-                    ui.horizontal(|ui| {
-                        ui.label("Collider Half Height");
-                        ui.add(
-                            egui::DragValue::new(&mut bp.collider_half_height)
-                                .speed(0.01)
-                                .range(0.1..=2.0),
-                        );
-                    });
+                    labeled_drag_row(
+                        ui,
+                        "Collider Half Height",
+                        egui::DragValue::new(&mut bp.collider_half_height)
+                            .speed(0.01)
+                            .range(0.1..=2.0),
+                    );
 
                     // Collider Radius
-                    ui.horizontal(|ui| {
-                        ui.label("Collider Radius");
-                        ui.add(
-                            egui::DragValue::new(&mut bp.collider_radius)
-                                .speed(0.01)
-                                .range(0.1..=1.0),
-                        );
-                    });
+                    labeled_drag_row(
+                        ui,
+                        "Collider Radius",
+                        egui::DragValue::new(&mut bp.collider_radius)
+                            .speed(0.01)
+                            .range(0.1..=1.0),
+                    );
 
                     // Mass
-                    ui.horizontal(|ui| {
-                        ui.label("Mass");
-                        ui.add(
-                            egui::DragValue::new(&mut bp.mass)
-                                .speed(0.5)
-                                .range(1.0..=200.0),
-                        );
-                    });
+                    labeled_drag_row(
+                        ui,
+                        "Mass",
+                        egui::DragValue::new(&mut bp.mass)
+                            .speed(0.5)
+                            .range(1.0..=200.0),
+                    );
 
                     // Delete button (only if more than one player class exists)
                     if bp_count > 1 {
                         ui.add_space(4.0);
-                        if ui
-                            .button(
-                                egui::RichText::new("Delete Player Class")
-                                    .color(theme::STATUS_ERROR),
-                            )
-                            .clicked()
-                        {
+                        if crate::panels::helpers::danger_button(ui, "Delete Player Class") {
                             remove_index = Some(i);
                         }
                     }
@@ -820,20 +728,37 @@ impl SettingsPanel {
 
             // Process removal
             if let Some(idx) = remove_index {
-                self.player_classes.remove(idx);
-                if self.default_player_class >= self.player_classes.len() {
-                    self.default_player_class =
-                        self.player_classes.len().saturating_sub(1);
-                } else if self.default_player_class > idx {
-                    self.default_player_class -= 1;
+                let removed_name = self.game_mode.player_classes[idx].name.clone();
+                warn!(
+                    "Player class '{}' deleted — any SpawnPoints referencing it will fall back to the default player class",
+                    removed_name
+                );
+                apply_deferred_delete(&mut self.game_mode.player_classes, Some(idx));
+                if self.game_mode.default_player_class >= self.game_mode.player_classes.len() {
+                    self.game_mode.default_player_class =
+                        self.game_mode.player_classes.len().saturating_sub(1);
+                } else if self.game_mode.default_player_class > idx {
+                    self.game_mode.default_player_class -= 1;
+                }
+            }
+
+            // Detect renames and warn about orphaned SpawnPoints.
+            for (i, old_name) in old_names.iter().enumerate() {
+                if i < self.game_mode.player_classes.len()
+                    && self.game_mode.player_classes[i].name != *old_name
+                {
+                    warn!(
+                        "Player class renamed from '{}' to '{}' — any SpawnPoints still referencing '{}' will fall back to the default player class",
+                        old_name, self.game_mode.player_classes[i].name, old_name
+                    );
                 }
             }
 
             // Add button
             ui.add_space(4.0);
             if ui.button("+ Add Player Class").clicked() {
-                let new_name = format!("Player {}", self.player_classes.len() + 1);
-                self.player_classes.push(PlayerClass {
+                let new_name = format!("Player {}", self.game_mode.player_classes.len() + 1);
+                self.game_mode.player_classes.push(PlayerClass {
                     name: new_name,
                     ..Default::default()
                 });
@@ -843,12 +768,13 @@ impl SettingsPanel {
 
             // ── Default Player ───────────────────────────────────────
             let bp_names: Vec<String> = self
+                .game_mode
                 .player_classes
                 .iter()
                 .map(|bp| bp.name.clone())
                 .collect();
             let default_name = bp_names
-                .get(self.default_player_class)
+                .get(self.game_mode.default_player_class)
                 .cloned()
                 .unwrap_or_else(|| "None".to_string());
             ui.horizontal(|ui| {
@@ -858,10 +784,10 @@ impl SettingsPanel {
                     .show_ui(ui, |ui| {
                         for (i, name) in bp_names.iter().enumerate() {
                             if ui
-                                .selectable_label(self.default_player_class == i, name)
+                                .selectable_label(self.game_mode.default_player_class == i, name)
                                 .clicked()
                             {
-                                self.default_player_class = i;
+                                self.game_mode.default_player_class = i;
                             }
                         }
                     });
@@ -870,85 +796,76 @@ impl SettingsPanel {
             ui.separator();
 
             // ── Spawn Behavior ────────────────────────────────────────
-            ui.horizontal(|ui| {
-                ui.label("Spawn Behavior");
-                egui::ComboBox::from_id_salt("settings_spawn_behavior")
-                    .selected_text(match self.spawn_behavior {
-                        0 => "Auto",
-                        1 => "At Editor Camera",
-                        2 => "At Player Start",
-                        3 => "At Origin",
-                        _ => "Auto",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.spawn_behavior, 0, "Auto");
-                        ui.selectable_value(&mut self.spawn_behavior, 1, "At Editor Camera");
-                        ui.selectable_value(&mut self.spawn_behavior, 2, "At Player Start");
-                        ui.selectable_value(&mut self.spawn_behavior, 3, "At Origin");
-                    });
-            });
+            selectable_enum_combo(
+                ui,
+                "Spawn Behavior",
+                "settings_spawn_behavior",
+                &mut self.game_mode.spawn_behavior,
+                &[
+                    (SpawnBehavior::Auto, "Auto"),
+                    (SpawnBehavior::AtEditorCamera, "At Editor Camera"),
+                    (SpawnBehavior::AtSpawnPoint, "At Spawn Point"),
+                    (SpawnBehavior::AtOrigin, "At Origin"),
+                ],
+            );
 
             ui.separator();
 
             // ── Gravity ───────────────────────────────────────────────
-            ui.label(egui::RichText::new("Gravity").strong());
-            ui.horizontal(|ui| {
-                ui.label("X:");
-                ui.add(egui::DragValue::new(&mut self.gravity[0]).speed(0.1));
-                ui.label("Y:");
-                ui.add(egui::DragValue::new(&mut self.gravity[1]).speed(0.1));
-                ui.label("Z:");
-                ui.add(egui::DragValue::new(&mut self.gravity[2]).speed(0.1));
-            });
+            {
+                let mut gravity_arr = [
+                    self.game_mode.gravity.x,
+                    self.game_mode.gravity.y,
+                    self.game_mode.gravity.z,
+                ];
+                if crate::component_cards::vec3_row(ui, "Gravity", &mut gravity_arr, 0.1) {
+                    self.game_mode.gravity.x = gravity_arr[0];
+                    self.game_mode.gravity.y = gravity_arr[1];
+                    self.game_mode.gravity.z = gravity_arr[2];
+                }
+            }
 
             ui.separator();
 
             // ── Checkboxes ────────────────────────────────────────────
-            ui.checkbox(&mut self.cursor_lock_on_play, "Lock Cursor on Play");
-            ui.checkbox(&mut self.show_crosshair, "Show Crosshair");
+            ui.checkbox(&mut self.game_mode.cursor_lock_on_play, "Lock Cursor on Play");
+            ui.checkbox(&mut self.game_mode.show_crosshair, "Show Crosshair");
         });
     }
 }
 
-fn debug_view_from_index(i: u32) -> DebugViewMode {
-    let all = DebugViewMode::all();
-    if (i as usize) < all.len() {
-        all[i as usize]
-    } else {
-        DebugViewMode::None
+/// Paired variants for converting between `DebugViewMode` and `RendererDebugView`.
+/// Defining the mapping in one place eliminates two mirror-image match functions.
+const DEBUG_VIEW_PAIRS: &[(DebugViewMode, RendererDebugView)] = &[
+    (DebugViewMode::None, RendererDebugView::None),
+    (DebugViewMode::GBufferAlbedo, RendererDebugView::GBufferAlbedo),
+    (DebugViewMode::GBufferNormal, RendererDebugView::GBufferNormal),
+    (DebugViewMode::GBufferMaterial, RendererDebugView::GBufferMaterial),
+    (DebugViewMode::MotionVectors, RendererDebugView::MotionVectors),
+    (DebugViewMode::SdfCoverage, RendererDebugView::SdfCoverage),
+    (DebugViewMode::TerrainDistance, RendererDebugView::TerrainDistance),
+    (DebugViewMode::SurfaceCache, RendererDebugView::SurfaceCache),
+    (DebugViewMode::RadianceCache, RendererDebugView::RadianceCache),
+    (DebugViewMode::ReflectionConfidence, RendererDebugView::ReflectionConfidence),
+    (DebugViewMode::TraceSource, RendererDebugView::TraceSource),
+];
+
+impl From<RendererDebugView> for DebugViewMode {
+    fn from(view: RendererDebugView) -> Self {
+        DEBUG_VIEW_PAIRS
+            .iter()
+            .find(|(_, r)| *r == view)
+            .map(|(d, _)| *d)
+            .unwrap_or(DebugViewMode::None)
     }
 }
 
-/// Convert a `RendererDebugView` to a u32 index matching `DebugViewMode::all()` order.
-fn renderer_debug_view_to_index(view: RendererDebugView) -> u32 {
-    match view {
-        RendererDebugView::None => 0,
-        RendererDebugView::GBufferAlbedo => 1,
-        RendererDebugView::GBufferNormal => 2,
-        RendererDebugView::GBufferMaterial => 3,
-        RendererDebugView::MotionVectors => 4,
-        RendererDebugView::SdfCoverage => 5,
-        RendererDebugView::TerrainDistance => 6,
-        RendererDebugView::SurfaceCache => 7,
-        RendererDebugView::RadianceCache => 8,
-        RendererDebugView::ReflectionConfidence => 9,
-        RendererDebugView::TraceSource => 10,
-    }
-}
-
-/// Convert a u32 index back to a `RendererDebugView`.
-fn renderer_debug_view_from_index(i: u32) -> RendererDebugView {
-    match i {
-        1 => RendererDebugView::GBufferAlbedo,
-        2 => RendererDebugView::GBufferNormal,
-        3 => RendererDebugView::GBufferMaterial,
-        4 => RendererDebugView::MotionVectors,
-        5 => RendererDebugView::SdfCoverage,
-        6 => RendererDebugView::TerrainDistance,
-        7 => RendererDebugView::SurfaceCache,
-        8 => RendererDebugView::RadianceCache,
-        9 => RendererDebugView::ReflectionConfidence,
-        10 => RendererDebugView::TraceSource,
-        _ => RendererDebugView::None,
+impl From<DebugViewMode> for RendererDebugView {
+    fn from(mode: DebugViewMode) -> Self {
+        DEBUG_VIEW_PAIRS
+            .iter()
+            .find(|(d, _)| *d == mode)
+            .map(|(_, r)| *r)
+            .unwrap_or(RendererDebugView::None)
     }
 }

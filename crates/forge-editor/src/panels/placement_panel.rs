@@ -1,47 +1,12 @@
 //! Placement panel — entity preset browser for spawning into the scene.
 
-use crate::panels::scene_hierarchy::EntityPreset;
+use crate::panels::helpers::{FilterTab, filter_tabs, matches_search, panel_title, search_bar};
+use crate::panels::presets::{EntityPreset, PlacementCategory, preset_entries};
 use crate::theme;
 
-/// Placement category filter.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PlacementCategory {
-    All,
-    Primitives,
-    Lights,
-    Gameplay,
-    Environment,
-}
-
-impl PlacementCategory {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Primitives => "Primitives",
-            Self::Lights => "Lights",
-            Self::Gameplay => "Gameplay",
-            Self::Environment => "Environment",
-        }
-    }
-
-    pub fn color(&self) -> egui::Color32 {
-        match self {
-            Self::All => theme::TEXT_SECONDARY,
-            Self::Primitives => theme::COMP_MESH,
-            Self::Lights => theme::COMP_LIGHT,
-            Self::Gameplay => theme::COMP_CHARACTER,
-            Self::Environment => theme::STATUS_SUCCESS,
-        }
-    }
-
-    pub fn all() -> &'static [PlacementCategory] {
-        &[
-            Self::All,
-            Self::Primitives,
-            Self::Lights,
-            Self::Gameplay,
-            Self::Environment,
-        ]
+impl FilterTab for PlacementCategory {
+    fn label(&self) -> &'static str {
+        PlacementCategory::label(self)
     }
 }
 
@@ -71,22 +36,13 @@ impl PlacementPanel {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new("Place Actors")
-                .size(14.0)
-                .color(theme::TEXT_PRIMARY)
-                .strong(),
-        );
+        panel_title(ui, "Place Actors", 14.0);
         ui.add_space(4.0);
 
-        self.category_tabs(ui);
+        filter_tabs(ui, PlacementCategory::all(), &mut self.selected_category);
         ui.add_space(6.0);
 
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search_filter)
-                .hint_text("Search...")
-                .desired_width(f32::INFINITY),
-        );
+        search_bar(ui, &mut self.search_filter, "Search...");
         ui.add_space(6.0);
 
         egui::ScrollArea::vertical()
@@ -94,37 +50,6 @@ impl PlacementPanel {
             .show(ui, |ui| {
                 self.preset_list(ui);
             });
-    }
-
-    fn category_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for category in PlacementCategory::all() {
-                let is_active = self.selected_category == *category;
-                let text_color = if is_active {
-                    theme::TEXT_PRIMARY
-                } else {
-                    theme::TEXT_SECONDARY
-                };
-                let bg = if is_active {
-                    theme::ACCENT
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-
-                let button = egui::Button::new(
-                    egui::RichText::new(category.label())
-                        .size(11.0)
-                        .color(text_color),
-                )
-                .fill(bg)
-                .corner_radius(theme::CORNER_RADIUS)
-                .min_size(egui::vec2(0.0, 22.0));
-
-                if ui.add(button).clicked() {
-                    self.selected_category = *category;
-                }
-            }
-        });
     }
 
     fn preset_list(&mut self, ui: &mut egui::Ui) {
@@ -147,7 +72,7 @@ impl PlacementPanel {
                 }
                 ui.label(
                     egui::RichText::new(category.label())
-                        .size(10.0)
+                        .size(theme::FONT_SMALL)
                         .color(theme::TEXT_SECONDARY)
                         .strong(),
                 );
@@ -178,12 +103,10 @@ impl PlacementPanel {
                 ui.add(btn)
             });
 
-            // Start drag-and-drop on drag detection
             if response.inner.drag_started() {
                 self.drag_started = Some(*preset);
             }
 
-            // Click-to-spawn for simple clicks (no drag)
             if response.inner.clicked() {
                 self.spawn_preset = Some(*preset);
             }
@@ -191,39 +114,17 @@ impl PlacementPanel {
     }
 
     fn filtered_presets(&self) -> Vec<(EntityPreset, &'static str, PlacementCategory)> {
-        let all_presets: &[(EntityPreset, &str, PlacementCategory)] = &[
-            // Primitives
-            (EntityPreset::Empty, "Empty Actor", PlacementCategory::Primitives),
-            (EntityPreset::Cube, "Cube", PlacementCategory::Primitives),
-            (EntityPreset::Sphere, "Sphere", PlacementCategory::Primitives),
-            (EntityPreset::Plane, "Plane", PlacementCategory::Primitives),
-            // Lights
-            (EntityPreset::DirectionalLight, "Directional Light", PlacementCategory::Lights),
-            (EntityPreset::PointLight, "Point Light", PlacementCategory::Lights),
-            (EntityPreset::SpotLight, "Spot Light", PlacementCategory::Lights),
-            // Gameplay
-            (EntityPreset::Camera, "Camera", PlacementCategory::Gameplay),
-            (EntityPreset::Player, "Player", PlacementCategory::Gameplay),
-            (EntityPreset::SpawnPoint, "Player Start", PlacementCategory::Gameplay),
-            (EntityPreset::PhysicsCube, "Physics Cube", PlacementCategory::Gameplay),
-            // Environment
-            (EntityPreset::Terrain, "Terrain", PlacementCategory::Environment),
-            (EntityPreset::Water, "Water", PlacementCategory::Environment),
-            (EntityPreset::Sky, "Sky", PlacementCategory::Environment),
-        ];
-
         let filter_lower = self.search_filter.to_lowercase();
 
-        all_presets
+        preset_entries()
             .iter()
-            .filter(|(_, name, category)| {
+            .filter(|entry| {
                 let cat_match = self.selected_category == PlacementCategory::All
-                    || *category == self.selected_category;
-                let search_match =
-                    filter_lower.is_empty() || name.to_lowercase().contains(&filter_lower);
+                    || entry.category == self.selected_category;
+                let search_match = matches_search(entry.list_label, &filter_lower);
                 cat_match && search_match
             })
-            .map(|(preset, name, cat)| (*preset, *name, *cat))
+            .map(|entry| (entry.preset, entry.list_label, entry.category))
             .collect()
     }
 }

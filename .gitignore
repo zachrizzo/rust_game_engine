@@ -5,4 +5,5 @@ Cargo.lock
 *.swo
 .DS_Store
 .superpowers/
+.claude/
 examples/hello_cube/target/

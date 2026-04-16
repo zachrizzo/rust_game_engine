@@ -1,6 +1,7 @@
 (
-    name: "my_game",
+    name: "{{project_name}}",
     version: "0.1.0",
     engine_version: "0.1.0",
     default_scene: "scenes/main.scene.ron",
+    output_name: "{{output_name}}",
 )

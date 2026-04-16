@@ -62,7 +62,7 @@ pub fn filter_tabs<T: FilterTab>(
             };
             let btn = egui::Button::new(
                 egui::RichText::new(option.label())
-                    .size(10.0)
+                    .size(theme::FONT_SMALL)
                     .color(text_color),
             )
             .fill(bg)
@@ -430,6 +430,37 @@ pub fn material_entries_from_settings(
 }
 
 // ---------------------------------------------------------------------------
+// Voxel material helpers  (DRY fix — round 4, #5 & #6)
+// ---------------------------------------------------------------------------
+
+/// Compute the next available material ID from the existing list.
+pub fn next_material_id(materials: &[forge_terrain::VoxelMaterial]) -> u16 {
+    materials.iter().map(|m| m.id.0).max().unwrap_or(0) + 1
+}
+
+/// Create a default `VoxelMaterial` with the given ID. Used when growing the
+/// material list (e.g. "New Material" button or duplicate).
+pub fn default_voxel_material(id: u16) -> forge_terrain::VoxelMaterial {
+    forge_terrain::VoxelMaterial {
+        id: forge_terrain::voxel::VoxelMaterialId(id),
+        name: "New Material".into(),
+        color: [0.5, 0.5, 0.5],
+        hardness: 5.0,
+        rarity: 0.0,
+        emissive: false,
+        transparent: false,
+        albedo_texture: None,
+        normal_texture: None,
+        roughness_metallic_texture: None,
+        texture_scale: 1.0,
+        roughness: 0.5,
+        metallic: 0.0,
+        detail_fade_start: 32.0,
+        detail_fade_end: 64.0,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Separate-viewport wrapper  (Round 3, DRY fix #6)
 // ---------------------------------------------------------------------------
 
@@ -468,11 +499,7 @@ pub fn show_in_viewport(
         }
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(crate::theme::BG_PANEL)
-                    .inner_margin(egui::Margin::same(6)),
-            )
+            .frame(crate::theme::panel_frame(egui::Margin::same(6)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if dock_button(ui, dock_tooltip) {
@@ -589,4 +616,66 @@ pub fn gizmo_mode_for_key(key: egui::Key) -> Option<forge_renderer::GizmoMode> {
         egui::Key::R => Some(forge_renderer::GizmoMode::Scale),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Editable list with collapsing headers  (DRY fix — round 4, #10)
+// ---------------------------------------------------------------------------
+
+/// Render an editable list of items inside a themed collapsing header.
+///
+/// Each item is shown in its own sub-`CollapsingHeader` with a delete button.
+/// After the list, an "Add {item_name}" button appends a default item.
+///
+/// - `section_label` / `id_salt`: for the outer header
+/// - `id_prefix`: used to generate unique IDs per item
+/// - `items`: the mutable list
+/// - `header_fn`: produces the collapsing-header text for each item
+/// - `item_ui_fn`: draws the editing UI for each item
+/// - `delete_label`: text for the delete button (e.g. "Delete Biome")
+/// - `add_label`: text for the add button (e.g. "Add Biome")
+/// - `make_default`: produces a new default item to push
+///
+/// Returns `true` if any item was added or deleted this frame.
+#[allow(clippy::too_many_arguments)]
+pub fn editable_list_section<T>(
+    ui: &mut egui::Ui,
+    section_label: &str,
+    id_salt: &str,
+    items: &mut Vec<T>,
+    header_fn: impl Fn(usize, &T) -> String,
+    item_ui_fn: impl Fn(&mut egui::Ui, usize, &mut T),
+    delete_label: &str,
+    add_label: &str,
+    make_default: impl FnOnce() -> T,
+) -> bool {
+    let mut changed = false;
+    themed_collapsing_header(section_label)
+        .id_salt(id_salt)
+        .default_open(false)
+        .show(ui, |ui| {
+            let mut delete_index = None;
+            for (index, item) in items.iter_mut().enumerate() {
+                let header_text = header_fn(index, item);
+                ui.push_id((id_salt, index), |ui| {
+                    egui::CollapsingHeader::new(header_text)
+                        .id_salt((id_salt, "header", index))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            item_ui_fn(ui, index, item);
+                            if danger_button(ui, delete_label) {
+                                delete_index = Some(index);
+                            }
+                        });
+                });
+            }
+            if apply_deferred_delete(items, delete_index) {
+                changed = true;
+            }
+            if ui.button(add_label).clicked() {
+                items.push(make_default());
+                changed = true;
+            }
+        });
+    changed
 }

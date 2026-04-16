@@ -49,7 +49,7 @@ impl Time {
     pub fn update(&mut self) {
         let now = Instant::now();
         if let Some(last) = self.last_frame {
-            self.delta = now - last;
+            self.delta = (now - last).min(std::time::Duration::from_secs_f64(0.1));
         }
         if self.startup.is_none() {
             self.startup = Some(now);
@@ -93,5 +93,27 @@ impl Time {
 
     pub fn set_time_scale(&mut self, scale: f64) {
         self.time_scale = scale.max(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_is_capped_at_100ms() {
+        use std::thread;
+        let mut time = Time::new();
+        // First update establishes last_frame — no delta yet.
+        time.update();
+        // Simulate a long stall.
+        thread::sleep(std::time::Duration::from_millis(250));
+        time.update();
+        // Delta must be capped, regardless of real elapsed time.
+        assert!(
+            time.delta_seconds() <= 0.1 + 1e-6,
+            "delta_seconds() was {} — should be capped at 0.1",
+            time.delta_seconds()
+        );
     }
 }

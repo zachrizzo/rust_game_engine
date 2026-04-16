@@ -89,6 +89,29 @@ impl ChunkMesh {
             indices: Vec::new(),
         }
     }
+
+    /// Push a quad (two triangles) from 4 vertices already appended to
+    /// `self.vertices`. Call this right after pushing 4 vertices so that
+    /// `base_idx` equals `self.vertices.len() - 4` cast to u32.
+    ///
+    /// Winding: `[base, base+1, base+2]` and `[base, base+2, base+3]`.
+    #[inline]
+    pub fn push_quad_indices(&mut self, base_idx: u32) {
+        self.indices.push(base_idx);
+        self.indices.push(base_idx + 1);
+        self.indices.push(base_idx + 2);
+        self.indices.push(base_idx);
+        self.indices.push(base_idx + 2);
+        self.indices.push(base_idx + 3);
+    }
+
+    /// Push a single triangle from 3 vertices already appended.
+    #[inline]
+    pub fn push_tri_indices(&mut self, base_idx: u32) {
+        self.indices.push(base_idx);
+        self.indices.push(base_idx + 1);
+        self.indices.push(base_idx + 2);
+    }
 }
 
 #[repr(C)]

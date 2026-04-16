@@ -8,7 +8,9 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use super::chunk::VoxelChunk;
-use super::{Voxel, VoxelMaterialId};
+use super::generation::{local_to_world, world_to_local_clamped};
+use super::{Voxel, VoxelMaterialId, safe_voxel_scale};
+use crate::noise::lcg_step;
 
 // ---------------------------------------------------------------------------
 // B1 — TreeSpecies, TreeConfig, SeededRng
@@ -213,18 +215,13 @@ impl SeededRng {
     /// Create a new PRNG with the given seed.
     pub fn new(seed: u64) -> Self {
         // Advance once so that seed=0 does not start at 0.
-        let state = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+        let state = lcg_step(seed);
         Self { state }
     }
 
     /// Produce the next raw `u64`.
     pub fn next_u64(&mut self) -> u64 {
-        self.state = self
-            .state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+        self.state = lcg_step(self.state);
         self.state
     }
 
@@ -466,6 +463,39 @@ fn expand_bounds(bounds_min: &mut Vec3, bounds_max: &mut Vec3, point: Vec3, radi
 // Voxel stamping
 // ---------------------------------------------------------------------------
 
+/// Axis-aligned local voxel index ranges for iterating a world-space AABB
+/// within a chunk grid.
+struct LocalAabb {
+    x: (usize, usize),
+    y: (usize, usize),
+    z: (usize, usize),
+}
+
+/// Convert a world-space AABB (`w_min` .. `w_max`) to local voxel index ranges
+/// clamped to the chunk grid.
+fn aabb_to_local_ranges(
+    w_min: Vec3,
+    w_max: Vec3,
+    chunk_origin: Vec3,
+    voxel_scale: f32,
+    resolution: usize,
+) -> LocalAabb {
+    LocalAabb {
+        x: (
+            world_to_local_clamped(w_min.x, chunk_origin.x, voxel_scale, resolution),
+            world_to_local_clamped(w_max.x, chunk_origin.x, voxel_scale, resolution),
+        ),
+        y: (
+            world_to_local_clamped(w_min.y, chunk_origin.y, voxel_scale, resolution),
+            world_to_local_clamped(w_max.y, chunk_origin.y, voxel_scale, resolution),
+        ),
+        z: (
+            world_to_local_clamped(w_min.z, chunk_origin.z, voxel_scale, resolution),
+            world_to_local_clamped(w_max.z, chunk_origin.z, voxel_scale, resolution),
+        ),
+    }
+}
+
 /// Stamp wood segments into a voxel chunk.
 ///
 /// For each segment, voxels within its tapered cylinder are set to `WOOD` with
@@ -478,7 +508,7 @@ pub fn stamp_wood_segments(
     voxel_scale: f32,
     segments: &[WoodSegment],
 ) {
-    let voxel_scale = voxel_scale.max(1e-4);
+    let voxel_scale = safe_voxel_scale(voxel_scale);
 
     for seg in segments {
         let max_radius = seg.start_radius.max(seg.end_radius);
@@ -487,24 +517,18 @@ pub fn stamp_wood_segments(
         let seg_min = seg.start.min(seg.end) - Vec3::splat(max_radius);
         let seg_max = seg.start.max(seg.end) + Vec3::splat(max_radius);
 
-        // Convert to local voxel indices (clamped to chunk).
-        let lx_min = world_to_local_clamped(seg_min.x, chunk_origin.x, voxel_scale, resolution);
-        let lx_max = world_to_local_clamped(seg_max.x, chunk_origin.x, voxel_scale, resolution);
-        let ly_min = world_to_local_clamped(seg_min.y, chunk_origin.y, voxel_scale, resolution);
-        let ly_max = world_to_local_clamped(seg_max.y, chunk_origin.y, voxel_scale, resolution);
-        let lz_min = world_to_local_clamped(seg_min.z, chunk_origin.z, voxel_scale, resolution);
-        let lz_max = world_to_local_clamped(seg_max.z, chunk_origin.z, voxel_scale, resolution);
+        let local = aabb_to_local_ranges(seg_min, seg_max, chunk_origin, voxel_scale, resolution);
 
         let seg_dir = seg.end - seg.start;
         let seg_len_sq = seg_dir.length_squared();
 
-        for lx in lx_min..=lx_max {
-            for ly in ly_min..=ly_max {
-                for lz in lz_min..=lz_max {
+        for lx in local.x.0..=local.x.1 {
+            for ly in local.y.0..=local.y.1 {
+                for lz in local.z.0..=local.z.1 {
                     let world_pos = Vec3::new(
-                        chunk_origin.x + lx as f32 * voxel_scale,
-                        chunk_origin.y + ly as f32 * voxel_scale,
-                        chunk_origin.z + lz as f32 * voxel_scale,
+                        local_to_world(chunk_origin.x, lx, voxel_scale),
+                        local_to_world(chunk_origin.y, ly, voxel_scale),
+                        local_to_world(chunk_origin.z, lz, voxel_scale),
                     );
 
                     // Closest point on segment + interpolation parameter t.
@@ -559,28 +583,22 @@ pub fn stamp_leaf_clusters(
     voxel_scale: f32,
     clusters: &[LeafCluster],
 ) {
-    let voxel_scale = voxel_scale.max(1e-4);
+    let voxel_scale = safe_voxel_scale(voxel_scale);
 
     for cluster in clusters {
         let c_min = cluster.center - Vec3::splat(cluster.radius);
         let c_max = cluster.center + Vec3::splat(cluster.radius);
 
-        let lx_min = world_to_local_clamped(c_min.x, chunk_origin.x, voxel_scale, resolution);
-        let lx_max = world_to_local_clamped(c_max.x, chunk_origin.x, voxel_scale, resolution);
-        let ly_min = world_to_local_clamped(c_min.y, chunk_origin.y, voxel_scale, resolution);
-        let ly_max = world_to_local_clamped(c_max.y, chunk_origin.y, voxel_scale, resolution);
-        let lz_min = world_to_local_clamped(c_min.z, chunk_origin.z, voxel_scale, resolution);
-        let lz_max = world_to_local_clamped(c_max.z, chunk_origin.z, voxel_scale, resolution);
-
+        let local = aabb_to_local_ranges(c_min, c_max, chunk_origin, voxel_scale, resolution);
         let radius_sq = cluster.radius * cluster.radius;
 
-        for lx in lx_min..=lx_max {
-            for ly in ly_min..=ly_max {
-                for lz in lz_min..=lz_max {
+        for lx in local.x.0..=local.x.1 {
+            for ly in local.y.0..=local.y.1 {
+                for lz in local.z.0..=local.z.1 {
                     let world_pos = Vec3::new(
-                        chunk_origin.x + lx as f32 * voxel_scale,
-                        chunk_origin.y + ly as f32 * voxel_scale,
-                        chunk_origin.z + lz as f32 * voxel_scale,
+                        local_to_world(chunk_origin.x, lx, voxel_scale),
+                        local_to_world(chunk_origin.y, ly, voxel_scale),
+                        local_to_world(chunk_origin.z, lz, voxel_scale),
                     );
                     let dist_sq = (world_pos - cluster.center).length_squared();
                     if dist_sq <= radius_sq {
@@ -606,13 +624,6 @@ pub fn stamp_leaf_clusters(
             }
         }
     }
-}
-
-/// Convert a world-space coordinate to a local voxel index, clamped to
-/// `[0, resolution-1]`.
-fn world_to_local_clamped(world: f32, origin: f32, voxel_scale: f32, resolution: usize) -> usize {
-    let local = ((world - origin) / voxel_scale).floor() as i64;
-    local.clamp(0, resolution as i64 - 1) as usize
 }
 
 // ---------------------------------------------------------------------------

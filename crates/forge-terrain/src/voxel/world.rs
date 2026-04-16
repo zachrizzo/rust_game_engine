@@ -9,7 +9,7 @@ use super::generation::{
     replay_sculpt_sphere_edit, replay_set_voxel_edit,
 };
 use super::settings::{VoxelEditOp, VoxelWorldSettings};
-use super::{Voxel, VoxelMaterial, default_materials};
+use super::{Voxel, VoxelMaterial, default_materials, world_to_chunk_local};
 
 pub struct VoxelWorld {
     pub chunks: HashMap<glam::IVec3, VoxelChunk>,
@@ -33,10 +33,7 @@ impl VoxelWorld {
     }
 
     fn world_to_chunk(&self, coord: i32) -> (i32, usize) {
-        let cs = self.config.chunk_resolution() as i32;
-        let chunk = coord.div_euclid(cs);
-        let local = coord.rem_euclid(cs) as usize;
-        (chunk, local)
+        world_to_chunk_local(coord, self.config.chunk_resolution() as i32)
     }
 
     fn ensure_chunk(&mut self, chunk_pos: glam::IVec3) -> &mut VoxelChunk {
@@ -47,21 +44,24 @@ impl VoxelWorld {
     }
 
     fn vertical_chunk_count(&self) -> i32 {
-        let terrain_top = (self.config.world_gen.base_height
-            + self.config.world_gen.height_amplitude)
-            .max(self.config.world_gen.sea_level) as f32;
-        let headroom = 14.0;
-        ((terrain_top + headroom) / self.config.chunk_world_span())
-            .ceil()
-            .max(1.0) as i32
+        self.config.vertical_chunk_count() as i32
     }
 
-    pub fn get_voxel(&self, world_x: i32, world_y: i32, world_z: i32) -> Voxel {
+    /// Decompose world coordinates into a chunk position and local voxel offsets.
+    fn decompose_world_pos(
+        &self,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+    ) -> (glam::IVec3, usize, usize, usize) {
         let (cx, lx) = self.world_to_chunk(world_x);
         let (cy, ly) = self.world_to_chunk(world_y);
         let (cz, lz) = self.world_to_chunk(world_z);
-        let chunk_pos = glam::IVec3::new(cx, cy, cz);
+        (glam::IVec3::new(cx, cy, cz), lx, ly, lz)
+    }
 
+    pub fn get_voxel(&self, world_x: i32, world_y: i32, world_z: i32) -> Voxel {
+        let (chunk_pos, lx, ly, lz) = self.decompose_world_pos(world_x, world_y, world_z);
         match self.chunks.get(&chunk_pos) {
             Some(chunk) => chunk.get_voxel(lx, ly, lz),
             None => Voxel::air(),
@@ -69,11 +69,7 @@ impl VoxelWorld {
     }
 
     pub fn set_voxel(&mut self, world_x: i32, world_y: i32, world_z: i32, voxel: Voxel) {
-        let (cx, lx) = self.world_to_chunk(world_x);
-        let (cy, ly) = self.world_to_chunk(world_y);
-        let (cz, lz) = self.world_to_chunk(world_z);
-        let chunk_pos = glam::IVec3::new(cx, cy, cz);
-
+        let (chunk_pos, lx, ly, lz) = self.decompose_world_pos(world_x, world_y, world_z);
         let chunk = self.ensure_chunk(chunk_pos);
         chunk.set_voxel(lx, ly, lz, voxel);
     }
@@ -140,10 +136,21 @@ impl VoxelWorld {
             })
     }
 
-    fn apply_edits(&mut self, edits: &[VoxelEditOp]) {
+    /// Iterate over all loaded chunks, passing each chunk and its world-space
+    /// origin to `f` along with the current resolution and voxel scale.
+    fn for_each_chunk_mut(
+        &mut self,
+        mut f: impl FnMut(&mut VoxelChunk, glam::Vec3, usize, f32),
+    ) {
         let chunk_resolution = self.config.chunk_resolution();
         let voxel_scale = self.config.effective_voxel_scale();
+        for (chunk_pos, chunk) in &mut self.chunks {
+            let origin = chunk_world_origin(*chunk_pos);
+            f(chunk, origin, chunk_resolution, voxel_scale);
+        }
+    }
 
+    fn apply_edits(&mut self, edits: &[VoxelEditOp]) {
         for edit in edits {
             match edit {
                 VoxelEditOp::SetVoxel {
@@ -152,17 +159,11 @@ impl VoxelWorld {
                     density,
                 } => {
                     let material_id = self.material_id_by_name(material);
-                    for (chunk_pos, chunk) in &mut self.chunks {
-                        replay_set_voxel_edit(
-                            chunk,
-                            chunk_world_origin(*chunk_pos),
-                            chunk_resolution,
-                            voxel_scale,
-                            *pos,
-                            material_id,
-                            *density,
-                        );
-                    }
+                    let density = *density;
+                    let pos = *pos;
+                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
+                        replay_set_voxel_edit(chunk, origin, res, vs, pos, material_id, density);
+                    });
                 }
                 VoxelEditOp::FillRegion {
                     min,
@@ -171,18 +172,19 @@ impl VoxelWorld {
                     density,
                 } => {
                     let material_id = self.material_id_by_name(material);
-                    for (chunk_pos, chunk) in &mut self.chunks {
+                    let (min, max, density) = (*min, *max, *density);
+                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
                         replay_fill_region_edit(
                             chunk,
-                            chunk_world_origin(*chunk_pos),
-                            chunk_resolution,
-                            voxel_scale,
-                            *min,
-                            *max,
+                            origin,
+                            res,
+                            vs,
+                            min,
+                            max,
                             material_id,
-                            *density,
+                            density,
                         );
-                    }
+                    });
                 }
                 VoxelEditOp::SculptSphere {
                     center,
@@ -191,19 +193,40 @@ impl VoxelWorld {
                     density,
                 } => {
                     let material_id = self.material_id_by_name(material);
-                    for (chunk_pos, chunk) in &mut self.chunks {
+                    let (center, radius, density) = (*center, *radius, *density);
+                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
                         replay_sculpt_sphere_edit(
-                            chunk,
-                            chunk_world_origin(*chunk_pos),
-                            chunk_resolution,
-                            voxel_scale,
-                            *center,
-                            *radius,
-                            material_id,
-                            *density,
+                            chunk, origin, res, vs, center, radius, material_id, density,
                         );
-                    }
+                    });
                 }
+            }
+        }
+    }
+
+    /// Dispatch meshing for the given chunk data using the configured meshing mode.
+    fn dispatch_mesh(
+        &self,
+        chunk: &VoxelChunk,
+        voxel_scale: f32,
+        original_resolution: usize,
+    ) -> ChunkMesh {
+        match self.config.meshing_mode {
+            MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
+                chunk,
+                &self.materials,
+                |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                voxel_scale,
+                original_resolution,
+            ),
+            MeshingMode::MarchingCubes => {
+                super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
+                    chunk,
+                    &self.materials,
+                    |wx, wy, wz| self.get_voxel(wx, wy, wz),
+                    voxel_scale,
+                    original_resolution,
+                )
             }
         }
     }
@@ -212,60 +235,22 @@ impl VoxelWorld {
         let chunk = self.chunks.get(chunk_pos)?;
         let vs = self.config.effective_voxel_scale();
         let orig_res = self.config.chunk_resolution();
-        let mesh = match self.config.meshing_mode {
-            MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
-                chunk,
-                &self.materials,
-                |wx, wy, wz| self.get_voxel(wx, wy, wz),
-                vs,
-                orig_res,
-            ),
-            MeshingMode::MarchingCubes => {
-                super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
-                    chunk,
-                    &self.materials,
-                    |wx, wy, wz| self.get_voxel(wx, wy, wz),
-                    vs,
-                    orig_res,
-                )
-            }
-        };
-
-        Some(mesh)
+        Some(self.dispatch_mesh(chunk, vs, orig_res))
     }
 
     /// Mesh a chunk at a reduced level of detail. `lod_divisor` of 1 means full
     /// resolution (equivalent to `mesh_chunk`), 2 means half, 4 means quarter, etc.
     pub fn mesh_chunk_lod(&self, chunk_pos: &glam::IVec3, lod_divisor: u32) -> Option<ChunkMesh> {
-        let chunk = self.chunks.get(chunk_pos)?;
+        self.chunks.get(chunk_pos)?;
         if lod_divisor <= 1 {
             return self.mesh_chunk(chunk_pos);
         }
 
+        let chunk = &self.chunks[chunk_pos];
         let downsampled = chunk.downsample(lod_divisor as usize);
         let vs = self.config.effective_voxel_scale() * lod_divisor as f32;
-        // Pass the ORIGINAL chunk resolution so world-space base coordinates
-        // are computed correctly despite the downsampled chunk having fewer voxels.
         let orig_res = self.config.chunk_resolution();
-        let mesh = match self.config.meshing_mode {
-            MeshingMode::Blocky => super::meshing_blocky::mesh_chunk_blocky_with_neighbors(
-                &downsampled,
-                &self.materials,
-                |wx, wy, wz| self.get_voxel(wx, wy, wz),
-                vs,
-                orig_res,
-            ),
-            MeshingMode::MarchingCubes => {
-                super::meshing_marching_cubes::mesh_chunk_marching_cubes_with_neighbors(
-                    &downsampled,
-                    &self.materials,
-                    |wx, wy, wz| self.get_voxel(wx, wy, wz),
-                    vs,
-                    orig_res,
-                )
-            }
-        };
-        Some(mesh)
+        Some(self.dispatch_mesh(&downsampled, vs, orig_res))
     }
 }
 

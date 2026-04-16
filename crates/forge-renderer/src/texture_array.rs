@@ -171,6 +171,23 @@ fn load_and_resize(path: &str, resolution: u32) -> Option<Vec<u8>> {
     Some(resized.into_raw())
 }
 
+/// Try to load a texture from an optional path, falling back to a solid-color
+/// fill. If the texture loads successfully, sets the corresponding bit in
+/// `texture_mask`.
+fn load_texture_or_fallback(
+    texture_path: Option<&str>,
+    fallback: Vec<u8>,
+    texture_resolution: u32,
+    mask_bit: u32,
+    texture_mask: &mut u32,
+) -> Vec<u8> {
+    let loaded = texture_path.and_then(|path| load_and_resize(path, texture_resolution));
+    if loaded.is_some() {
+        *texture_mask |= mask_bit;
+    }
+    loaded.unwrap_or(fallback)
+}
+
 /// Build the packed GPU material data and texture layers.
 pub fn build_material_data(
     materials: &[MaterialDesc],
@@ -189,49 +206,41 @@ pub fn build_material_data(
     for mat in materials {
         let mut texture_mask = 0u32;
 
-        let albedo = mat
-            .albedo_texture
-            .as_deref()
-            .and_then(|path| load_and_resize(path, texture_resolution));
-        if albedo.is_some() {
-            texture_mask |= 1;
-        }
-        albedo_layers.push(albedo.unwrap_or_else(|| {
+        albedo_layers.push(load_texture_or_fallback(
+            mat.albedo_texture.as_deref(),
             fill_solid(
                 (mat.color[0].clamp(0.0, 1.0) * 255.0) as u8,
                 (mat.color[1].clamp(0.0, 1.0) * 255.0) as u8,
                 (mat.color[2].clamp(0.0, 1.0) * 255.0) as u8,
                 255,
                 texture_resolution,
-            )
-        }));
+            ),
+            texture_resolution,
+            1,
+            &mut texture_mask,
+        ));
 
-        let normal = mat
-            .normal_texture
-            .as_deref()
-            .and_then(|path| load_and_resize(path, texture_resolution));
-        if normal.is_some() {
-            texture_mask |= 2;
-        }
-        normal_layers
-            .push(normal.unwrap_or_else(|| fill_solid(128, 128, 255, 255, texture_resolution)));
+        normal_layers.push(load_texture_or_fallback(
+            mat.normal_texture.as_deref(),
+            fill_solid(128, 128, 255, 255, texture_resolution),
+            texture_resolution,
+            2,
+            &mut texture_mask,
+        ));
 
-        let arm = mat
-            .roughness_metallic_texture
-            .as_deref()
-            .and_then(|path| load_and_resize(path, texture_resolution));
-        if arm.is_some() {
-            texture_mask |= 4;
-        }
-        arm_layers.push(arm.unwrap_or_else(|| {
+        arm_layers.push(load_texture_or_fallback(
+            mat.roughness_metallic_texture.as_deref(),
             fill_solid(
                 255,
                 (mat.roughness.clamp(0.0, 1.0) * 255.0) as u8,
                 (mat.metallic.clamp(0.0, 1.0) * 255.0) as u8,
                 255,
                 texture_resolution,
-            )
-        }));
+            ),
+            texture_resolution,
+            4,
+            &mut texture_mask,
+        ));
 
         gpu_materials.push(GpuMaterialData::from_material_desc(mat, texture_mask));
     }

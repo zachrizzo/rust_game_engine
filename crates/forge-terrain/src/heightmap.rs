@@ -1,6 +1,8 @@
 use forge_ecs::Component;
 use serde::{Deserialize, Serialize};
 
+use crate::noise::lerp;
+
 /// Configuration for terrain dimensions and LOD.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerrainConfig {
@@ -82,12 +84,23 @@ impl TerrainComponent {
         let h01 = self.get_height(x0, y1);
         let h11 = self.get_height(x1, y1);
 
-        let h = h00 * (1.0 - fx) * (1.0 - fy)
-            + h10 * fx * (1.0 - fy)
-            + h01 * (1.0 - fx) * fy
-            + h11 * fx * fy;
+        let h = lerp(lerp(h00, h10, fx), lerp(h01, h11, fx), fy);
 
         h * self.config.height_scale
+    }
+
+    /// Sample height at `coord`, clamping to the valid range `[0, max)`.
+    #[inline]
+    fn clamped_height_x(&self, x: u32, y: u32, offset: i32) -> f32 {
+        let nx = (x as i32 + offset).clamp(0, self.width as i32 - 1) as u32;
+        self.get_height(nx, y)
+    }
+
+    /// Sample height at `coord`, clamping to the valid range `[0, max)`.
+    #[inline]
+    fn clamped_height_y(&self, x: u32, y: u32, offset: i32) -> f32 {
+        let ny = (y as i32 + offset).clamp(0, self.height as i32 - 1) as u32;
+        self.get_height(x, ny)
     }
 
     /// Compute the surface normal at integer coordinates using central differences.
@@ -95,29 +108,12 @@ impl TerrainComponent {
         let scale = self.config.height_scale;
         let cell_size = self.config.size / self.width as f32;
 
-        let hx0 = if x > 0 {
-            self.get_height(x - 1, y)
-        } else {
-            self.get_height(x, y)
-        };
-        let hx1 = if x < self.width - 1 {
-            self.get_height(x + 1, y)
-        } else {
-            self.get_height(x, y)
-        };
-        let hy0 = if y > 0 {
-            self.get_height(x, y - 1)
-        } else {
-            self.get_height(x, y)
-        };
-        let hy1 = if y < self.height - 1 {
-            self.get_height(x, y + 1)
-        } else {
-            self.get_height(x, y)
-        };
-
-        let dx = (hx1 - hx0) * scale / (2.0 * cell_size);
-        let dz = (hy1 - hy0) * scale / (2.0 * cell_size);
+        let dx = (self.clamped_height_x(x, y, 1) - self.clamped_height_x(x, y, -1))
+            * scale
+            / (2.0 * cell_size);
+        let dz = (self.clamped_height_y(x, y, 1) - self.clamped_height_y(x, y, -1))
+            * scale
+            / (2.0 * cell_size);
 
         glam::Vec3::new(-dx, 1.0, -dz).normalize()
     }

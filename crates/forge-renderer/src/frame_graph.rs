@@ -3,10 +3,10 @@
 use forge_core::ForgeResult;
 use forge_render_backend::{TextureFormat, TextureUsages};
 use forge_render_graph::{
-    CompiledRenderGraph, RenderGraphBuilder, ResourceHandle, TextureDesc, compile,
+    CompiledRenderGraph, PassBuilder, RenderGraphBuilder, ResourceHandle, TextureDesc, compile,
 };
 
-use crate::renderer::{RenderConfig, RendererHdrFormat, RendererPipelineMode, RendererSettings};
+use crate::renderer::{RenderConfig, RendererPipelineMode, RendererSettings};
 
 /// Resource handles for the shared renderer's logical frame graph.
 #[derive(Debug, Clone, Copy, Default)]
@@ -38,13 +38,6 @@ impl RendererFrameGraph {
     }
 }
 
-fn hdr_format(format: RendererHdrFormat) -> TextureFormat {
-    match format {
-        RendererHdrFormat::Rgba16Float => TextureFormat::Rgba16Float,
-        RendererHdrFormat::Rgba32Float => TextureFormat::Rgba32Float,
-    }
-}
-
 fn color_target(label: &str, width: u32, height: u32, format: TextureFormat) -> TextureDesc {
     TextureDesc {
         label: label.to_string(),
@@ -69,6 +62,19 @@ fn depth_target(label: &str, width: u32, height: u32) -> TextureDesc {
     }
 }
 
+/// Bind depth and gbuffer-normal as read dependencies on a pass when they exist.
+fn read_deferred_inputs(
+    pass: &mut PassBuilder<'_>,
+    handles: &RendererFrameGraphHandles,
+) {
+    if let Some(depth) = handles.depth {
+        pass.read(depth);
+    }
+    if let Some(gbuffer_normal) = handles.gbuffer_normal {
+        pass.read(gbuffer_normal);
+    }
+}
+
 /// Build the shared logical frame graph for the current renderer settings.
 pub fn build_renderer_frame_graph(
     render_config: &RenderConfig,
@@ -76,7 +82,7 @@ pub fn build_renderer_frame_graph(
 ) -> ForgeResult<RendererFrameGraph> {
     let width = render_config.width.max(1);
     let height = render_config.height.max(1);
-    let hdr = hdr_format(render_config.hdr_format);
+    let hdr = render_config.hdr_format.to_texture_format();
 
     let mut builder = RenderGraphBuilder::new();
     let backbuffer = builder.import_texture("backbuffer");
@@ -159,12 +165,7 @@ pub fn build_renderer_frame_graph(
     if settings.global_illumination.enabled {
         let mut gi = builder.add_pass("global_illumination");
         gi.read(lighting_input);
-        if let Some(depth) = handles.depth {
-            gi.read(depth);
-        }
-        if let Some(gbuffer_normal) = handles.gbuffer_normal {
-            gi.read(gbuffer_normal);
-        }
+        read_deferred_inputs(&mut gi, &handles);
         handles.indirect_diffuse =
             Some(gi.create_texture(color_target("indirect_diffuse", width, height, hdr)));
         present_input = handles
@@ -175,12 +176,7 @@ pub fn build_renderer_frame_graph(
     if settings.reflections.enabled {
         let mut reflections = builder.add_pass("reflections");
         reflections.read(present_input);
-        if let Some(depth) = handles.depth {
-            reflections.read(depth);
-        }
-        if let Some(gbuffer_normal) = handles.gbuffer_normal {
-            reflections.read(gbuffer_normal);
-        }
+        read_deferred_inputs(&mut reflections, &handles);
         handles.reflections =
             Some(reflections.create_texture(color_target("reflections", width, height, hdr)));
         present_input = handles.reflections.expect("reflections should exist");

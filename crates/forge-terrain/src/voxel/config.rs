@@ -157,15 +157,6 @@ pub struct VoxelWorldConfig {
 }
 
 impl VoxelWorldConfig {
-    #[inline]
-    fn normalized_voxel_scale(&self) -> f32 {
-        if self.voxel_scale.is_finite() && self.voxel_scale > 0.0 {
-            self.voxel_scale
-        } else {
-            1.0
-        }
-    }
-
     /// Fixed world-space span per chunk edge.
     pub fn chunk_world_span(&self) -> f32 {
         CHUNK_WORLD_SPAN
@@ -173,14 +164,52 @@ impl VoxelWorldConfig {
 
     /// Runtime voxel resolution per chunk edge.
     pub fn chunk_resolution(&self) -> usize {
-        let raw = (self.chunk_world_span() / self.normalized_voxel_scale()).round();
-        raw.max(MIN_CHUNK_RESOLUTION as f32) as usize
+        compute_chunk_resolution(self.voxel_scale)
     }
 
     /// Actual voxel size used at runtime after snapping to integer chunk resolution.
     pub fn effective_voxel_scale(&self) -> f32 {
-        self.chunk_world_span() / self.chunk_resolution() as f32
+        compute_effective_voxel_scale(self.voxel_scale)
     }
+
+    /// Number of vertical chunk layers needed to cover the terrain height.
+    pub fn vertical_chunk_count(&self) -> usize {
+        vertical_chunk_count(
+            self.world_gen.base_height,
+            self.world_gen.height_amplitude,
+            self.world_gen.sea_level,
+            CHUNK_WORLD_SPAN,
+        )
+    }
+}
+
+/// Compute runtime chunk resolution from a voxel scale and the fixed chunk world span.
+///
+/// This is the single source of truth for the resolution calculation used by both
+/// `VoxelWorldConfig` and `VoxelWorldSettings`.
+pub fn compute_chunk_resolution(voxel_scale: f32) -> usize {
+    let safe_scale = if voxel_scale.is_finite() && voxel_scale > 0.0 {
+        voxel_scale
+    } else {
+        1.0
+    };
+    let raw = (CHUNK_WORLD_SPAN / safe_scale).round();
+    raw.max(MIN_CHUNK_RESOLUTION as f32) as usize
+}
+
+/// Compute effective voxel scale from the resolution derived by [`compute_chunk_resolution`].
+pub fn compute_effective_voxel_scale(voxel_scale: f32) -> f32 {
+    CHUNK_WORLD_SPAN / compute_chunk_resolution(voxel_scale) as f32
+}
+
+/// Compute the number of vertical chunk layers needed to cover the terrain
+/// height plus headroom, given world-gen parameters and chunk world span.
+pub fn vertical_chunk_count(base_height: i32, height_amplitude: i32, sea_level: i32, chunk_world_span: f32) -> usize {
+    let terrain_top = (base_height + height_amplitude).max(sea_level) as f32;
+    let headroom = 14.0;
+    ((terrain_top + headroom) / chunk_world_span)
+        .ceil()
+        .max(1.0) as usize
 }
 
 impl Default for VoxelWorldConfig {

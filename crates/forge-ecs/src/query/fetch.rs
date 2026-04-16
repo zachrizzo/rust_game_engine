@@ -3,6 +3,7 @@
 use crate::change_detection::Tick;
 use crate::component::{Component, ComponentId, Components};
 use crate::entity::Entity;
+use crate::query::filter::archetype_contains_component;
 use crate::storage::archetype::Archetype;
 use crate::storage::table::Table;
 
@@ -47,12 +48,26 @@ pub unsafe trait WorldQuery {
 /// Marker trait for queries that only read from the world.
 pub unsafe trait ReadOnlyWorldQuery: WorldQuery {}
 
+/// Returns the single ComponentId for `T` as a Vec, or empty if unregistered.
+/// Shared by `&T`, `&mut T`, and `Option<&T>` to avoid duplicated one-element-vec logic.
+#[inline]
+fn single_component_ids<T: Component>(components: &Components) -> Vec<ComponentId> {
+    components.component_id::<T>().into_iter().collect()
+}
+
+/// Returns `components.component_id::<T>()`.
+/// Shared init_state implementation for `&T`, `&mut T`, and `Option<&T>`.
+#[inline]
+fn component_id_state<T: Component>(components: &Components) -> Option<ComponentId> {
+    components.component_id::<T>()
+}
+
 unsafe impl<T: Component> WorldQuery for &T {
     type Item<'w> = &'w T;
     type State = Option<ComponentId>;
 
     fn read_component_ids(components: &Components) -> Vec<ComponentId> {
-        components.component_id::<T>().into_iter().collect()
+        single_component_ids::<T>(components)
     }
 
     fn write_component_ids(_components: &Components) -> Vec<ComponentId> {
@@ -60,15 +75,11 @@ unsafe impl<T: Component> WorldQuery for &T {
     }
 
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            archetype.contains(id)
-        } else {
-            false
-        }
+        archetype_contains_component::<T>(archetype, components)
     }
 
     fn init_state(components: &Components) -> Self::State {
-        components.component_id::<T>()
+        component_id_state::<T>(components)
     }
 
     unsafe fn fetch<'w>(
@@ -99,19 +110,15 @@ unsafe impl<T: Component> WorldQuery for &mut T {
     }
 
     fn write_component_ids(components: &Components) -> Vec<ComponentId> {
-        components.component_id::<T>().into_iter().collect()
+        single_component_ids::<T>(components)
     }
 
     fn matches_archetype(archetype: &Archetype, components: &Components) -> bool {
-        if let Some(id) = components.component_id::<T>() {
-            archetype.contains(id)
-        } else {
-            false
-        }
+        archetype_contains_component::<T>(archetype, components)
     }
 
     fn init_state(components: &Components) -> Self::State {
-        components.component_id::<T>()
+        component_id_state::<T>(components)
     }
 
     unsafe fn fetch<'w>(
@@ -139,7 +146,7 @@ unsafe impl<T: Component> WorldQuery for Option<&T> {
     type State = Option<ComponentId>;
 
     fn read_component_ids(components: &Components) -> Vec<ComponentId> {
-        components.component_id::<T>().into_iter().collect()
+        single_component_ids::<T>(components)
     }
 
     fn write_component_ids(_components: &Components) -> Vec<ComponentId> {
@@ -151,7 +158,7 @@ unsafe impl<T: Component> WorldQuery for Option<&T> {
     }
 
     fn init_state(components: &Components) -> Self::State {
-        components.component_id::<T>()
+        component_id_state::<T>(components)
     }
 
     unsafe fn fetch<'w>(

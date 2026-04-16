@@ -10,7 +10,17 @@ use forge_ecs::{QueryState, World};
 use forge_math::Transform;
 
 use crate::character_controller::{CameraMode, CharacterController};
-use crate::components::{RigidBody, RigidBodyType, Velocity};
+use crate::components::{Collider, ColliderShape, RigidBody, RigidBodyType, Velocity};
+use crate::physics_world::{PhysicsWorld, DEFAULT_GRAVITY};
+
+/// Read the gravity vector from the world's `GameModeConfig` resource,
+/// falling back to [`DEFAULT_GRAVITY`] when the resource is absent.
+fn read_gravity(world: &World) -> glam::Vec3 {
+    world
+        .resource::<crate::game_mode::GameModeConfig>()
+        .map(|config| config.gravity)
+        .unwrap_or(DEFAULT_GRAVITY)
+}
 
 /// Snapshot of the input values needed by the character controller.
 ///
@@ -25,6 +35,28 @@ struct InputSnapshot {
     crouch_pressed: bool,
     jump_just_pressed: bool,
     toggle_camera_just_pressed: bool,
+}
+
+/// Maximum fall speed along the gravity axis (~180 km/h).
+const TERMINAL_VELOCITY: f32 = 50.0;
+
+/// Clamp a velocity vector so its component along `gravity_dir` never exceeds
+/// `TERMINAL_VELOCITY`. Velocity components perpendicular to gravity are
+/// unaffected.
+fn clamp_fall_speed(velocity: &mut glam::Vec3, gravity_dir: glam::Vec3) {
+    let fall_speed = velocity.dot(gravity_dir);
+    if fall_speed > TERMINAL_VELOCITY {
+        *velocity -= gravity_dir * (fall_speed - TERMINAL_VELOCITY);
+    }
+}
+
+/// Zero out any velocity component moving *with* gravity (i.e. the residual
+/// downward drift when a character is grounded).
+fn cancel_gravity_drift(velocity: &mut glam::Vec3, gravity_dir: glam::Vec3) {
+    let downward_speed = velocity.dot(gravity_dir);
+    if downward_speed > 0.0 {
+        *velocity -= gravity_dir * downward_speed;
+    }
 }
 
 /// Run the character controller movement system.
@@ -62,10 +94,7 @@ pub fn character_controller_system(world: &mut World) {
         .resource::<forge_core::Time>()
         .map(|t| t.delta_seconds())
         .unwrap_or(1.0 / 60.0);
-    let gravity = world
-        .resource::<crate::game_mode::GameModeConfig>()
-        .map(|config| config.gravity)
-        .unwrap_or(glam::Vec3::new(0.0, -9.81, 0.0));
+    let gravity = read_gravity(world);
 
     // ── 2. Collect entity data we need to mutate ─────────────────────────
     // We collect entity IDs first, then apply changes per-entity, following
@@ -108,38 +137,26 @@ pub fn character_controller_system(world: &mut World) {
         }
 
         // Read back controller values we need for velocity / transform math.
-        let (
-            yaw,
-            move_speed,
-            sprint_mult,
-            crouch_mult,
-            air_control,
-            is_grounded,
-            is_sprinting,
-            is_crouching,
-            jump_force,
-            body_type,
-        ) = {
+        let (move_speed, air_control, is_grounded, jump_force, speed_mult, forward, body_type) = {
             let body_type = world.get::<RigidBody>(entity).map(|rb| rb.body_type);
             match world.get::<CharacterController>(entity) {
-                Some(c) => (
-                    c.yaw,
-                    c.move_speed,
-                    c.sprint_multiplier,
-                    c.crouch_multiplier,
-                    c.air_control,
-                    c.is_grounded,
-                    c.is_sprinting,
-                    c.is_crouching,
-                    c.jump_force,
-                    body_type,
-                ),
+                Some(c) => {
+                    let (fwd, _) = c.facing_vectors();
+                    (
+                        c.move_speed,
+                        c.air_control,
+                        c.is_grounded,
+                        c.jump_force,
+                        c.speed_multiplier(),
+                        fwd,
+                        body_type,
+                    )
+                }
                 None => continue,
             }
         };
 
-        // Compute movement direction relative to yaw
-        let forward = glam::Vec3::new(yaw.cos(), 0.0, yaw.sin()).normalize_or_zero();
+        // Compute movement direction relative to yaw.
         let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
 
         let mut move_dir = forward * snapshot.move_forward + right * snapshot.move_right;
@@ -147,42 +164,28 @@ pub fn character_controller_system(world: &mut World) {
             move_dir = move_dir.normalize();
         }
 
-        let speed_mult = if is_sprinting {
-            sprint_mult
-        } else if is_crouching {
-            crouch_mult
-        } else {
-            1.0
-        };
-
         let control_factor = if is_grounded { 1.0 } else { air_control };
         let target_horizontal = move_dir * move_speed * speed_mult * control_factor;
 
-        // Apply velocity
+        // Apply velocity with acceleration smoothing so WASD doesn't feel binary.
+        // Ground accel is higher than air accel (air control is reduced separately).
         if let Some(velocity) = world.get_mut::<Velocity>(entity) {
-            velocity.linear.x = target_horizontal.x;
-            velocity.linear.z = target_horizontal.z;
+            let accel = if is_grounded { 30.0_f32 } else { 8.0_f32 };
+            let blend = (accel * dt).min(1.0);
+            velocity.linear.x += (target_horizontal.x - velocity.linear.x) * blend;
+            velocity.linear.z += (target_horizontal.z - velocity.linear.z) * blend;
 
             // Kinematic velocity bodies need gravity applied manually.
             if matches!(
                 body_type,
                 Some(RigidBodyType::KinematicVelocityBased) | None
             ) {
+                let gravity_dir = gravity.normalize_or_zero();
                 if !is_grounded {
                     velocity.linear += gravity * dt;
-                    // Terminal velocity cap: prevent unbounded fall speed.
-                    let gravity_dir = gravity.normalize_or_zero();
-                    let fall_speed = velocity.linear.dot(gravity_dir);
-                    let terminal_velocity = 50.0; // ~180 km/h
-                    if fall_speed > terminal_velocity {
-                        velocity.linear -= gravity_dir * (fall_speed - terminal_velocity);
-                    }
+                    clamp_fall_speed(&mut velocity.linear, gravity_dir);
                 } else {
-                    let gravity_dir = gravity.normalize_or_zero();
-                    let downward_speed = velocity.linear.dot(gravity_dir);
-                    if downward_speed > 0.0 {
-                        velocity.linear -= gravity_dir * downward_speed;
-                    }
+                    cancel_gravity_drift(&mut velocity.linear, gravity_dir);
                 }
             }
 
@@ -204,38 +207,70 @@ pub fn character_controller_system(world: &mut World) {
     }
 }
 
-/// Gravity-direction-aware ground detection based on velocity projection.
+/// Raycast-based ground detection.
 ///
-/// Projects the character's velocity onto the gravity direction and treats
-/// the character as grounded when the speed along that axis is near zero.
-/// This correctly handles custom gravity directions (not just -Y) and uses
-/// a slightly wider threshold (0.15) to reduce false negatives at the apex
-/// of small bumps.
+/// Casts a short ray downward (along the gravity direction) from just below
+/// the character's collider bottom.  The ray start is offset by the collider's
+/// half-extent along the gravity axis so it begins outside (below) the
+/// character's own shape, avoiding self-intersection.  The player's own
+/// rigid body is additionally excluded via [`PhysicsWorld::cast_ray_distance`].
 ///
-/// A future improvement could use Rapier raycasts once terrain has colliders.
+/// If the ray hits any collider within `ground_ray_length`, the character is
+/// considered grounded.
+///
+/// Requires a [`PhysicsWorld`] resource with at least a static ground plane
+/// (see [`PhysicsWorld::add_static_halfspace_floor`]).
 pub fn ground_detection_system(world: &mut World) {
-    // Read the gravity direction from GameModeConfig, falling back to -Y.
-    let gravity_dir = world
-        .resource::<crate::game_mode::GameModeConfig>()
-        .map(|config| config.gravity.normalize_or_zero())
-        .unwrap_or(glam::Vec3::NEG_Y);
+    let gravity_dir = read_gravity(world).normalize_or_zero();
 
-    // Collect grounded status for each character controller entity.
-    let updates: Vec<(forge_ecs::Entity, bool)> = {
-        let mut q =
-            QueryState::<(forge_ecs::Entity, &CharacterController, &Velocity)>::new(world);
-        let mut results = Vec::new();
-        q.for_each(world, |(entity, _cc, velocity)| {
-            // Project velocity onto gravity direction. A positive dot product
-            // means the entity is moving *with* gravity (falling); negative
-            // means against (jumping). Near-zero means effectively on the
-            // ground.
-            let speed_along_gravity = velocity.linear.dot(gravity_dir);
-            let grounded = speed_along_gravity.abs() < 0.15;
-            results.push((entity, grounded));
+    // Collect (entity, origin, collider_bottom_extent, ground_ray_length) without
+    // holding a world borrow.  We need the Collider to compute the extent of the
+    // shape along the gravity axis so the ray starts *below* the player's own shape.
+    let entity_data: Vec<(forge_ecs::Entity, glam::Vec3, f32, f32)> = {
+        let mut q = QueryState::<(
+            forge_ecs::Entity,
+            &CharacterController,
+            &Transform,
+            Option<&Collider>,
+        )>::new(world);
+        let mut data = Vec::new();
+        q.for_each(world, |(entity, cc, transform, collider)| {
+            // Distance from the entity origin to the lowest point of the collider
+            // along the gravity axis.  For a capsule this is half_height + radius.
+            // For anything else we fall back to 0 so the old behaviour is preserved.
+            let bottom_extent = collider
+                .map(|c| match c.shape {
+                    ColliderShape::Capsule { half_height, radius } => half_height + radius,
+                    ColliderShape::Ball { radius } => radius,
+                    ColliderShape::Box { half_extents } => half_extents.y,
+                    _ => 0.0,
+                })
+                .unwrap_or(0.0);
+            data.push((entity, transform.translation, bottom_extent, cc.ground_ray_length));
         });
-        results
+        data
     };
+
+    // For each character, cast a ray downward from just below the collider bottom.
+    let updates: Vec<(forge_ecs::Entity, bool)> = entity_data
+        .into_iter()
+        .map(|(entity, origin, bottom_extent, ray_len)| {
+            let grounded = world
+                .resource::<PhysicsWorld>()
+                .and_then(|pw| {
+                    // Start the ray just below the collider's lowest point so we
+                    // don't self-intersect.  A small epsilon keeps the start
+                    // outside the shape even with floating-point imprecision.
+                    let start_offset = bottom_extent + 0.02;
+                    let ray_origin = origin + gravity_dir * start_offset;
+                    // Exclude the player's own rigid body from the query.
+                    let exclude = pw.body_handle_for_entity(entity);
+                    pw.cast_ray_distance(ray_origin, gravity_dir, ray_len + 0.05, exclude)
+                })
+                .is_some();
+            (entity, grounded)
+        })
+        .collect();
 
     for (entity, grounded) in updates {
         if let Some(controller) = world.get_mut::<CharacterController>(entity) {
@@ -247,6 +282,46 @@ pub fn ground_detection_system(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Create a World pre-loaded with input resources needed by
+    /// `character_controller_system`. Centralises the repeated
+    /// resource-insertion pattern that appeared in most controller tests.
+    ///
+    /// Note: `Time` is intentionally omitted so the system uses its
+    /// fallback of `1/60s`, which is sufficient for unit tests.
+    fn world_with_input_resources() -> World {
+        let mut world = World::new();
+        world.insert_resource(forge_input::InputState::new());
+        world.insert_resource(forge_input::default_player_bindings());
+        world
+    }
+
+    /// Press a key, update the input map, and install both into `world`.
+    /// Replaces the 5-line press-key-and-insert boilerplate that several
+    /// tests duplicated.
+    fn press_key_and_insert(world: &mut World, key: forge_input::KeyCode) {
+        let mut input = forge_input::InputState::new();
+        let mut map = forge_input::default_player_bindings();
+        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(key));
+        map.update(&input);
+        world.insert_resource(input);
+        world.insert_resource(map);
+    }
+
+    /// DRY FIX #10: Spawn a character-controller entity with the given
+    /// grounded state and return it. Eliminates the repeated 4-component
+    /// tuple `(CharacterController { is_grounded, .. }, Transform, Velocity)`
+    /// pattern duplicated across movement/jump tests.
+    fn spawn_controller_entity(world: &mut World, is_grounded: bool) -> forge_ecs::Entity {
+        world.spawn((
+            CharacterController {
+                is_grounded,
+                ..Default::default()
+            },
+            Transform::default(),
+            Velocity::default(),
+        ))
+    }
 
     #[test]
     fn character_controller_system_no_panic_on_empty_world() {
@@ -262,11 +337,7 @@ mod tests {
 
     #[test]
     fn character_controller_system_no_panic_with_resources_but_no_entities() {
-        let mut world = World::new();
-        world.insert_resource(forge_input::InputState::new());
-        world.insert_resource(forge_input::default_player_bindings());
-        world.insert_resource(forge_core::Time::new());
-
+        let mut world = world_with_input_resources();
         character_controller_system(&mut world);
     }
 
@@ -276,10 +347,7 @@ mod tests {
 
         let entity = world.spawn((
             CharacterController::default(),
-            Velocity {
-                linear: glam::Vec3::new(1.0, 0.0, 0.0),
-                angular: glam::Vec3::ZERO,
-            },
+            Velocity::from_linear(glam::Vec3::new(1.0, 0.0, 0.0)),
         ));
 
         ground_detection_system(&mut world);
@@ -297,10 +365,7 @@ mod tests {
 
         let entity = world.spawn((
             CharacterController::default(),
-            Velocity {
-                linear: glam::Vec3::new(0.0, -5.0, 0.0),
-                angular: glam::Vec3::ZERO,
-            },
+            Velocity::from_linear(glam::Vec3::new(0.0, -5.0, 0.0)),
         ));
 
         ground_detection_system(&mut world);
@@ -325,19 +390,13 @@ mod tests {
         // Moving along Y and Z (not X), so velocity projected onto gravity (-X) is ~0.
         let grounded_entity = world.spawn((
             CharacterController::default(),
-            Velocity {
-                linear: glam::Vec3::new(0.0, 3.0, 2.0),
-                angular: glam::Vec3::ZERO,
-            },
+            Velocity::from_linear(glam::Vec3::new(0.0, 3.0, 2.0)),
         ));
 
         // Moving along -X (with gravity), so velocity along gravity is large.
         let falling_entity = world.spawn((
             CharacterController::default(),
-            Velocity {
-                linear: glam::Vec3::new(-5.0, 0.0, 0.0),
-                angular: glam::Vec3::ZERO,
-            },
+            Velocity::from_linear(glam::Vec3::new(-5.0, 0.0, 0.0)),
         ));
 
         ground_detection_system(&mut world);
@@ -358,29 +417,9 @@ mod tests {
     #[test]
     fn character_controller_system_updates_velocity_from_input() {
         let mut world = World::new();
+        press_key_and_insert(&mut world, forge_input::KeyCode::W);
 
-        // Set up resources.
-        let mut input = forge_input::InputState::new();
-        let mut map = forge_input::default_player_bindings();
-
-        // Press W to move forward.
-        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
-            forge_input::KeyCode::W,
-        ));
-        map.update(&input);
-
-        world.insert_resource(input);
-        world.insert_resource(map);
-        world.insert_resource(forge_core::Time::new());
-
-        let entity = world.spawn((
-            CharacterController {
-                is_grounded: true,
-                ..Default::default()
-            },
-            Transform::default(),
-            Velocity::default(),
-        ));
+        let entity = spawn_controller_entity(&mut world, true);
 
         character_controller_system(&mut world);
 
@@ -395,28 +434,9 @@ mod tests {
     #[test]
     fn character_controller_system_jump_sets_vertical_velocity() {
         let mut world = World::new();
+        press_key_and_insert(&mut world, forge_input::KeyCode::Space);
 
-        let mut input = forge_input::InputState::new();
-        let mut map = forge_input::default_player_bindings();
-
-        // Press Space to jump.
-        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
-            forge_input::KeyCode::Space,
-        ));
-        map.update(&input);
-
-        world.insert_resource(input);
-        world.insert_resource(map);
-        world.insert_resource(forge_core::Time::new());
-
-        let entity = world.spawn((
-            CharacterController {
-                is_grounded: true,
-                ..Default::default()
-            },
-            Transform::default(),
-            Velocity::default(),
-        ));
+        let entity = spawn_controller_entity(&mut world, true);
 
         character_controller_system(&mut world);
 
@@ -431,27 +451,9 @@ mod tests {
     #[test]
     fn character_controller_system_no_jump_when_airborne() {
         let mut world = World::new();
+        press_key_and_insert(&mut world, forge_input::KeyCode::Space);
 
-        let mut input = forge_input::InputState::new();
-        let mut map = forge_input::default_player_bindings();
-
-        input.process_event(&forge_input::state::RawInputEvent::KeyPressed(
-            forge_input::KeyCode::Space,
-        ));
-        map.update(&input);
-
-        world.insert_resource(input);
-        world.insert_resource(map);
-        world.insert_resource(forge_core::Time::new());
-
-        let entity = world.spawn((
-            CharacterController {
-                is_grounded: false,
-                ..Default::default()
-            },
-            Transform::default(),
-            Velocity::default(),
-        ));
+        let entity = spawn_controller_entity(&mut world, false);
 
         character_controller_system(&mut world);
 
@@ -466,9 +468,7 @@ mod tests {
 
     #[test]
     fn character_controller_system_uses_game_mode_gravity_for_kinematic_players() {
-        let mut world = World::new();
-        world.insert_resource(forge_input::InputState::new());
-        world.insert_resource(forge_input::default_player_bindings());
+        let mut world = world_with_input_resources();
         world.insert_resource(crate::game_mode::GameModeConfig {
             gravity: glam::Vec3::new(0.0, -20.0, 0.0),
             ..Default::default()

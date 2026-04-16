@@ -24,53 +24,109 @@
 //! This approximation is applied during forward-pass compositing, not inside
 //! the GTAO compute shader itself.
 
-use serde::{Deserialize, Serialize};
+use crate::common::{
+    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
+    clamp_f32, clamp_u32, postprocess_config,
+    temporal_blend_default, DEFAULT_HALF_RES, DEFAULT_INTENSITY,
+};
 
-/// Default value for [`GtaoConfig::temporal_blend`].
-fn default_temporal_blend() -> f32 {
-    0.9
-}
-
-/// Configuration for the GTAO ambient-occlusion pass.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct GtaoConfig {
-    /// World-space AO search radius.
-    pub radius: f32,
-    /// Strength multiplier applied to the final AO value.
-    pub intensity: f32,
-    /// Number of directional slices sampled around each pixel.
-    pub slices: u32,
-    /// Number of depth-buffer steps taken along each slice.
-    pub steps: u32,
-    /// When true the AO pass runs at half the framebuffer resolution
-    /// and is upsampled before compositing.
-    pub half_res: bool,
-    /// Enable temporal reprojection of AO results.
-    #[serde(default)]
-    pub temporal_enabled: bool,
-    /// Blend factor for temporal AO (0.0-1.0). Higher = more history.
-    #[serde(default = "default_temporal_blend")]
-    pub temporal_blend: f32,
-    /// Enable multi-bounce approximation (accounts for light bouncing in concavities).
-    #[serde(default)]
-    pub multi_bounce: bool,
-    /// Enable bilateral upsampling when using half_res mode.
-    #[serde(default)]
-    pub bilateral_upsample: bool,
+postprocess_config! {
+    /// Configuration for the GTAO ambient-occlusion pass.
+    pub struct GtaoConfig {
+        /// World-space AO search radius.
+        pub radius: f32,
+        /// Strength multiplier applied to the final AO value.
+        pub intensity: f32,
+        /// Number of directional slices sampled around each pixel.
+        pub slices: u32,
+        /// Number of depth-buffer steps taken along each slice.
+        pub steps: u32,
+        /// When true the AO pass runs at half the framebuffer resolution
+        /// and is upsampled before compositing.
+        pub half_res: bool,
+        /// Enable temporal reprojection of AO results.
+        pub temporal_enabled: bool,
+        /// Blend factor for temporal AO (0.0-1.0). Higher = more history.
+        #[serde(default = "temporal_blend_default::value")]
+        pub temporal_blend: f32,
+        /// Enable multi-bounce approximation (accounts for light bouncing in concavities).
+        pub multi_bounce: bool,
+        /// Enable bilateral upsampling when using half_res mode.
+        pub bilateral_upsample: bool,
+    }
 }
 
 impl Default for GtaoConfig {
     fn default() -> Self {
         Self {
             radius: 1.5,
-            intensity: 1.0,
+            intensity: DEFAULT_INTENSITY,
             slices: 4,
             steps: 4,
-            half_res: true,
+            half_res: DEFAULT_HALF_RES,
             temporal_enabled: false,
-            temporal_blend: default_temporal_blend(),
+            temporal_blend: temporal_blend_default::value(),
             multi_bounce: false,
             bilateral_upsample: false,
+        }
+    }
+}
+
+// Fix 8: PostProcessEffect — GTAO has no `enabled` toggle; it is active when
+// intensity > 0.
+impl PostProcessEffect for GtaoConfig {
+    fn is_enabled(&self) -> bool {
+        self.intensity > 0.0
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.intensity = 0.0;
+        }
+    }
+
+    fn effect_name(&self) -> &'static str {
+        "GTAO"
+    }
+}
+
+// Fix 9: Quality presets.
+impl QualityPreset for GtaoConfig {
+    fn from_quality(quality: Quality) -> Self {
+        match quality {
+            Quality::Low => Self {
+                slices: 2, steps: 2, half_res: true,
+                temporal_enabled: false, multi_bounce: false,
+                bilateral_upsample: false,
+                ..Self::default()
+            },
+            Quality::Medium => Self::default(),
+            Quality::High => Self {
+                slices: 6, steps: 6, half_res: false,
+                temporal_enabled: true, multi_bounce: true,
+                bilateral_upsample: true,
+                ..Self::default()
+            },
+            Quality::Ultra => Self {
+                slices: 8, steps: 8, half_res: false,
+                temporal_enabled: true, multi_bounce: true,
+                bilateral_upsample: true,
+                ..Self::default()
+            },
+        }
+    }
+}
+
+// Fix 10: Validate/clamp fields.
+impl ValidateConfig for GtaoConfig {
+    fn validated(self) -> Self {
+        Self {
+            radius: clamp_f32(self.radius, 0.1, 10.0),
+            intensity: clamp_f32(self.intensity, 0.0, 5.0),
+            slices: clamp_u32(self.slices, 1, 16),
+            steps: clamp_u32(self.steps, 1, 16),
+            temporal_blend: clamp_f32(self.temporal_blend, 0.0, 1.0),
+            ..self
         }
     }
 }
@@ -98,7 +154,7 @@ mod tests {
     fn gtao_config_default() {
         let cfg = GtaoConfig::default();
         assert_eq!(cfg.radius, 1.5);
-        assert_eq!(cfg.intensity, 1.0);
+        assert_eq!(cfg.intensity, DEFAULT_INTENSITY);
         assert_eq!(cfg.slices, 4);
         assert_eq!(cfg.steps, 4);
         assert!(cfg.half_res);
@@ -110,20 +166,21 @@ mod tests {
 
     #[test]
     fn gtao_config_ron_roundtrip() {
-        let cfg = GtaoConfig {
-            radius: 2.0,
-            intensity: 0.8,
-            slices: 8,
-            steps: 6,
-            half_res: false,
-            temporal_enabled: true,
-            temporal_blend: 0.85,
-            multi_bounce: true,
-            bilateral_upsample: true,
-        };
-        let serialized = ron::to_string(&cfg).expect("serialize");
-        let deserialized: GtaoConfig = ron::from_str(&serialized).expect("deserialize");
-        assert_eq!(cfg, deserialized);
+        use crate::test_utils::assert_ron_roundtrip;
+        assert_ron_roundtrip!(
+            GtaoConfig {
+                radius: 2.0,
+                intensity: 0.8,
+                slices: 8,
+                steps: 6,
+                half_res: false,
+                temporal_enabled: true,
+                temporal_blend: 0.85,
+                multi_bounce: true,
+                bilateral_upsample: true,
+            },
+            GtaoConfig
+        );
     }
 
     #[test]
@@ -146,25 +203,54 @@ mod tests {
 
     #[test]
     fn multi_bounce_ao_identity() {
-        // With albedo 0 there is no bounce contribution.
         let ao = 0.5;
         assert_eq!(multi_bounce_ao(ao, 0.0), ao);
     }
 
     #[test]
     fn multi_bounce_ao_white_surface() {
-        // With full albedo the AO is lifted.
         let ao = 0.5_f32;
         let result = multi_bounce_ao(ao, 1.0);
-        // 0.5 + 1.0 * 0.5 * 0.5 = 0.75
         assert!((result - 0.75).abs() < 1e-6);
     }
 
     #[test]
     fn multi_bounce_ao_extremes() {
-        // Fully occluded (ao=0) stays 0 regardless of albedo.
         assert_eq!(multi_bounce_ao(0.0, 1.0), 0.0);
-        // Fully unoccluded (ao=1) stays 1 regardless of albedo.
         assert_eq!(multi_bounce_ao(1.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn gtao_effect_trait() {
+        let mut cfg = GtaoConfig::default();
+        assert!(cfg.is_enabled());
+        assert_eq!(cfg.effect_name(), "GTAO");
+        cfg.set_enabled(false);
+        assert!(!cfg.is_enabled());
+    }
+
+    #[test]
+    fn gtao_quality_presets() {
+        let low = GtaoConfig::from_quality(Quality::Low);
+        let ultra = GtaoConfig::from_quality(Quality::Ultra);
+        assert!(low.slices < ultra.slices);
+        assert!(low.steps < ultra.steps);
+    }
+
+    #[test]
+    fn gtao_validate_clamps() {
+        let cfg = GtaoConfig {
+            radius: 0.0,
+            intensity: -1.0,
+            slices: 0,
+            steps: 100,
+            temporal_blend: 2.0,
+            ..GtaoConfig::default()
+        }.validated();
+        assert_eq!(cfg.radius, 0.1);
+        assert_eq!(cfg.intensity, 0.0);
+        assert_eq!(cfg.slices, 1);
+        assert_eq!(cfg.steps, 16);
+        assert_eq!(cfg.temporal_blend, 1.0);
     }
 }

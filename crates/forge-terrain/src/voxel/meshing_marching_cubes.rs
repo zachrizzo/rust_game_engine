@@ -1,6 +1,6 @@
-use super::Voxel;
-use super::VoxelMaterial;
+use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color, normalize_vec3_or};
 use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
+use crate::noise::lerp;
 
 const ISO_LEVEL: f32 = 0.5;
 
@@ -333,26 +333,21 @@ fn interpolate_vertex(p1: [f32; 3], p2: [f32; 3], v1: f32, v2: f32) -> [f32; 3] 
         return p1;
     }
     let t = (ISO_LEVEL - v1) / (v2 - v1);
-    [
-        p1[0] + t * (p2[0] - p1[0]),
-        p1[1] + t * (p2[1] - p1[1]),
-        p1[2] + t * (p2[2] - p1[2]),
-    ]
+    [lerp(p1[0], p2[0], t), lerp(p1[1], p2[1], t), lerp(p1[2], p2[2], t)]
 }
 
 #[allow(dead_code)]
 fn compute_normal(v0: [f32; 3], v1: [f32; 3], v2: [f32; 3]) -> [f32; 3] {
     let u = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
     let v = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-    let nx = u[1] * v[2] - u[2] * v[1];
-    let ny = u[2] * v[0] - u[0] * v[2];
-    let nz = u[0] * v[1] - u[1] * v[0];
-    let len = (nx * nx + ny * ny + nz * nz).sqrt();
-    if len < 1e-10 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [nx / len, ny / len, nz / len]
-    }
+    normalize_vec3_or(
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ],
+        [0.0, 1.0, 0.0],
+    )
 }
 
 /// Compute a smooth normal from the density gradient at an edge vertex.
@@ -384,12 +379,7 @@ fn gradient_normal(
         + fx * ((1.0 - fy) * (d[2] - d[1]) + fy * (d[6] - d[5]));
 
     // Normal = negated normalized gradient (points from solid toward air)
-    let len = (dx * dx + dy * dy + dz * dz).sqrt();
-    if len < 1e-10 {
-        [0.0, 1.0, 0.0]
-    } else {
-        [-dx / len, -dy / len, -dz / len]
-    }
+    normalize_vec3_or([-dx, -dy, -dz], [0.0, 1.0, 0.0])
 }
 
 pub fn mesh_chunk_marching_cubes_with_neighbors(
@@ -401,12 +391,7 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
 ) -> ChunkMesh {
     let mut mesh = ChunkMesh::new();
     let cs = chunk.resolution();
-    // Use the original (pre-downsample) resolution for world-space base so that
-    // LOD-downsampled chunks still map to the correct world coordinates.
-    let cs_i32 = original_chunk_resolution as i32;
-    let base_x = chunk.position.x * cs_i32;
-    let base_y = chunk.position.y * cs_i32;
-    let base_z = chunk.position.z * cs_i32;
+    let (base_x, base_y, base_z) = chunk_voxel_base(chunk.position, original_chunk_resolution);
 
     for x in 0..cs {
         for y in 0..cs {
@@ -440,10 +425,7 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                 // Precompute per-corner colors for interpolation
                 let mut corner_colors = [[0.5f32, 0.5, 0.5]; 8];
                 for i in 0..8 {
-                    corner_colors[i] = materials
-                        .get(corner_materials[i].0 as usize)
-                        .map(|m| m.color)
-                        .unwrap_or([1.0, 0.0, 1.0]);
+                    corner_colors[i] = material_color(materials, corner_materials[i]);
                 }
 
                 // Compute edge vertices, per-edge colors, materials, and smooth normals
@@ -520,32 +502,22 @@ pub fn mesh_chunk_marching_cubes_with_neighbors(
                 let tri_row = &TRI_TABLE[case_index as usize];
                 let mut i = 0;
                 while i < 16 && tri_row[i] >= 0 {
-                    let e0 = tri_row[i] as usize;
-                    let e1 = tri_row[i + 1] as usize;
-                    let e2 = tri_row[i + 2] as usize;
+                    let edges = [
+                        tri_row[i] as usize,
+                        tri_row[i + 1] as usize,
+                        tri_row[i + 2] as usize,
+                    ];
 
                     let base_idx = mesh.vertices.len() as u32;
-                    mesh.vertices.push(VoxelVertex {
-                        position: edge_verts[e0],
-                        normal: edge_normals[e0],
-                        color: edge_colors[e0],
-                        material_id: edge_materials[e0],
-                    });
-                    mesh.vertices.push(VoxelVertex {
-                        position: edge_verts[e1],
-                        normal: edge_normals[e1],
-                        color: edge_colors[e1],
-                        material_id: edge_materials[e1],
-                    });
-                    mesh.vertices.push(VoxelVertex {
-                        position: edge_verts[e2],
-                        normal: edge_normals[e2],
-                        color: edge_colors[e2],
-                        material_id: edge_materials[e2],
-                    });
-                    mesh.indices.push(base_idx);
-                    mesh.indices.push(base_idx + 2); // swapped: fix winding for backface culling
-                    mesh.indices.push(base_idx + 1); // swapped
+                    for &e in &edges {
+                        mesh.vertices.push(VoxelVertex {
+                            position: edge_verts[e],
+                            normal: edge_normals[e],
+                            color: edge_colors[e],
+                            material_id: edge_materials[e],
+                        });
+                    }
+                    mesh.push_tri_indices(base_idx);
 
                     i += 3;
                 }
@@ -563,11 +535,9 @@ pub fn mesh_chunk_marching_cubes(
     materials: &[VoxelMaterial],
     voxel_scale: f32,
 ) -> ChunkMesh {
-    let cs_i32 = chunk.resolution() as i32;
-    let base_x = chunk.position.x * cs_i32;
-    let base_y = chunk.position.y * cs_i32;
-    let base_z = chunk.position.z * cs_i32;
-    let cs = chunk.resolution() as i32;
+    let res = chunk.resolution();
+    let (base_x, base_y, base_z) = chunk_voxel_base(chunk.position, res);
+    let cs = res as i32;
 
     mesh_chunk_marching_cubes_with_neighbors(
         chunk,
@@ -583,7 +553,7 @@ pub fn mesh_chunk_marching_cubes(
             }
         },
         voxel_scale,
-        chunk.resolution(),
+        res,
     )
 }
 

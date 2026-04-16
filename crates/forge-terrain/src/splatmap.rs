@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::heightmap::TerrainComponent;
+use crate::voxel::normalize_weights;
 
 /// Defines the set of texture layers applied to a terrain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +24,19 @@ pub struct TerrainLayer {
     pub height_min: Option<f32>,
     /// Auto-assign below this normalized height.
     pub height_max: Option<f32>,
+}
+
+/// Compute a smooth blend score for `value` within the range `[min, max]`.
+/// Returns 0.0 when `value` is outside the range, and approaches 1.0 near the center.
+#[inline]
+fn range_blend_score(value: f32, min: f32, max: f32) -> f32 {
+    if value < min || value > max {
+        return 0.0;
+    }
+    let range = max - min;
+    let center = (min + max) * 0.5;
+    let dist = (value - center).abs() / (range * 0.5);
+    1.0 - dist.clamp(0.0, 1.0)
 }
 
 /// Per-texel blend weights for up to 4 terrain layers.
@@ -72,23 +86,12 @@ impl SplatMap {
 
                     if let (Some(smin), Some(smax)) = (layer.slope_min, layer.slope_max) {
                         criteria += 1;
-                        if slope_deg >= smin && slope_deg <= smax {
-                            // Smooth blend based on how centered the slope is
-                            let range = smax - smin;
-                            let center = (smin + smax) * 0.5;
-                            let dist = (slope_deg - center).abs() / (range * 0.5);
-                            score += 1.0 - dist.clamp(0.0, 1.0);
-                        }
+                        score += range_blend_score(slope_deg, smin, smax);
                     }
 
                     if let (Some(hmin), Some(hmax)) = (layer.height_min, layer.height_max) {
                         criteria += 1;
-                        if h >= hmin && h <= hmax {
-                            let range = hmax - hmin;
-                            let center = (hmin + hmax) * 0.5;
-                            let dist = (h - center).abs() / (range * 0.5);
-                            score += 1.0 - dist.clamp(0.0, 1.0);
-                        }
+                        score += range_blend_score(h, hmin, hmax);
                     }
 
                     if criteria > 0 {
@@ -96,18 +99,36 @@ impl SplatMap {
                     }
                 }
 
-                // If no layer matched, default to layer 0
-                let total: f32 = w.iter().sum();
-                if total < 1e-6 {
-                    w[0] = 1.0;
-                } else {
-                    // Normalize
-                    for v in &mut w {
-                        *v /= total;
-                    }
-                }
+                normalize_weights(&mut w, 0);
 
                 self.weights[(y * self.width + x) as usize] = w;
+            }
+        }
+    }
+
+    /// Iterate over all texel indices within a circular brush, calling `f`
+    /// with each texel index and its distance from the brush center.
+    fn for_each_brush_texel(
+        &self,
+        cx: i32,
+        cy: i32,
+        radius: f32,
+        mut f: impl FnMut(usize, f32),
+    ) {
+        let r = radius.ceil() as i32;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let px = cx + dx;
+                let py = cy + dy;
+                if px < 0 || py < 0 || px >= self.width as i32 || py >= self.height as i32 {
+                    continue;
+                }
+                let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                if dist > radius {
+                    continue;
+                }
+                let idx = (py as u32 * self.width + px as u32) as usize;
+                f(idx, dist);
             }
         }
     }
@@ -118,64 +139,30 @@ impl SplatMap {
             return;
         }
 
-        let r = radius.ceil() as i32;
         let cx = cx as i32;
         let cy = cy as i32;
 
-        for dy in -r..=r {
-            for dx in -r..=r {
-                let px = cx + dx;
-                let py = cy + dy;
-                if px < 0 || py < 0 || px >= self.width as i32 || py >= self.height as i32 {
-                    continue;
-                }
+        // Collect affected indices first (avoids borrowing issues with for_each_brush_texel).
+        let mut affected: Vec<(usize, f32)> = Vec::new();
+        self.for_each_brush_texel(cx, cy, radius, |idx, dist| {
+            affected.push((idx, dist));
+        });
 
-                let dist = ((dx * dx + dy * dy) as f32).sqrt();
-                if dist > radius {
-                    continue;
-                }
-
-                // Falloff from center
-                let falloff = 1.0 - (dist / radius);
-                let amount = strength * falloff;
-
-                let idx = (py as u32 * self.width + px as u32) as usize;
-                let w = &mut self.weights[idx];
-                w[layer] = (w[layer] + amount).min(1.0);
-            }
+        for &(idx, dist) in &affected {
+            let falloff = 1.0 - (dist / radius);
+            let amount = strength * falloff;
+            self.weights[idx][layer] = (self.weights[idx][layer] + amount).min(1.0);
         }
 
-        // Normalize affected region
-        for dy in -r..=r {
-            for dx in -r..=r {
-                let px = cx + dx;
-                let py = cy + dy;
-                if px < 0 || py < 0 || px >= self.width as i32 || py >= self.height as i32 {
-                    continue;
-                }
-                let idx = (py as u32 * self.width + px as u32) as usize;
-                let w = &mut self.weights[idx];
-                let total: f32 = w.iter().sum();
-                if total > 0.0 {
-                    for v in w.iter_mut() {
-                        *v /= total;
-                    }
-                }
-            }
+        for &(idx, _) in &affected {
+            normalize_weights(&mut self.weights[idx], 0);
         }
     }
 
     /// Ensure all weights sum to 1.0 per texel.
     pub fn normalize(&mut self) {
         for w in &mut self.weights {
-            let total: f32 = w.iter().sum();
-            if total > 0.0 {
-                for v in w.iter_mut() {
-                    *v /= total;
-                }
-            } else {
-                w[0] = 1.0;
-            }
+            normalize_weights(w, 0);
         }
     }
 }

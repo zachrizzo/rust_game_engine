@@ -31,6 +31,16 @@ impl Default for RendererHdrFormat {
     }
 }
 
+impl RendererHdrFormat {
+    /// Convert to the corresponding `forge_render_backend::TextureFormat`.
+    pub fn to_texture_format(self) -> forge_render_backend::TextureFormat {
+        match self {
+            Self::Rgba16Float => forge_render_backend::TextureFormat::Rgba16Float,
+            Self::Rgba32Float => forge_render_backend::TextureFormat::Rgba32Float,
+        }
+    }
+}
+
 /// High-level lighting quality tiers.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LightingQuality {
@@ -309,19 +319,20 @@ mod tests {
 
     #[test]
     fn render_config_serde_roundtrip() {
-        let config = RenderConfig {
-            width: 2560,
-            height: 1440,
-            vsync: false,
-            msaa_samples: 4,
-            shadows_enabled: true,
-            max_shadow_lights: 8,
-            hdr_format: RendererHdrFormat::Rgba32Float,
-            pipeline_mode: RendererPipelineMode::Forward,
-        };
-        let json = serde_json::to_string(&config).expect("serialize");
-        let deserialized: RenderConfig = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(config, deserialized);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(
+            RenderConfig {
+                width: 2560,
+                height: 1440,
+                vsync: false,
+                msaa_samples: 4,
+                shadows_enabled: true,
+                max_shadow_lights: 8,
+                hdr_format: RendererHdrFormat::Rgba32Float,
+                pipeline_mode: RendererPipelineMode::Forward,
+            },
+            RenderConfig
+        );
     }
 
     #[test]

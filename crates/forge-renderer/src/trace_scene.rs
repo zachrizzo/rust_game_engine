@@ -153,6 +153,15 @@ impl SurfaceCache {
     }
 }
 
+/// Snap a 3-component position to a grid with the given cell size.
+fn snap_to_grid(pos: [f32; 3], cell_size: f32) -> [f32; 3] {
+    let mut result = [0.0f32; 3];
+    for axis in 0..3 {
+        result[axis] = (pos[axis] / cell_size).round() * cell_size;
+    }
+    result
+}
+
 /// One radiance-cache clipmap level.
 ///
 /// Each level is a 3D grid of irradiance probes centered on the camera.
@@ -197,15 +206,10 @@ impl RadianceClipmap {
 
     /// Snap the center to the probe grid to avoid swimming artifacts.
     pub fn snap_center(&mut self, camera_pos: [f32; 3]) {
-        let cs = self.cell_size;
-        if cs <= 0.0 {
+        if self.cell_size <= 0.0 {
             return;
         }
-        self.world_center = [
-            (camera_pos[0] / cs).round() * cs,
-            (camera_pos[1] / cs).round() * cs,
-            (camera_pos[2] / cs).round() * cs,
-        ];
+        self.world_center = snap_to_grid(camera_pos, self.cell_size);
     }
 
     /// Convert a world position to a probe grid index (i, j, k), or `None` if out of bounds.
@@ -406,8 +410,7 @@ mod tests {
             },
         };
 
-        let json = serde_json::to_string(&scene).expect("serialize trace scene");
-        let restored: TraceScene = serde_json::from_str(&json).expect("deserialize trace scene");
-        assert_eq!(scene, restored);
+        use crate::test_utils::assert_json_roundtrip;
+        assert_json_roundtrip!(scene, TraceScene);
     }
 }

@@ -147,7 +147,7 @@ const PRESET_ENTRIES: &[PresetEntry] = &[
     PresetEntry {
         preset: EntityPreset::SpawnPoint,
         menu_label: "Spawn Point",
-        list_label: "Player Start",
+        list_label: "Spawn Point",
         category: PlacementCategory::Gameplay,
     },
     PresetEntry {

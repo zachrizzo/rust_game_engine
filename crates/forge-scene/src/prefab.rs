@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use forge_core::{ForgeError, ForgeResult};
+use forge_core::ForgeResult;
 
 use crate::scene::{ComponentDescriptor, EntityDescriptor};
 
@@ -28,34 +28,43 @@ impl Prefab {
 
     /// Convert this prefab into an entity descriptor for spawning.
     pub fn to_entity_descriptor(&self) -> EntityDescriptor {
-        EntityDescriptor {
-            name: self.name.clone(),
-            components: self.components.clone(),
-            children: self.children.clone(),
+        self.clone().into()
+    }
+}
+
+impl From<Prefab> for EntityDescriptor {
+    fn from(prefab: Prefab) -> Self {
+        Self {
+            name: prefab.name,
+            components: prefab.components,
+            children: prefab.children,
+        }
+    }
+}
+
+impl From<EntityDescriptor> for Prefab {
+    fn from(desc: EntityDescriptor) -> Self {
+        Self {
+            name: desc.name,
+            components: desc.components,
+            children: desc.children,
         }
     }
 }
 
 /// Load a prefab from a `.prefab.ron` file.
 pub fn load_prefab(path: &Path) -> ForgeResult<Prefab> {
-    let contents = std::fs::read_to_string(path)?;
-    load_prefab_from_str(&contents)
+    crate::load_ron_file(path, "prefab")
 }
 
 /// Load a prefab from a RON string.
 pub fn load_prefab_from_str(ron_str: &str) -> ForgeResult<Prefab> {
-    ron::from_str(ron_str).map_err(|e| ForgeError::Scene(format!("Failed to parse prefab: {}", e)))
+    crate::parse_ron(ron_str, "prefab")
 }
 
 /// Save a prefab to a `.prefab.ron` file.
 pub fn save_prefab(prefab: &Prefab, path: &Path) -> ForgeResult<()> {
-    let pretty = ron::ser::PrettyConfig::new()
-        .depth_limit(8)
-        .struct_names(true);
-    let ron_str = ron::ser::to_string_pretty(prefab, pretty)
-        .map_err(|e| ForgeError::Serialization(format!("Failed to serialize prefab: {}", e)))?;
-    std::fs::write(path, ron_str)?;
-    Ok(())
+    crate::save_ron_file(prefab, path, "prefab")
 }
 
 #[cfg(test)]

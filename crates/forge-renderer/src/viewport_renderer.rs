@@ -8,16 +8,11 @@ use crate::{
 };
 
 /// Presentation mode for the shared viewport renderer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RendererViewportMode {
+    #[default]
     TextureBacked,
     SurfaceBacked,
-}
-
-impl Default for RendererViewportMode {
-    fn default() -> Self {
-        Self::TextureBacked
-    }
 }
 
 /// Host-facing description of the viewport renderer output.

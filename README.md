@@ -47,10 +47,10 @@ cargo build
 ### Run the Editor
 
 ```bash
-cargo run -p forge-editor-bin
+cargo run -p forge-editor-bin -- --project .
 ```
 
-The editor opens with a default scene containing a floor plane, cubes with physics, a directional light, and an atmospheric sky. Use the viewport to orbit (Alt+left mouse), pan (Alt+middle mouse), and zoom (scroll wheel). Select entities by clicking them in the viewport or the scene hierarchy panel. Use W/E/R to switch between translate, rotate, and scale gizmo modes.
+The editor opens the project's `default_scene` from `project.ron` when available. Use the viewport to orbit (Alt+left mouse), pan (Alt+middle mouse), and zoom (scroll wheel). Select entities by clicking them in the viewport or the scene hierarchy panel. Use W/E/R to switch between translate, rotate, and scale gizmo modes.
 
 ### Run the CLI
 
@@ -69,7 +69,10 @@ This creates a project with the standard layout:
 
 ```
 my_game/
-  project.ron          # Project configuration
+  project.ron          # Project configuration (name, version, default_scene, output_name)
+  CLAUDE.md            # Project-specific AI guidance
+  prefabs/
+    player.prefab.ron  # Example prefab
   scenes/
     main.scene.ron     # Default scene with camera, light, and cube
   scripts/
@@ -83,6 +86,14 @@ my_game/
 ```bash
 cargo run -p forge-cli -- run --project ./my_game
 ```
+
+### Build a Native Package
+
+```bash
+cargo run -p forge-cli -- build --project ./my_game
+```
+
+This creates a runnable desktop package in `./my_game/build/native/<output_name>/`.
 
 ## Project Structure
 
@@ -147,12 +158,11 @@ forge-engine/
 
   examples/
     hello_cube/               # Minimal standalone wgpu cube example
-    open_world/               # Open world game template
-    platformer/               # Platformer game template
 
   templates/
     default/                  # Default project template used by `forge new`
       project.ron
+      prefabs/player.prefab.ron
       scenes/main.scene.ron
       scripts/hello.rhai
       scripts/player.rhai
@@ -257,24 +267,22 @@ Scene(
 
 ### MCP (Model Context Protocol)
 
-The engine exposes an MCP server that AI agents can connect to via stdio. This allows AI to create entities, modify components, load/save scenes, run scripts, and control play mode programmatically.
+The engine exposes a headless MCP server over stdio. Forge 0.1 treats a curated subset as stable: scene load/save, entity CRUD, common component editing, play/stop control, and diagnostics/logs.
 
-Available MCP tools:
+Stable MCP tools:
 - `forge_load_scene` / `forge_save_scene` -- Load or save scene files
 - `forge_get_scene_tree` -- Get the full entity hierarchy
 - `forge_spawn_entity` / `forge_despawn_entity` -- Create or destroy entities
 - `forge_list_entities` -- List all entities
 - `forge_get_component` / `forge_set_component` / `forge_add_component` / `forge_remove_component` -- Component CRUD
 - `forge_list_component_types` -- List available component types
-- `forge_list_assets` -- List project assets
 - `forge_play` / `forge_stop` -- Control play mode
-- `forge_screenshot` -- Capture a viewport screenshot
 - `forge_get_logs` -- Retrieve engine log messages
 - `forge_run_rhai` -- Execute Rhai script code
 
 Start the MCP server:
 ```bash
-cargo run -p forge-cli -- mcp start
+cargo run -p forge-cli -- mcp start --project ./my_game
 ```
 
 ### CLI
@@ -283,7 +291,7 @@ cargo run -p forge-cli -- mcp start
 forge new <name> [--path <dir>]       Create a new project from the default template
 forge run [--project <dir>] [--scene] Run the game
 forge editor [--project <dir>]        Open the editor
-forge build [--project <dir>]         Build for release
+forge build [--project <dir>]         Build and package for native desktop
 forge scene list [<dir>]              List .scene.ron files
 forge scene inspect <file>            Parse and print a scene file
 forge scene new <file>                Create an empty scene

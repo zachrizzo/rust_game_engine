@@ -28,16 +28,9 @@ pub struct OffscreenTextureSpec {
     pub usage: TextureUsages,
 }
 
-fn hdr_format(format: RendererHdrFormat) -> TextureFormat {
-    match format {
-        RendererHdrFormat::Rgba16Float => TextureFormat::Rgba16Float,
-        RendererHdrFormat::Rgba32Float => TextureFormat::Rgba32Float,
-    }
-}
-
 /// Build the shared viewport attachment spec list for the current HDR mode.
 pub fn build_offscreen_texture_specs(hdr: RendererHdrFormat) -> Vec<OffscreenTextureSpec> {
-    let hdr = hdr_format(hdr);
+    let hdr = hdr.to_texture_format();
     vec![
         OffscreenTextureSpec {
             kind: OffscreenTextureKind::Color,
@@ -122,32 +115,30 @@ pub struct OffscreenTarget {
 
 impl OffscreenTarget {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let (color_texture, color_view) = Self::create_color(device, width, height);
-        let (depth_texture, depth_view) = Self::create_depth(device, width, height);
+        use crate::gpu_util::ATTACHMENT_USAGE;
+        let w = width.max(1);
+        let h = height.max(1);
+        let (color_texture, color_view) =
+            crate::gpu_util::create_texture_2d(device, "offscreen_color", w, h, wgpu::TextureFormat::Bgra8UnormSrgb, ATTACHMENT_USAGE);
+        let (depth_texture, depth_view) =
+            crate::gpu_util::create_texture_2d(device, "offscreen_depth", w, h, wgpu::TextureFormat::Depth32Float, ATTACHMENT_USAGE);
         Self {
             color_texture,
             color_view,
             depth_texture,
             depth_view,
-            width: width.max(1),
-            height: height.max(1),
+            width: w,
+            height: h,
         }
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let width = width.max(1);
-        let height = height.max(1);
-        if width == self.width && height == self.height {
+        let w = width.max(1);
+        let h = height.max(1);
+        if w == self.width && h == self.height {
             return;
         }
-        let (color_texture, color_view) = Self::create_color(device, width, height);
-        let (depth_texture, depth_view) = Self::create_depth(device, width, height);
-        self.color_texture = color_texture;
-        self.color_view = color_view;
-        self.depth_texture = depth_texture;
-        self.depth_view = depth_view;
-        self.width = width;
-        self.height = height;
+        *self = Self::new(device, w, h);
     }
 
     pub fn color_view(&self) -> &wgpu::TextureView {
@@ -156,52 +147,6 @@ impl OffscreenTarget {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    fn create_color(
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("offscreen_color"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8UnormSrgb,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        (texture, view)
-    }
-
-    fn create_depth(
-        device: &wgpu::Device,
-        width: u32,
-        height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("offscreen_depth"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        (texture, view)
     }
 }
 

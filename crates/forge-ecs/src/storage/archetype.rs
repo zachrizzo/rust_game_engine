@@ -133,6 +133,13 @@ pub struct Archetypes {
     by_components: HashMap<Vec<ComponentId>, ArchetypeId>,
 }
 
+/// Converts a `BTreeSet<ComponentId>` into the `Vec<ComponentId>` used as a
+/// hash-map key. Centralises the conversion so it stays consistent.
+#[inline]
+fn component_set_key(components: &BTreeSet<ComponentId>) -> Vec<ComponentId> {
+    components.iter().copied().collect()
+}
+
 impl Archetypes {
     pub fn new() -> Self {
         let empty_components = BTreeSet::new();
@@ -152,7 +159,7 @@ impl Archetypes {
         components: &BTreeSet<ComponentId>,
         table_id: TableId,
     ) -> (ArchetypeId, bool) {
-        let key: Vec<ComponentId> = components.iter().copied().collect();
+        let key = component_set_key(components);
         if let Some(&id) = self.by_components.get(&key) {
             return (id, false);
         }
@@ -165,8 +172,7 @@ impl Archetypes {
 
     /// Finds the archetype for a given component set.
     pub fn find(&self, components: &BTreeSet<ComponentId>) -> Option<ArchetypeId> {
-        let key: Vec<ComponentId> = components.iter().copied().collect();
-        self.by_components.get(&key).copied()
+        self.by_components.get(&component_set_key(components)).copied()
     }
 
     #[inline]

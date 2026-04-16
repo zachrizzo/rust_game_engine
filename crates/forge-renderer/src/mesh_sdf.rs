@@ -47,8 +47,7 @@ impl MeshSdf {
     /// Flat index into `distances` for grid coordinate `(x, y, z)`.
     #[inline]
     pub fn index(&self, x: u32, y: u32, z: u32) -> usize {
-        let r = self.resolution as usize;
-        x as usize * r * r + y as usize * r + z as usize
+        flat_grid_index(x, y, z, self.resolution)
     }
 
     /// Sample the distance at a grid coordinate.
@@ -60,6 +59,14 @@ impl MeshSdf {
     pub fn cell_count(&self) -> usize {
         (self.resolution as usize).pow(3)
     }
+}
+
+/// Flat index for an `(x, y, z)` coordinate in a 3D grid of the given resolution.
+/// Used by both `MeshSdf::index` and the SDF generation loop.
+#[inline]
+fn flat_grid_index(x: u32, y: u32, z: u32, resolution: u32) -> usize {
+    let r = resolution as usize;
+    x as usize * r * r + y as usize * r + z as usize
 }
 
 /// Collection of `MeshSdf` instances, mapping entity/mesh IDs to SDF data.
@@ -116,10 +123,10 @@ pub fn generate_mesh_sdf(mesh: &Mesh, resolution: u32, padding: f32) -> MeshSdf 
     let resolution = resolution.max(2);
 
     // Compute mesh AABB.
-    let (aabb_min, aabb_max) = mesh_aabb(&mesh.vertices);
+    let mesh_aabb = mesh.aabb();
     let pad = Vec3::splat(padding);
-    let bounds_min = aabb_min - pad;
-    let bounds_max = aabb_max + pad;
+    let bounds_min = mesh_aabb.min - pad;
+    let bounds_max = mesh_aabb.max + pad;
 
     // Precompute triangle data.
     let triangles: Vec<Triangle> = build_triangles(&mesh.vertices, &mesh.indices);
@@ -136,10 +143,7 @@ pub fn generate_mesh_sdf(mesh: &Mesh, resolution: u32, padding: f32) -> MeshSdf 
                     + cell_size * Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
 
                 let (dist, sign) = nearest_triangle_signed_distance(center, &triangles);
-                let idx = x as usize * (resolution as usize).pow(2)
-                    + y as usize * resolution as usize
-                    + z as usize;
-                distances[idx] = dist * sign;
+                distances[flat_grid_index(x, y, z, resolution)] = dist * sign;
             }
         }
     }
@@ -182,17 +186,6 @@ fn build_triangles(vertices: &[Vertex], indices: &[u32]) -> Vec<Triangle> {
         });
     }
     tris
-}
-
-fn mesh_aabb(vertices: &[Vertex]) -> (Vec3, Vec3) {
-    let mut min = Vec3::splat(f32::MAX);
-    let mut max = Vec3::splat(f32::MIN);
-    for v in vertices {
-        let p = Vec3::from(v.position);
-        min = min.min(p);
-        max = max.max(p);
-    }
-    (min, max)
 }
 
 /// Compute the unsigned distance from `point` to the closest triangle and a
@@ -315,7 +308,7 @@ mod tests {
 
     #[test]
     fn sphere_sdf_has_negative_interior_cells() {
-        let mesh = Mesh::sphere(32, 16);
+        let mesh = Mesh::sphere(crate::mesh::BUILTIN_SEGMENTS, crate::mesh::BUILTIN_RINGS);
         let sdf = generate_mesh_sdf(&mesh, 32, 0.2);
         // At least some cells near the center should have negative (inside) distance.
         let negative_count = sdf.distances.iter().filter(|&&d| d < 0.0).count();
@@ -398,10 +391,8 @@ mod tests {
 
     #[test]
     fn sdf_serde_roundtrip() {
-        let mesh = Mesh::cube();
-        let sdf = generate_mesh_sdf(&mesh, 4, 0.1);
-        let json = serde_json::to_string(&sdf).expect("serialize");
-        let restored: MeshSdf = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(sdf, restored);
+        use crate::test_utils::assert_json_roundtrip;
+        let sdf = generate_mesh_sdf(&Mesh::cube(), 4, 0.1);
+        assert_json_roundtrip!(sdf, MeshSdf);
     }
 }

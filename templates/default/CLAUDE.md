@@ -1,4 +1,4 @@
-# Forge Engine Project
+# {{project_name}}
 
 This is a Forge Engine game project. Use the `forge` CLI and MCP tools to interact with the engine.
 

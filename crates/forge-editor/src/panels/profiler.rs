@@ -1,5 +1,6 @@
 //! Profiler panel — frame time graph and performance stats.
 
+use crate::theme;
 use std::collections::VecDeque;
 
 /// State for the profiler panel.
@@ -54,14 +55,7 @@ impl ProfilerPanel {
 
         // FPS and frame time stats.
         ui.horizontal(|ui| {
-            let fps_color = if fps >= 55.0 {
-                egui::Color32::from_rgb(100, 220, 100)
-            } else if fps >= 30.0 {
-                egui::Color32::YELLOW
-            } else {
-                egui::Color32::from_rgb(255, 100, 100)
-            };
-            ui.colored_label(fps_color, format!("FPS: {:.0}", fps));
+            ui.colored_label(theme::fps_color(fps as f64), format!("FPS: {:.0}", fps));
             ui.separator();
             ui.label(format!("Frame: {:.2} ms", avg));
             ui.separator();

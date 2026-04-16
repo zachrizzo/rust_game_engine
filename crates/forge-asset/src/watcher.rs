@@ -86,7 +86,7 @@ impl FileWatcher {
     }
 
     /// Returns the root directory being watched.
-    pub fn root(&self) -> &PathBuf {
+    pub fn root(&self) -> &std::path::Path {
         &self.root
     }
 }

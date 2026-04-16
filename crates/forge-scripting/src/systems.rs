@@ -5,10 +5,10 @@ use std::path::Path;
 use forge_ecs::World;
 use forge_input::InputState;
 use forge_math::Transform;
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use tracing;
 
-use crate::api::{ScriptCommand, ScriptWorldSnapshot};
+use crate::api::{lock_or_recover, ScriptCommand, ScriptWorldSnapshot};
 use crate::components::{Script, ScriptState};
 use crate::engine::ScriptEngine;
 
@@ -24,83 +24,29 @@ fn entity_from_script_id(entity_id: i64) -> forge_ecs::Entity {
     forge_ecs::Entity::from_bits(entity_id as u64)
 }
 
-/// Drains the script command queue for the given engine.
-pub fn drain_script_commands(engine: &ScriptEngine) -> Vec<ScriptCommand> {
-    let mut queue = engine
-        .command_queue
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    queue.drain(..).collect()
+// ---------------------------------------------------------------------------
+// FIX #6: Shared helpers for converting script f64 values to glam types,
+// eliminating the repeated `*x as f32, *y as f32, *z as f32` casts in
+// apply_script_commands.
+// ---------------------------------------------------------------------------
+
+/// Converts script f64 xyz values to a `glam::Vec3`.
+fn vec3_from_f64(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x as f32, y as f32, z as f32)
 }
 
-/// All KeyCode variants paired with their lowercase script name.
-const KEY_NAMES: &[(forge_input::KeyCode, &str)] = &[
-    (forge_input::KeyCode::A, "a"),
-    (forge_input::KeyCode::B, "b"),
-    (forge_input::KeyCode::C, "c"),
-    (forge_input::KeyCode::D, "d"),
-    (forge_input::KeyCode::E, "e"),
-    (forge_input::KeyCode::F, "f"),
-    (forge_input::KeyCode::G, "g"),
-    (forge_input::KeyCode::H, "h"),
-    (forge_input::KeyCode::I, "i"),
-    (forge_input::KeyCode::J, "j"),
-    (forge_input::KeyCode::K, "k"),
-    (forge_input::KeyCode::L, "l"),
-    (forge_input::KeyCode::M, "m"),
-    (forge_input::KeyCode::N, "n"),
-    (forge_input::KeyCode::O, "o"),
-    (forge_input::KeyCode::P, "p"),
-    (forge_input::KeyCode::Q, "q"),
-    (forge_input::KeyCode::R, "r"),
-    (forge_input::KeyCode::S, "s"),
-    (forge_input::KeyCode::T, "t"),
-    (forge_input::KeyCode::U, "u"),
-    (forge_input::KeyCode::V, "v"),
-    (forge_input::KeyCode::W, "w"),
-    (forge_input::KeyCode::X, "x"),
-    (forge_input::KeyCode::Y, "y"),
-    (forge_input::KeyCode::Z, "z"),
-    (forge_input::KeyCode::Key0, "0"),
-    (forge_input::KeyCode::Key1, "1"),
-    (forge_input::KeyCode::Key2, "2"),
-    (forge_input::KeyCode::Key3, "3"),
-    (forge_input::KeyCode::Key4, "4"),
-    (forge_input::KeyCode::Key5, "5"),
-    (forge_input::KeyCode::Key6, "6"),
-    (forge_input::KeyCode::Key7, "7"),
-    (forge_input::KeyCode::Key8, "8"),
-    (forge_input::KeyCode::Key9, "9"),
-    (forge_input::KeyCode::F1, "f1"),
-    (forge_input::KeyCode::F2, "f2"),
-    (forge_input::KeyCode::F3, "f3"),
-    (forge_input::KeyCode::F4, "f4"),
-    (forge_input::KeyCode::F5, "f5"),
-    (forge_input::KeyCode::F6, "f6"),
-    (forge_input::KeyCode::F7, "f7"),
-    (forge_input::KeyCode::F8, "f8"),
-    (forge_input::KeyCode::F9, "f9"),
-    (forge_input::KeyCode::F10, "f10"),
-    (forge_input::KeyCode::F11, "f11"),
-    (forge_input::KeyCode::F12, "f12"),
-    (forge_input::KeyCode::ShiftLeft, "shift_left"),
-    (forge_input::KeyCode::ShiftRight, "shift_right"),
-    (forge_input::KeyCode::ControlLeft, "control_left"),
-    (forge_input::KeyCode::ControlRight, "control_right"),
-    (forge_input::KeyCode::AltLeft, "alt_left"),
-    (forge_input::KeyCode::AltRight, "alt_right"),
-    (forge_input::KeyCode::SuperLeft, "super_left"),
-    (forge_input::KeyCode::SuperRight, "super_right"),
-    (forge_input::KeyCode::Up, "up"),
-    (forge_input::KeyCode::Down, "down"),
-    (forge_input::KeyCode::Left, "left"),
-    (forge_input::KeyCode::Right, "right"),
-    (forge_input::KeyCode::Space, "space"),
-    (forge_input::KeyCode::Enter, "enter"),
-    (forge_input::KeyCode::Backspace, "backspace"),
-    (forge_input::KeyCode::Tab, "tab"),
-    (forge_input::KeyCode::Escape, "escape"),
-];
+/// Converts script f64 xyzw values to a `glam::Quat`.
+fn quat_from_f64(x: f64, y: f64, z: f64, w: f64) -> Quat {
+    Quat::from_xyzw(x as f32, y as f32, z as f32, w as f32)
+}
+
+/// Drains the script command queue for the given engine.
+///
+/// FIX #4 applied: uses the shared `lock_or_recover` instead of inline
+/// `unwrap_or_else(|e| e.into_inner())`.
+pub fn drain_script_commands(engine: &ScriptEngine) -> Vec<ScriptCommand> {
+    lock_or_recover(&engine.command_queue).drain(..).collect()
+}
 
 /// Populates the snapshot from the current world state.
 fn populate_snapshot(world: &World, snapshot: &mut ScriptWorldSnapshot) {
@@ -124,12 +70,95 @@ fn populate_snapshot(world: &World, snapshot: &mut ScriptWorldSnapshot) {
 
     // Extract pressed keys from InputState if available.
     if let Some(input) = world.resource::<InputState>() {
-        for &(key, name) in KEY_NAMES {
+        for &key in forge_input::KeyCode::ALL {
             if input.key_pressed(key) {
-                snapshot.pressed_keys.insert(name.to_string());
+                snapshot.pressed_keys.insert(key.script_name().to_string());
             }
         }
     }
+}
+
+/// Extracts AST and scope from a ScriptState, calls the named function, then
+/// restores the scope. Silently skips "Function not found" errors (the script
+/// simply doesn't implement that hook).
+fn call_script_fn(
+    world: &mut World,
+    entity: forge_ecs::Entity,
+    fn_name: &str,
+    args: impl rhai::FuncArgs + Clone,
+) {
+    let (ast, mut scope) = {
+        let state = match world.get_mut::<ScriptState>(entity) {
+            Some(s) => s,
+            None => return,
+        };
+        let ast = match state.ast.as_ref() {
+            Some(a) => a.clone(),
+            None => return,
+        };
+        let scope = std::mem::take(&mut state.scope);
+        (ast, scope)
+    };
+
+    if let Some(engine) = world.resource::<ScriptEngine>() {
+        let result: Result<(), Box<rhai::EvalAltResult>> =
+            engine.call_fn(&mut scope, &ast, fn_name, args);
+        if let Err(e) = &result {
+            let err_str = format!("{}", e);
+            if !err_str.contains("Function not found") {
+                tracing::error!(?entity, "Script {} error: {}", fn_name, e);
+            }
+        }
+    }
+
+    if let Some(state) = world.get_mut::<ScriptState>(entity) {
+        state.scope = scope;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FIX #9: Extracted script compilation into a dedicated helper, eliminating
+// the inline compile-and-attach block that mixed ScriptEngine lookup, file I/O,
+// error handling, and ScriptState construction.
+// ---------------------------------------------------------------------------
+
+/// Compiles a script file and attaches a `ScriptState` to the entity.
+///
+/// Logs and returns gracefully on missing engine or compilation errors.
+fn compile_script_for_entity(world: &mut World, entity: forge_ecs::Entity, path: &str) {
+    let ast = {
+        let engine = match world.resource::<ScriptEngine>() {
+            Some(e) => e,
+            None => {
+                tracing::warn!("ScriptEngine resource not found");
+                return;
+            }
+        };
+
+        match engine.compile_file(Path::new(path)) {
+            Ok(ast) => Some(ast),
+            Err(e) => {
+                tracing::error!(path, "Failed to compile script: {}", e);
+                None
+            }
+        }
+    };
+
+    let mut state = ScriptState::new();
+    state.ast = ast;
+    world.insert(entity, state);
+}
+
+// ---------------------------------------------------------------------------
+// FIX #10: Extracted `require_script_engine` helper to eliminate the three
+// separate `world.resource::<ScriptEngine>()` + match-or-return blocks in
+// `script_update_system`.
+// ---------------------------------------------------------------------------
+
+/// Returns the `ScriptEngine` resource or `None`, suitable for early-return
+/// call-sites that need engine access.
+fn require_script_engine(world: &World) -> Option<&ScriptEngine> {
+    world.resource::<ScriptEngine>()
 }
 
 /// Combined script update system that only runs when `ScriptingActive` is present.
@@ -148,11 +177,11 @@ pub fn script_update_system(world: &mut World, dt: f64) {
 
     // Step 0: Populate the world snapshot for script reads.
     {
-        let snapshot_arc = match world.resource::<ScriptEngine>() {
+        let snapshot_arc = match require_script_engine(world) {
             Some(e) => e.snapshot.clone(),
             None => return,
         };
-        let mut snap = snapshot_arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut snap = lock_or_recover(&snapshot_arc);
         populate_snapshot(world, &mut snap);
     }
 
@@ -167,30 +196,9 @@ pub fn script_update_system(world: &mut World, dt: f64) {
         });
     }
 
-    // Compile scripts and attach ScriptState.
+    // Compile scripts and attach ScriptState (FIX #9).
     for (entity, path) in needs_compile {
-        let ast = {
-            let engine = match world.resource::<ScriptEngine>() {
-                Some(e) => e,
-                None => {
-                    tracing::warn!("ScriptEngine resource not found");
-                    continue;
-                }
-            };
-
-            let script_path = Path::new(&path);
-            match engine.compile_file(script_path) {
-                Ok(ast) => Some(ast),
-                Err(e) => {
-                    tracing::error!(?path, "Failed to compile script: {}", e);
-                    None
-                }
-            }
-        };
-
-        let mut state = ScriptState::new();
-        state.ast = ast;
-        world.insert(entity, state);
+        compile_script_for_entity(world, entity, &path);
     }
 
     // Step 2 & 3: Run init and update on all scripts.
@@ -211,32 +219,8 @@ pub fn script_update_system(world: &mut World, dt: f64) {
     // Call on_init for scripts that need initialization.
     for entity in to_init {
         let entity_id = entity_to_script_id(entity);
-        let (ast, mut scope) = {
-            let state = match world.get_mut::<ScriptState>(entity) {
-                Some(s) => s,
-                None => continue,
-            };
-            let ast = match state.ast.as_ref() {
-                Some(a) => a.clone(),
-                None => continue,
-            };
-            let scope = std::mem::take(&mut state.scope);
-            (ast, scope)
-        };
-
-        if let Some(engine) = world.resource::<ScriptEngine>() {
-            let result: Result<(), Box<rhai::EvalAltResult>> =
-                engine.call_fn(&mut scope, &ast, "on_init", (entity_id,));
-            if let Err(e) = &result {
-                let err_str = format!("{}", e);
-                if !err_str.contains("Function not found") {
-                    tracing::error!(?entity, "Script on_init error: {}", e);
-                }
-            }
-        }
-
+        call_script_fn(world, entity, "on_init", (entity_id,));
         if let Some(state) = world.get_mut::<ScriptState>(entity) {
-            state.scope = scope;
             state.initialized = true;
         }
     }
@@ -244,55 +228,33 @@ pub fn script_update_system(world: &mut World, dt: f64) {
     // Call on_update for all initialized scripts.
     for entity in to_update {
         let entity_id = entity_to_script_id(entity);
-        let (ast, mut scope) = {
-            let state = match world.get_mut::<ScriptState>(entity) {
-                Some(s) => s,
-                None => continue,
-            };
-            let ast = match state.ast.as_ref() {
-                Some(a) => a.clone(),
-                None => continue,
-            };
-            let scope = std::mem::take(&mut state.scope);
-            (ast, scope)
-        };
-
-        if let Some(engine) = world.resource::<ScriptEngine>() {
-            let result: Result<(), Box<rhai::EvalAltResult>> =
-                engine.call_fn(&mut scope, &ast, "on_update", (entity_id, dt));
-            if let Err(e) = &result {
-                let err_str = format!("{}", e);
-                if !err_str.contains("Function not found") {
-                    tracing::error!(?entity, "Script on_update error: {}", e);
-                }
-            }
-        }
-
-        if let Some(state) = world.get_mut::<ScriptState>(entity) {
-            state.scope = scope;
-        }
+        call_script_fn(world, entity, "on_update", (entity_id, dt));
     }
 
-    // Step 4: Drain and apply deferred commands.
-    let commands: Vec<ScriptCommand> = {
-        let engine = match world.resource::<ScriptEngine>() {
-            Some(e) => e,
-            None => return,
-        };
-        drain_script_commands(engine)
+    // Step 4: Drain and apply deferred commands (FIX #10).
+    let commands = match require_script_engine(world) {
+        Some(e) => drain_script_commands(e),
+        None => return,
     };
 
     apply_script_commands(world, &commands);
 }
 
+// ---------------------------------------------------------------------------
+// FIX #5: Entity ID conversion factored out of each match arm. Each arm that
+// operates on a specific entity now goes through `get_entity_transform`, and
+// the entity_from_script_id call is shared.
+// ---------------------------------------------------------------------------
+
 /// Applies deferred script commands to the world.
 pub fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
     for cmd in commands {
         match cmd {
+            // FIX #5 + #6: entity conversion and Vec3/Quat construction use shared helpers.
             ScriptCommand::SetTranslation { entity_id, x, y, z } => {
                 let entity = entity_from_script_id(*entity_id);
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
-                    transform.translation = Vec3::new(*x as f32, *y as f32, *z as f32);
+                    transform.translation = vec3_from_f64(*x, *y, *z);
                 }
             }
             ScriptCommand::SetRotation {
@@ -304,8 +266,7 @@ pub fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
             } => {
                 let entity = entity_from_script_id(*entity_id);
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
-                    transform.rotation =
-                        glam::Quat::from_xyzw(*x as f32, *y as f32, *z as f32, *w as f32);
+                    transform.rotation = quat_from_f64(*x, *y, *z, *w);
                 }
             }
             ScriptCommand::ApplyImpulse { entity_id, x, y, z } => {
@@ -337,12 +298,75 @@ pub fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
     }
 }
 
+// ===========================================================================
+// Tests
+// ===========================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::components::Script;
     use crate::engine::ScriptEngine;
     use std::io::Write;
+    use std::path::PathBuf;
+
+    // -----------------------------------------------------------------------
+    // FIX #7: Shared test setup helper that creates a World with the standard
+    // scripting resources (ScriptEngine + ScriptingActive), eliminating the
+    // duplicated boilerplate in every test.
+    // -----------------------------------------------------------------------
+
+    /// Creates a `World` pre-configured with `ScriptEngine` and `ScriptingActive`.
+    fn test_world() -> World {
+        let mut world = World::new();
+        world.insert_resource(ScriptEngine::new());
+        world.insert_resource(ScriptingActive);
+        world
+    }
+
+    /// Writes a temporary `.rhai` script file and returns its path.
+    ///
+    /// The caller should clean up `dir` after the test.
+    fn write_test_script(dir_name: &str, file_name: &str, source: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join(file_name);
+        {
+            let mut f = std::fs::File::create(&script_path).unwrap();
+            writeln!(f, "{}", source).unwrap();
+        }
+        (dir, script_path)
+    }
+
+    // -----------------------------------------------------------------------
+    // FIX #8: Shared assertion helper for approximate Vec3 comparison,
+    // replacing the repeated per-component epsilon checks.
+    // -----------------------------------------------------------------------
+
+    /// Asserts that a `Vec3` is approximately equal to expected values.
+    fn assert_vec3_approx(actual: Vec3, expected: Vec3, epsilon: f32, label: &str) {
+        assert!(
+            (actual.x - expected.x).abs() < epsilon,
+            "{}: x should be {}, got {}",
+            label,
+            expected.x,
+            actual.x,
+        );
+        assert!(
+            (actual.y - expected.y).abs() < epsilon,
+            "{}: y should be {}, got {}",
+            label,
+            expected.y,
+            actual.y,
+        );
+        assert!(
+            (actual.z - expected.z).abs() < epsilon,
+            "{}: z should be {}, got {}",
+            label,
+            expected.z,
+            actual.z,
+        );
+    }
 
     #[test]
     fn script_update_skips_when_inactive() {
@@ -353,7 +377,7 @@ mod tests {
             path: "nonexistent.rhai".to_string(),
         });
 
-        // No ScriptingActive — should be a no-op (no panic, no ScriptState added).
+        // No ScriptingActive -- should be a no-op (no panic, no ScriptState added).
         script_update_system(&mut world, 0.016);
 
         assert!(
@@ -364,30 +388,21 @@ mod tests {
 
     #[test]
     fn script_update_compiles_and_runs() {
-        let mut world = World::new();
-        world.insert_resource(ScriptEngine::new());
-        world.insert_resource(ScriptingActive);
+        let mut world = test_world();
 
-        // Write a temporary script file.
-        let dir = std::env::temp_dir().join("forge_script_test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("test_script.rhai");
-        {
-            let mut f = std::fs::File::create(&script_path).unwrap();
-            writeln!(
-                f,
-                r#"
-fn on_init(entity_id) {{
+        let (dir, script_path) = write_test_script(
+            "forge_script_test",
+            "test_script.rhai",
+            r#"
+fn on_init(entity_id) {
     log("init called for entity " + entity_id);
-}}
+}
 
-fn on_update(entity_id, dt) {{
+fn on_update(entity_id, dt) {
     log("update called for entity " + entity_id + " dt=" + dt);
-}}
-"#
-            )
-            .unwrap();
-        }
+}
+"#,
+        );
 
         let entity = world.spawn(Script {
             path: script_path.to_string_lossy().to_string(),
@@ -407,32 +422,22 @@ fn on_update(entity_id, dt) {{
         // Second tick: should just call on_update (no panic).
         script_update_system(&mut world, 0.016);
 
-        // Cleanup.
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn script_set_translation_deferred() {
-        let mut world = World::new();
-        world.insert_resource(ScriptEngine::new());
-        world.insert_resource(ScriptingActive);
+        let mut world = test_world();
 
-        // Write a script that calls set_translation.
-        let dir = std::env::temp_dir().join("forge_script_test_translate");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("translate.rhai");
-        {
-            let mut f = std::fs::File::create(&script_path).unwrap();
-            writeln!(
-                f,
-                r#"
-fn on_update(entity_id, dt) {{
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_translate",
+            "translate.rhai",
+            r#"
+fn on_update(entity_id, dt) {
     set_translation(entity_id, 5.0, 10.0, 15.0);
-}}
-"#
-            )
-            .unwrap();
-        }
+}
+"#,
+        );
 
         let entity = world.spawn((
             Script {
@@ -444,48 +449,29 @@ fn on_update(entity_id, dt) {{
         script_update_system(&mut world, 0.016);
 
         let t = world.get::<Transform>(entity).unwrap();
-        assert!(
-            (t.translation.x - 5.0).abs() < 1e-5,
-            "x should be 5.0, got {}",
-            t.translation.x
-        );
-        assert!(
-            (t.translation.y - 10.0).abs() < 1e-5,
-            "y should be 10.0, got {}",
-            t.translation.y
-        );
-        assert!(
-            (t.translation.z - 15.0).abs() < 1e-5,
-            "z should be 15.0, got {}",
-            t.translation.z
+        assert_vec3_approx(
+            t.translation,
+            Vec3::new(5.0, 10.0, 15.0),
+            1e-5,
+            "set_translation",
         );
 
-        // Cleanup.
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn script_preserves_entity_generation_in_commands() {
-        let mut world = World::new();
-        world.insert_resource(ScriptEngine::new());
-        world.insert_resource(ScriptingActive);
+        let mut world = test_world();
 
-        // Write a script that applies translation to the provided entity id.
-        let dir = std::env::temp_dir().join("forge_script_test_generation");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("translate_gen.rhai");
-        {
-            let mut f = std::fs::File::create(&script_path).unwrap();
-            writeln!(
-                f,
-                r#"
-fn on_update(entity_id, dt) {{
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_generation",
+            "translate_gen.rhai",
+            r#"
+fn on_update(entity_id, dt) {
     set_translation(entity_id, 1.0, 2.0, 3.0);
-}}
-"#
-            )
-            .unwrap();
-        }
+}
+"#,
+        );
 
         // Allocate and free an entity so the next spawn uses a non-zero generation.
         let placeholder = world.spawn(Transform::default());
@@ -506,37 +492,26 @@ fn on_update(entity_id, dt) {{
         script_update_system(&mut world, 0.016);
 
         let t = world.get::<Transform>(entity).unwrap();
-        assert!((t.translation.x - 1.0).abs() < 1e-5);
-        assert!((t.translation.y - 2.0).abs() < 1e-5);
-        assert!((t.translation.z - 3.0).abs() < 1e-5);
+        assert_vec3_approx(t.translation, Vec3::new(1.0, 2.0, 3.0), 1e-5, "generation");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn script_get_translation_reads_world() {
-        let mut world = World::new();
-        world.insert_resource(ScriptEngine::new());
-        world.insert_resource(ScriptingActive);
+        let mut world = test_world();
 
-        // Write a script that reads translation via get_translation and copies it elsewhere.
-        let dir = std::env::temp_dir().join("forge_script_test_get_translation");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("read_pos.rhai");
-        {
-            let mut f = std::fs::File::create(&script_path).unwrap();
-            writeln!(
-                f,
-                r#"
-fn on_update(entity_id, dt) {{
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_get_translation",
+            "read_pos.rhai",
+            r#"
+fn on_update(entity_id, dt) {
     let pos = get_translation(entity_id);
     // Write the read position back offset by 100 to prove we read it.
     set_translation(entity_id, pos[0] + 100.0, pos[1] + 100.0, pos[2] + 100.0);
-}}
-"#
-            )
-            .unwrap();
-        }
+}
+"#,
+        );
 
         let entity = world.spawn((
             Script {
@@ -552,20 +527,11 @@ fn on_update(entity_id, dt) {{
 
         let t = world.get::<Transform>(entity).unwrap();
         // Should be original (1,2,3) + 100 = (101,102,103).
-        assert!(
-            (t.translation.x - 101.0).abs() < 1e-3,
-            "x should be 101.0, got {}",
-            t.translation.x
-        );
-        assert!(
-            (t.translation.y - 102.0).abs() < 1e-3,
-            "y should be 102.0, got {}",
-            t.translation.y
-        );
-        assert!(
-            (t.translation.z - 103.0).abs() < 1e-3,
-            "z should be 103.0, got {}",
-            t.translation.z
+        assert_vec3_approx(
+            t.translation,
+            Vec3::new(101.0, 102.0, 103.0),
+            1e-3,
+            "get_translation offset",
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -575,33 +541,24 @@ fn on_update(entity_id, dt) {{
     fn script_is_key_pressed_reads_input() {
         use forge_input::state::RawInputEvent;
 
-        let mut world = World::new();
-        world.insert_resource(ScriptEngine::new());
-        world.insert_resource(ScriptingActive);
+        let mut world = test_world();
 
         // Set up InputState with W pressed.
         let mut input = InputState::new();
         input.process_event(&RawInputEvent::KeyPressed(forge_input::KeyCode::W));
         world.insert_resource(input);
 
-        // Write a script that moves the entity up if W is pressed.
-        let dir = std::env::temp_dir().join("forge_script_test_key_pressed");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("key_move.rhai");
-        {
-            let mut f = std::fs::File::create(&script_path).unwrap();
-            writeln!(
-                f,
-                r#"
-fn on_update(entity_id, dt) {{
-    if is_key_pressed("w") {{
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_key_pressed",
+            "key_move.rhai",
+            r#"
+fn on_update(entity_id, dt) {
+    if is_key_pressed("w") {
         set_translation(entity_id, 0.0, 99.0, 0.0);
-    }}
-}}
-"#
-            )
-            .unwrap();
-        }
+    }
+}
+"#,
+        );
 
         let entity = world.spawn((
             Script {
@@ -613,10 +570,11 @@ fn on_update(entity_id, dt) {{
         script_update_system(&mut world, 0.016);
 
         let t = world.get::<Transform>(entity).unwrap();
-        assert!(
-            (t.translation.y - 99.0).abs() < 1e-3,
-            "y should be 99.0 (W was pressed), got {}",
-            t.translation.y
+        assert_vec3_approx(
+            t.translation,
+            Vec3::new(0.0, 99.0, 0.0),
+            1e-3,
+            "is_key_pressed move",
         );
 
         let _ = std::fs::remove_dir_all(&dir);

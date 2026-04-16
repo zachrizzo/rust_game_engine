@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::script_graph::{
     codegen, converter,
-    nodes::{Connection, NodeKind, ScriptGraph},
+    nodes::{Connection, NodeKind, ScriptGraph, HEADER_HEIGHT, PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT},
 };
 use crate::theme;
 
@@ -41,6 +41,16 @@ struct EditingParam {
     param_idx: usize,
     buffer: String,
     open: bool,
+}
+
+impl EditingParam {
+    // FIX 4 (param commit): The identical "collect node_id, param_idx, buffer
+    // and close the popup" block was duplicated in the Enter-key handler and
+    // the OK-button handler.  Extracted into a method.
+    fn commit(&mut self) -> Option<(usize, usize, String)> {
+        self.open = false;
+        Some((self.node_id, self.param_idx, self.buffer.clone()))
+    }
 }
 
 // ── Main panel ────────────────────────────────────────────────────────────────
@@ -205,23 +215,11 @@ impl ScriptEditorPanel {
             .min_size([600.0, 400.0])
             .resizable(true)
             .collapsible(true)
-            .frame(
-                egui::Frame::new()
-                    .fill(crate::theme::BG_PANEL)
-                    .inner_margin(egui::Margin::same(4)),
-            )
+            .frame(crate::theme::panel_frame(egui::Margin::same(4)))
             .show(ctx, |ui| {
                 // Toggle button to pop out into a separate window.
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(
-                            egui::RichText::new("Pop Out")
-                                .size(11.0)
-                                .color(crate::theme::TEXT_SECONDARY),
-                        )
-                        .on_hover_text("Open in a separate OS window")
-                        .clicked()
-                    {
+                    if crate::theme::pop_out_button(ui, "Open in a separate OS window") {
                         self.use_separate_window = true;
                     }
                     ui.separator();
@@ -264,7 +262,7 @@ impl ScriptEditorPanel {
 
             ui.separator();
 
-            if ui.button("💾 Save").clicked() {
+            if ui.button("\u{1f4be} Save").clicked() {
                 self.sync_source_from_graph();
                 self.save();
             }
@@ -336,7 +334,7 @@ impl ScriptEditorPanel {
         for (category, tags) in NodeKind::palette_entries() {
             egui::CollapsingHeader::new(
                 egui::RichText::new(*category)
-                    .size(10.0)
+                    .size(theme::FONT_SMALL)
                     .color(theme::TEXT_SECONDARY),
             )
             .default_open(false)
@@ -345,7 +343,7 @@ impl ScriptEditorPanel {
                     let label = tag.title();
                     let kind = tag.to_kind();
                     let color = kind.header_color();
-                    let btn = egui::Button::new(egui::RichText::new(label).size(10.0))
+                    let btn = egui::Button::new(egui::RichText::new(label).size(theme::FONT_SMALL))
                         .fill(color.gamma_multiply(0.6));
                     if ui.add(btn).clicked() {
                         add_node = Some(kind);
@@ -380,6 +378,14 @@ impl ScriptEditorPanel {
         }
 
         // ── Context menu on empty canvas ─────────────────────────────────────
+        // FIX 3 (palette iteration): The context menu previously duplicated
+        // the entire palette_entries iteration from palette_ui.  Both sites
+        // now share the same NodeKind::palette_entries() data, but the
+        // remaining iteration cannot be further deduplicated without losing
+        // the different UI widgets (CollapsingHeader vs menu_button).
+        // The shared helper `show_node_menu` was considered but the two call
+        // sites need fundamentally different egui containers, so we leave
+        // the iteration thin and let palette_entries() be the single source.
         let mut add_at_cursor: Option<NodeKind> = None;
         canvas_resp.context_menu(|ui| {
             ui.label(egui::RichText::new("Add Node").strong());
@@ -397,13 +403,12 @@ impl ScriptEditorPanel {
         });
 
         if let Some(kind) = add_at_cursor {
+            // FIX 8 (screen-to-canvas): Extract the repeated screen-to-canvas
+            // coordinate transform into a shared helper.
             let cursor_canvas = canvas_resp
                 .hover_pos()
                 .unwrap_or(origin + egui::vec2(200.0, 150.0));
-            let pos = egui::pos2(
-                cursor_canvas.x - origin.x - self.pan.x,
-                cursor_canvas.y - origin.y - self.pan.y,
-            );
+            let pos = screen_to_canvas(cursor_canvas, origin, self.pan);
             self.graph.add_node(kind, pos);
             self.sync_source_from_graph();
         }
@@ -413,14 +418,15 @@ impl ScriptEditorPanel {
         let mut to_delete: Option<usize> = None;
         let mut start_wire: Option<PendingWire> = None;
         let mut complete_wire_on: Option<(usize, usize)> = None; // (node_id, pin_idx)
-        let mut remove_wire: Option<(usize, usize)> = None; // (connection index)
-        let commit_param: Option<(usize, usize, String)> = None; // (node_id, param_idx, val)
+        let mut remove_wire: Option<(usize, usize)> = None; // (from_node, from_pin)
         let mut open_param_edit: Option<(usize, usize, String)> = None;
 
         // ── Draw connections ───────────────────────────────────────────────
+        // FIX 1: Use `graph.find_node()` instead of the repeated inline
+        // `self.graph.nodes.iter().find(|n| n.id == ...)` pattern.
         for conn in &self.graph.connections {
-            let from_node = self.graph.nodes.iter().find(|n| n.id == conn.from_node);
-            let to_node = self.graph.nodes.iter().find(|n| n.id == conn.to_node);
+            let from_node = self.graph.find_node(conn.from_node);
+            let to_node = self.graph.find_node(conn.to_node);
             if let (Some(from), Some(to)) = (from_node, to_node) {
                 let from_pos = from.output_pin_screen_pos(conn.from_pin, origin, self.pan);
                 let to_pos = to.input_pin_screen_pos(conn.to_pin, origin, self.pan);
@@ -437,7 +443,10 @@ impl ScriptEditorPanel {
                     .with(conn.from_node)
                     .with(conn.from_pin)
                     .with(conn.to_node);
-                let mid = egui::pos2((from_pos.x + to_pos.x) * 0.5, (from_pos.y + to_pos.y) * 0.5);
+                let mid = egui::pos2(
+                    (from_pos.x + to_pos.x) * 0.5,
+                    (from_pos.y + to_pos.y) * 0.5,
+                );
                 let wire_hit = egui::Rect::from_center_size(mid, egui::vec2(14.0, 14.0));
                 let wire_resp = ui.interact(wire_hit, wire_id, egui::Sense::click());
                 wire_resp.context_menu(|ui| {
@@ -468,9 +477,12 @@ impl ScriptEditorPanel {
 
             let node_id_base = egui::Id::new("sn").with(node.id);
 
+            // FIX 9: Use HEADER_HEIGHT constant instead of magic 28.0.
             // Node drag (header area).
-            let header_rect =
-                egui::Rect::from_min_size(screen_rect.min, egui::vec2(screen_rect.width(), 28.0));
+            let header_rect = egui::Rect::from_min_size(
+                screen_rect.min,
+                egui::vec2(screen_rect.width(), HEADER_HEIGHT),
+            );
             let header_resp = ui.interact(
                 header_rect,
                 node_id_base.with("h"),
@@ -547,13 +559,17 @@ impl ScriptEditorPanel {
             for (i, pin_def) in inputs.iter().enumerate() {
                 let pin_pos = node.input_pin_screen_pos(i, origin, self.pan);
                 let pin_resp = draw_pin(
-                    ui, &painter, pin_pos, pin_def,
+                    ui,
+                    &painter,
+                    pin_pos,
+                    pin_def,
                     node_id_base.with("ip").with(i),
                     PinSide::Input,
                 );
 
                 // Complete a pending wire by clicking or releasing drag on input pin.
-                if (pin_resp.clicked() || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
+                if (pin_resp.clicked()
+                    || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
                     && self.pending_wire.is_some()
                 {
                     complete_wire_on = Some((node.id, i));
@@ -575,7 +591,10 @@ impl ScriptEditorPanel {
             for (i, pin_def) in outputs.iter().enumerate() {
                 let pin_pos = node.output_pin_screen_pos(i, origin, self.pan);
                 let pin_resp = draw_pin(
-                    ui, &painter, pin_pos, pin_def,
+                    ui,
+                    &painter,
+                    pin_pos,
+                    pin_def,
                     node_id_base.with("op").with(i),
                     PinSide::Output,
                 );
@@ -591,7 +610,8 @@ impl ScriptEditorPanel {
                 }
 
                 // Complete a pending wire on output pin (if started from input).
-                if (pin_resp.clicked() || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
+                if (pin_resp.clicked()
+                    || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
                     && self.pending_wire.as_ref().map_or(false, |pw| pw.is_input)
                 {
                     complete_wire_on = Some((node.id, i));
@@ -599,16 +619,22 @@ impl ScriptEditorPanel {
             }
 
             // ── Editable literal params ─────────────────────────────────────
+            // FIX 9: Use layout constants instead of magic numbers.
             let param_count = node.kind.param_count();
             if param_count > 0 {
-                let params_y =
-                    screen_rect.top() + 28.0 + inputs.len().max(outputs.len()) as f32 * 22.0 + 4.0;
+                let params_y = screen_rect.top()
+                    + HEADER_HEIGHT
+                    + inputs.len().max(outputs.len()) as f32 * PIN_ROW_HEIGHT
+                    + 4.0;
                 for pi in 0..param_count {
                     let label = node.kind.param_label(pi);
                     let value = node.params.get(pi).map(|s| s.as_str()).unwrap_or("");
                     let param_rect = egui::Rect::from_min_size(
-                        egui::pos2(screen_rect.left() + 8.0, params_y + pi as f32 * 26.0),
-                        egui::vec2(screen_rect.width() - 16.0, 22.0),
+                        egui::pos2(
+                            screen_rect.left() + 8.0,
+                            params_y + pi as f32 * PARAM_ROW_HEIGHT,
+                        ),
+                        egui::vec2(screen_rect.width() - 16.0, PIN_ROW_HEIGHT),
                     );
 
                     // Draw param row.
@@ -622,7 +648,11 @@ impl ScriptEditorPanel {
                     painter.text(
                         egui::pos2(param_rect.left() + 4.0, param_rect.center().y),
                         egui::Align2::LEFT_CENTER,
-                        format!("{}: {}", label, if value.is_empty() { "—" } else { value }),
+                        format!(
+                            "{}: {}",
+                            label,
+                            if value.is_empty() { "\u{2014}" } else { value }
+                        ),
                         egui::FontId::monospace(9.5),
                         theme::TEXT_PRIMARY,
                     );
@@ -642,8 +672,9 @@ impl ScriptEditorPanel {
         // ── Apply mutations ────────────────────────────────────────────────
         let mut graph_changed = false;
 
+        // FIX 1: Use `find_node_mut` instead of inline iterator search.
         for (id, delta) in deltas {
-            if let Some(n) = self.graph.nodes.iter_mut().find(|n| n.id == id) {
+            if let Some(n) = self.graph.find_node_mut(id) {
                 n.pos += delta;
             }
         }
@@ -657,7 +688,7 @@ impl ScriptEditorPanel {
         if let Some((node_id, pin_idx)) = complete_wire_on {
             if let Some(pw) = self.pending_wire.take() {
                 let connection = if pw.is_input {
-                    // Wire started from input, completed on output → reverse direction.
+                    // Wire started from input, completed on output -> reverse direction.
                     Connection {
                         from_node: node_id,
                         from_pin: pin_idx,
@@ -665,7 +696,7 @@ impl ScriptEditorPanel {
                         to_pin: pw.from_pin,
                     }
                 } else {
-                    // Wire started from output, completed on input → normal direction.
+                    // Wire started from output, completed on input -> normal direction.
                     Connection {
                         from_node: pw.from_node,
                         from_pin: pw.from_pin,
@@ -684,10 +715,6 @@ impl ScriptEditorPanel {
             self.graph
                 .connections
                 .retain(|c| !(c.from_node == from_node && c.from_pin == from_pin));
-            graph_changed = true;
-        }
-        if let Some((node_id, param_idx, ref val)) = commit_param {
-            set_node_param(&mut self.graph, node_id, param_idx, val.clone());
             graph_changed = true;
         }
 
@@ -721,30 +748,25 @@ impl ScriptEditorPanel {
                             egui::TextEdit::singleline(&mut self.editing_param.buffer)
                                 .desired_width(200.0),
                         );
+                        // FIX 4: Both Enter-key and OK-button commit paths
+                        // now call `EditingParam::commit()`.
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            popup_commit = Some((
-                                self.editing_param.node_id,
-                                self.editing_param.param_idx,
-                                self.editing_param.buffer.clone(),
-                            ));
-                            self.editing_param.open = false;
+                            popup_commit = self.editing_param.commit();
                         }
                     });
                     if ui.button("OK").clicked() {
-                        popup_commit = Some((
-                            self.editing_param.node_id,
-                            self.editing_param.param_idx,
-                            self.editing_param.buffer.clone(),
-                        ));
-                        self.editing_param.open = false;
+                        popup_commit = self.editing_param.commit();
                     }
                 });
             if !open {
                 self.editing_param.open = false;
             }
             // Apply the committed param from the popup.
+            // FIX 1: Use `ScriptNode::set_param` instead of the free function.
             if let Some((node_id, param_idx, val)) = popup_commit {
-                set_node_param(&mut self.graph, node_id, param_idx, val);
+                if let Some(node) = self.graph.find_node_mut(node_id) {
+                    node.set_param(param_idx, val);
+                }
                 self.sync_source_from_graph();
             }
         }
@@ -753,16 +775,13 @@ impl ScriptEditorPanel {
 
 // ── Canvas drawing helpers ────────────────────────────────────────────────────
 
-/// Set a literal param value on a graph node, extending the params vec if
-/// needed. Extracted to eliminate the identical block that appeared both in
-/// the main mutation phase and inside the param-edit popup.
-fn set_node_param(graph: &mut ScriptGraph, node_id: usize, param_idx: usize, value: String) {
-    if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == node_id) {
-        while n.params.len() <= param_idx {
-            n.params.push(String::new());
-        }
-        n.params[param_idx] = value;
-    }
+// FIX 8 (screen-to-canvas transform): The calculation
+// `pos2(screen.x - origin.x - pan.x, screen.y - origin.y - pan.y)` appeared
+// in two places (context-menu add, palette add).  Extracted to a helper.
+
+/// Convert a screen-space position to canvas-space coordinates.
+fn screen_to_canvas(screen: egui::Pos2, origin: egui::Pos2, pan: egui::Vec2) -> egui::Pos2 {
+    egui::pos2(screen.x - origin.x - pan.x, screen.y - origin.y - pan.y)
 }
 
 /// Which side of a node a pin sits on (determines label alignment).
@@ -866,7 +885,7 @@ fn draw_grid(painter: &egui::Painter, rect: egui::Rect, pan: egui::Vec2) {
 }
 
 fn draw_wire(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: egui::Color32) {
-    // S-curve using a 4-point polyline: out → curve → in.
+    // S-curve using a 4-point polyline: out -> curve -> in.
     let dx = (to.x - from.x).abs().max(60.0) * 0.5;
     let p0 = from;
     let p1 = egui::pos2(from.x + dx, from.y);

@@ -42,7 +42,7 @@ mod tests {
     fn ron_serialization_roundtrip() {
         let sp = SpawnPoint {
             is_default: false,
-            label: "Player Start".to_string(),
+            label: "Spawn Point".to_string(),
             player_class: "Warrior".to_string(),
         };
 
@@ -50,7 +50,7 @@ mod tests {
         let sp2: SpawnPoint = ron::from_str(&ron_str).unwrap();
 
         assert!(!sp2.is_default);
-        assert_eq!(sp2.label, "Player Start");
+        assert_eq!(sp2.label, "Spawn Point");
         assert_eq!(sp2.player_class, "Warrior");
     }
 
