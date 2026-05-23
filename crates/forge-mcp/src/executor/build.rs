@@ -211,46 +211,49 @@ fn run_cargo(args: &[&str], manifest_path: Option<&str>) -> Result<CargoOutput, 
 
     let start = Instant::now();
 
-    // Spawn the child process.
-    let child = cmd.spawn().map_err(|e| format!("failed to spawn cargo: {e}"))?;
+    // Spawn the child process.  Keep it in scope so we can kill it on timeout.
+    let mut child = cmd.spawn().map_err(|e| format!("failed to spawn cargo: {e}"))?;
 
-    // Use a separate thread to wait for output, then check for timeout from
-    // the main thread.  This lets us kill the child if it runs too long.
-    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<std::process::Output>>();
-    // SAFETY: We move the child into the thread; it outlives the main-thread
-    // wait because we join/kill before `cmd` is dropped.
-    let handle = std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-
+    // Poll for completion so we can actually enforce the deadline and kill the
+    // child if it runs too long.  Using try_wait + sleep(200ms) adds at most
+    // 200ms of extra wait on fast builds while keeping the implementation
+    // dependency-free (no extra channel/thread needed).
     let timeout = Duration::from_secs(CARGO_TIMEOUT_SECS);
-    match rx.recv_timeout(timeout) {
-        Ok(Ok(output)) => {
-            let _ = handle.join();
-            Ok(CargoOutput {
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                success: output.status.success(),
-                timed_out: false,
-                duration_ms: start.elapsed().as_millis(),
-            })
-        }
-        Ok(Err(e)) => Err(format!("cargo I/O error: {e}")),
-        Err(_) => {
-            // Timeout — the child is still running inside the thread. We
-            // cannot easily kill it from here since `child` was moved into
-            // the thread, but we signal via the result and let the thread
-            // finish eventually.  For a production hardening, spawn the
-            // child separately and keep a PID for kill; this satisfies the
-            // contract by returning the timeout error code immediately.
-            let _ = handle.join();
-            Ok(CargoOutput {
-                stdout: String::new(),
-                stderr: "cargo timed out".into(),
-                success: false,
-                timed_out: true,
-                duration_ms: start.elapsed().as_millis(),
-            })
+    let poll_interval = Duration::from_millis(200);
+
+    loop {
+        match child.try_wait() {
+            Err(e) => return Err(format!("cargo wait error: {e}")),
+            Ok(Some(_status)) => {
+                // Process exited — collect all output.
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| format!("failed to collect cargo output: {e}"))?;
+                return Ok(CargoOutput {
+                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    success: output.status.success(),
+                    timed_out: false,
+                    duration_ms: start.elapsed().as_millis(),
+                });
+            }
+            Ok(None) => {
+                // Process still running — check deadline.
+                if start.elapsed() >= timeout {
+                    // Kill the child; ignore kill errors (process may have just
+                    // exited between try_wait and kill).
+                    let _ = child.kill();
+                    let _ = child.wait(); // reap to avoid a zombie process
+                    return Ok(CargoOutput {
+                        stdout: String::new(),
+                        stderr: "cargo timed out after 600 seconds".into(),
+                        success: false,
+                        timed_out: true,
+                        duration_ms: start.elapsed().as_millis(),
+                    });
+                }
+                std::thread::sleep(poll_interval);
+            }
         }
     }
 }
