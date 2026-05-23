@@ -2,7 +2,7 @@
 
 use crate::bridge::EngineCommand;
 use crate::tools::{
-    define_no_param_tool, define_single_str_tool, optional_str, require_str,
+    define_no_param_tool, define_single_str_tool, optional_str,
 };
 
 define_no_param_tool!(
