@@ -57,6 +57,18 @@ pub enum EngineCommand {
     },
     GetLogs {
         count: usize,
+        /// Optional minimum severity level ("ERROR" / "WARN" / "INFO" / "DEBUG" / "TRACE").
+        /// Case-insensitive.  Only entries at or above this level are returned.
+        #[serde(default)]
+        level: Option<String>,
+        /// Optional module-path prefix filter (case-sensitive).
+        /// Only entries whose module path starts with this string are returned.
+        #[serde(default)]
+        module_prefix: Option<String>,
+        /// Optional lower-bound tick filter (inclusive).
+        /// Only entries logged at or after this tick are returned.
+        #[serde(default)]
+        since_tick: Option<u64>,
     },
     RunRhai {
         code: String,
