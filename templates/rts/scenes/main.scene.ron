@@ -1,0 +1,78 @@
+// RTS template scene.
+// Units and obstacles are spawned programmatically in src/main.rs (setup_world fn).
+// This file is a minimal scene stub. RtsUnit / RtsCameraController components
+// require programmatic registration not yet supported by the RON loader.
+Scene(
+    entities: [
+        (
+            name: "Camera",
+            components: [
+                (
+                    type_name: "Transform",
+                    data: (
+                        translation: (25.0, 40.0, 25.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                ),
+                (
+                    type_name: "Camera",
+                    data: (
+                        projection: Perspective(fov: 1.0472, near: 0.1, far: 500.0),
+                        is_active: true,
+                        clear_color: (0.25, 0.35, 0.5, 1.0),
+                    ),
+                    raw_ron: Some("(
+                        projection: Perspective(fov: 1.0472, near: 0.1, far: 500.0),
+                        is_active: true,
+                        clear_color: (0.25, 0.35, 0.5, 1.0),
+                    )"),
+                ),
+            ],
+            children: [],
+        ),
+        (
+            name: "Directional Light",
+            components: [
+                (
+                    type_name: "Transform",
+                    data: (
+                        translation: (0.0, 0.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                ),
+                (
+                    type_name: "DirectionalLight",
+                    data: (
+                        color: (1.0, 0.95, 0.85),
+                        intensity: 3.0,
+                        shadows: true,
+                    ),
+                ),
+            ],
+            children: [],
+        ),
+        (
+            name: "Ground",
+            components: [
+                (
+                    type_name: "Transform",
+                    data: (
+                        translation: (25.0, -0.5, 25.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (50.0, 1.0, 50.0),
+                    ),
+                ),
+                (
+                    type_name: "MeshRenderer",
+                    data: (
+                        mesh: "cube",
+                        material: None,
+                    ),
+                ),
+            ],
+            children: [],
+        ),
+    ],
+)

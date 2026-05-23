@@ -28,6 +28,9 @@ enum Commands {
         /// Directory to create the project in (defaults to ./<name>)
         #[arg(short, long)]
         path: Option<PathBuf>,
+        /// Starter template to use: default, fps, tps, rts
+        #[arg(long, default_value = "default")]
+        template: String,
     },
 
     /// Run the game project
@@ -136,7 +139,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Commands::New { name, path }) => cmd_new(&name, path.as_deref())?,
+        Some(Commands::New { name, path, template }) => cmd_new(&name, path.as_deref(), &template)?,
         Some(Commands::Run { project, scene }) => cmd_run(&project, scene.as_deref())?,
         Some(Commands::Editor { project }) => cmd_editor(&project)?,
         Some(Commands::Build { project, target }) => cmd_build(&project, &target)?,
@@ -198,8 +201,30 @@ const EMBEDDED_TEMPLATE_FILES: &[EmbeddedTemplateFile] = &[
 
 // ── forge new ──
 
+/// Available starter templates (besides "default").
+const AVAILABLE_TEMPLATES: &[&str] = &["default", "fps", "tps", "rts"];
+
+/// Resolve a user-facing template alias to the directory name under `templates/`.
+fn resolve_template_dir(template: &str) -> Option<&'static str> {
+    match template {
+        "default" => Some("default"),
+        "fps" | "first_person" => Some("first_person"),
+        "tps" | "third_person" => Some("third_person"),
+        "rts" => Some("rts"),
+        _ => None,
+    }
+}
+
 /// Creates a new project with the standard directory layout.
-pub fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
+pub fn cmd_new(name: &str, path: Option<&Path>, template: &str) -> Result<()> {
+    let template_dir_name = resolve_template_dir(template).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Unknown template '{}'. Available templates: {}",
+            template,
+            AVAILABLE_TEMPLATES.join(", ")
+        )
+    })?;
+
     let project_dir = path
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from(name));
@@ -214,9 +239,9 @@ pub fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
         }
     }
 
-    println!("Creating new Forge Engine project: {}", name);
+    println!("Creating new Forge Engine project: {} (template: {})", name, template);
     std::fs::create_dir_all(&project_dir)?;
-    copy_default_template(name, &project_dir)?;
+    copy_template(name, &project_dir, template_dir_name)?;
     let project = ForgeProject::load(&project_dir)
         .map_err(|error| anyhow::anyhow!("Template project validation failed: {}", error))?;
 
@@ -226,10 +251,7 @@ pub fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
     println!("  {}/project.ron", project_dir.display());
     println!("  {}/CLAUDE.md", project_dir.display());
     println!("  {}/scenes/main.scene.ron", project_dir.display());
-    println!("  {}/scripts/hello.rhai", project_dir.display());
-    println!("  {}/scripts/player.rhai", project_dir.display());
     println!("  {}/assets/", project_dir.display());
-    println!("  {}/prefabs/", project_dir.display());
     println!();
     println!("Next steps:");
     println!("  cd {}", project_dir.display());
@@ -244,8 +266,12 @@ pub fn cmd_new(name: &str, path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+fn template_root(template_dir_name: &str) -> PathBuf {
+    workspace_root().join("templates").join(template_dir_name)
+}
+
 fn default_template_root() -> PathBuf {
-    workspace_root().join("templates").join("default")
+    template_root("default")
 }
 
 fn workspace_root() -> PathBuf {
@@ -274,18 +300,32 @@ fn default_template_replacements(name: &str) -> [(&'static str, String); 2] {
     ]
 }
 
-fn copy_default_template(project_name: &str, destination: &Path) -> Result<()> {
+/// Copy a named template (e.g. "default", "first_person", "third_person", "rts")
+/// into `destination`, applying project-name replacements.
+fn copy_template(project_name: &str, destination: &Path, template_dir_name: &str) -> Result<()> {
     let replacements = default_template_replacements(project_name);
-    let template_root = default_template_root();
+    let root = template_root(template_dir_name);
 
-    if template_root.is_dir() {
-        copy_template_dir(&template_root, &template_root, destination, &replacements)?;
-    } else {
+    if root.is_dir() {
+        copy_template_dir(&root, &root, destination, &replacements)?;
+    } else if template_dir_name == "default" {
+        // Fall back to embedded files only for the default template.
         copy_embedded_template(destination, &replacements)?;
+    } else {
+        anyhow::bail!(
+            "Template directory not found: {}. \
+             Run `forge new` from the Forge Engine workspace root, \
+             or use --template default.",
+            root.display()
+        );
     }
 
     std::fs::create_dir_all(destination.join("assets"))?;
     Ok(())
+}
+
+fn copy_default_template(project_name: &str, destination: &Path) -> Result<()> {
+    copy_template(project_name, destination, "default")
 }
 
 fn copy_embedded_template(destination: &Path, replacements: &[(&str, String)]) -> Result<()> {
@@ -945,7 +985,7 @@ mod tests {
     fn test_forge_new_creates_expected_files() {
         let dir = unique_temp_dir("new");
 
-        cmd_new("test_game", Some(&dir)).unwrap();
+        cmd_new("test_game", Some(&dir), "default").unwrap();
 
         // Verify all expected files exist
         assert!(dir.join("project.ron").exists(), "project.ron missing");
@@ -1033,7 +1073,7 @@ mod tests {
     #[test]
     fn test_package_native_runtime_creates_launchable_layout() {
         let dir = unique_temp_dir("build");
-        cmd_new("packaged_game", Some(&dir)).unwrap();
+        cmd_new("packaged_game", Some(&dir), "default").unwrap();
         let project = ForgeProject::load(&dir).unwrap();
 
         let fake_runtime = dir.join(runtime_binary_name());

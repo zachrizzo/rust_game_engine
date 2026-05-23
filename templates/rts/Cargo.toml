@@ -1,0 +1,27 @@
+[package]
+name = "{{project_name}}"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "{{output_name}}"
+path = "src/main.rs"
+
+# NOTE: These paths point into the Forge Engine workspace that generated this
+# project. When distributing as a standalone project, replace each
+# `path = "..."` with the published crate version on crates.io.
+[dependencies]
+forge-app        = { path = "../../crates/forge-app" }
+forge-window     = { path = "../../crates/forge-window" }
+forge-renderer   = { path = "../../crates/forge-renderer" }
+forge-physics    = { path = "../../crates/forge-physics" }
+forge-gameplay   = { path = "../../crates/forge-gameplay" }
+forge-navigation = { path = "../../crates/forge-navigation" }
+forge-input      = { path = "../../crates/forge-input" }
+forge-ecs        = { path = "../../crates/forge-ecs" }
+forge-math       = { path = "../../crates/forge-math" }
+forge-core       = { path = "../../crates/forge-core" }
+forge-audio      = { path = "../../crates/forge-audio" }
+glam             = "0.27"
+tracing          = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
