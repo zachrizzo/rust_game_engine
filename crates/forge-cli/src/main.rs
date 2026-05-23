@@ -21,13 +21,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a new Forge Engine project
+    /// Create a new Forge Engine project.
+    ///
+    /// The positional argument is the destination path (e.g. `/tmp/my-game` or
+    /// `./projects/my_game`). The Rust crate name is derived from the last path
+    /// component: lowercased, with non-alphanumeric characters replaced by `_`,
+    /// and a leading `_` prepended if the result starts with a digit.
     New {
-        /// Project name
-        name: String,
-        /// Directory to create the project in (defaults to ./<name>)
-        #[arg(short, long)]
-        path: Option<PathBuf>,
+        /// Destination path for the new project (the last component becomes the
+        /// crate name in Cargo.toml)
+        path: PathBuf,
         /// Starter template to use: default, fps, tps, rts
         #[arg(long, default_value = "default")]
         template: String,
@@ -139,7 +142,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Commands::New { name, path, template }) => cmd_new(&name, path.as_deref(), &template)?,
+        Some(Commands::New { path, template }) => cmd_new(&path, &template)?,
         Some(Commands::Run { project, scene }) => cmd_run(&project, scene.as_deref())?,
         Some(Commands::Editor { project }) => cmd_editor(&project)?,
         Some(Commands::Build { project, target }) => cmd_build(&project, &target)?,
@@ -215,8 +218,64 @@ fn resolve_template_dir(template: &str) -> Option<&'static str> {
     }
 }
 
-/// Creates a new project with the standard directory layout.
-pub fn cmd_new(name: &str, path: Option<&Path>, template: &str) -> Result<()> {
+/// Derive a valid Rust crate name from a filesystem path.
+///
+/// Takes the last path component, lowercases it, replaces every character that
+/// is not `[a-z0-9_]` with `_`, and prepends `_` if the result starts with a
+/// digit (Rust identifiers may not start with a digit).
+///
+/// Examples:
+/// - `/tmp/My-Game`  -> `my_game`
+/// - `/tmp/123start` -> `_123start`
+/// - `/tmp/foo/bar`  -> `bar`
+pub fn derive_crate_name(path: &Path) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("forge_game");
+    let mut name: String = raw
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' => c,
+            'A'..='Z' => c.to_ascii_lowercase(),
+            _ => '_',
+        })
+        .collect();
+    if name.is_empty() || name.chars().next().unwrap().is_ascii_digit() {
+        name.insert(0, '_');
+    }
+    name
+}
+
+/// Rewrite `path = "../../crates/..."` entries in a Cargo.toml string to use
+/// absolute paths pointing into the engine repository root.
+///
+/// The replacement targets the literal string `"../../crates` (including the
+/// opening double-quote) so that comments referencing the same path are not
+/// accidentally modified.
+///
+/// A `[workspace]` table is appended at the end so the scaffolded project opts
+/// out of inheriting the engine's workspace when placed inside the repo tree.
+pub fn rewrite_cargo_toml_paths(cargo_toml_text: &str, engine_root: &Path) -> String {
+    // Canonicalize so macOS /private symlinks resolve consistently.
+    let canonical_root = engine_root
+        .canonicalize()
+        .unwrap_or_else(|_| engine_root.to_path_buf());
+
+    let needle = "\"../../crates";
+    let replacement = format!("\"{}/crates", canonical_root.display());
+    let mut result = cargo_toml_text.replace(needle, &replacement);
+
+    // Append [workspace] to opt out of the parent workspace.
+    result.push_str("\n[workspace]\n");
+    result
+}
+
+/// Creates a new project at `project_path`.
+///
+/// The crate name is derived from the last component of `project_path`; see
+/// [`derive_crate_name`] for the sanitisation rules.
+pub fn cmd_new(project_path: &Path, template: &str) -> Result<()> {
     let template_dir_name = resolve_template_dir(template).ok_or_else(|| {
         anyhow::anyhow!(
             "Unknown template '{}'. Available templates: {}",
@@ -225,36 +284,39 @@ pub fn cmd_new(name: &str, path: Option<&Path>, template: &str) -> Result<()> {
         )
     })?;
 
-    let project_dir = path
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(name));
+    let crate_name = derive_crate_name(project_path);
 
-    if project_dir.exists() {
-        let mut entries = std::fs::read_dir(&project_dir)?;
+    if project_path.exists() {
+        let mut entries = std::fs::read_dir(project_path)?;
         if entries.next().transpose()?.is_some() {
             anyhow::bail!(
                 "Project directory already exists and is not empty: {}",
-                project_dir.display()
+                project_path.display()
             );
         }
     }
 
-    println!("Creating new Forge Engine project: {} (template: {})", name, template);
-    std::fs::create_dir_all(&project_dir)?;
-    copy_template(name, &project_dir, template_dir_name)?;
-    let project = ForgeProject::load(&project_dir)
+    println!(
+        "Creating new Forge Engine project: {} (crate: {}, template: {})",
+        project_path.display(),
+        crate_name,
+        template
+    );
+    std::fs::create_dir_all(project_path)?;
+    copy_template(&crate_name, project_path, template_dir_name)?;
+    let project = ForgeProject::load(project_path)
         .map_err(|error| anyhow::anyhow!("Template project validation failed: {}", error))?;
 
-    println!("Project created at: {}", project_dir.display());
+    println!("Project created at: {}", project_path.display());
     println!();
     println!("Created:");
-    println!("  {}/project.ron", project_dir.display());
-    println!("  {}/CLAUDE.md", project_dir.display());
-    println!("  {}/scenes/main.scene.ron", project_dir.display());
-    println!("  {}/assets/", project_dir.display());
+    println!("  {}/project.ron", project_path.display());
+    println!("  {}/CLAUDE.md", project_path.display());
+    println!("  {}/scenes/main.scene.ron", project_path.display());
+    println!("  {}/assets/", project_path.display());
     println!();
     println!("Next steps:");
-    println!("  cd {}", project_dir.display());
+    println!("  cd {}", project_path.display());
     println!("  forge editor --project .   # Open the project in the editor");
     println!("  forge run --project .      # Run the default scene");
     println!(
@@ -268,10 +330,6 @@ pub fn cmd_new(name: &str, path: Option<&Path>, template: &str) -> Result<()> {
 
 fn template_root(template_dir_name: &str) -> PathBuf {
     workspace_root().join("templates").join(template_dir_name)
-}
-
-fn default_template_root() -> PathBuf {
-    template_root("default")
 }
 
 fn workspace_root() -> PathBuf {
@@ -306,8 +364,12 @@ fn copy_template(project_name: &str, destination: &Path, template_dir_name: &str
     let replacements = default_template_replacements(project_name);
     let root = template_root(template_dir_name);
 
+    // Compute the engine root for Cargo.toml path rewriting (only needed for
+    // templates that include a Cargo.toml with relative `path =` deps).
+    let engine_root = workspace_root();
+
     if root.is_dir() {
-        copy_template_dir(&root, &root, destination, &replacements)?;
+        copy_template_dir(&root, &root, destination, &replacements, &engine_root)?;
     } else if template_dir_name == "default" {
         // Fall back to embedded files only for the default template.
         copy_embedded_template(destination, &replacements)?;
@@ -322,10 +384,6 @@ fn copy_template(project_name: &str, destination: &Path, template_dir_name: &str
 
     std::fs::create_dir_all(destination.join("assets"))?;
     Ok(())
-}
-
-fn copy_default_template(project_name: &str, destination: &Path) -> Result<()> {
-    copy_template(project_name, destination, "default")
 }
 
 fn copy_embedded_template(destination: &Path, replacements: &[(&str, String)]) -> Result<()> {
@@ -345,6 +403,7 @@ fn copy_template_dir(
     current_dir: &Path,
     destination: &Path,
     replacements: &[(&str, String)],
+    engine_root: &Path,
 ) -> Result<()> {
     for entry in std::fs::read_dir(current_dir)? {
         let entry = entry?;
@@ -360,12 +419,12 @@ fn copy_template_dir(
         let output_path = destination.join(relative);
         if path.is_dir() {
             std::fs::create_dir_all(&output_path)?;
-            copy_template_dir(template_root, &path, destination, replacements)?;
+            copy_template_dir(template_root, &path, destination, replacements, engine_root)?;
         } else {
             if let Some(parent) = output_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            copy_template_file(&path, &output_path, replacements)?;
+            copy_template_file(&path, &output_path, relative, replacements, engine_root)?;
         }
     }
     Ok(())
@@ -374,12 +433,20 @@ fn copy_template_dir(
 fn copy_template_file(
     source: &Path,
     destination: &Path,
+    relative: &Path,
     replacements: &[(&str, String)],
+    engine_root: &Path,
 ) -> Result<()> {
     let bytes = std::fs::read(source)?;
     match String::from_utf8(bytes) {
         Ok(contents) => {
-            let contents = apply_template_replacements(&contents, replacements);
+            let mut contents = apply_template_replacements(&contents, replacements);
+            // For Cargo.toml files, rewrite relative crate paths to absolute
+            // engine-repo paths and append [workspace] to opt out of the
+            // parent workspace.
+            if relative.file_name().and_then(|n| n.to_str()) == Some("Cargo.toml") {
+                contents = rewrite_cargo_toml_paths(&contents, engine_root);
+            }
             std::fs::write(destination, contents)?;
         }
         Err(error) => {
@@ -422,11 +489,11 @@ fn cmd_run(project: &Path, scene: Option<&str>) -> Result<()> {
     // Insert a window descriptor resource.
     app.insert_resource(forge_window::WindowDescriptor::new().with_title("Forge Engine"));
 
-    // Insert physics resources — always active in game mode.
+    // Insert physics resources -- always active in game mode.
     app.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
     app.insert_resource(forge_physics::PhysicsActive);
 
-    // Insert scripting resources — always active in game mode.
+    // Insert scripting resources -- always active in game mode.
     app.insert_resource(forge_scripting::ScriptEngine::new());
     app.insert_resource(forge_scripting::ScriptingActive);
 
@@ -961,7 +1028,14 @@ fn cmd_play(scene: &Path, headless: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if headless {
-        app.run_with(forge_app::DefaultRunner);
+        // Set PlayMode::Playing so SimulationTick advances every frame.
+        app.insert_resource(forge_app::PlayModeState {
+            mode: forge_app::PlayMode::Playing,
+            snapshot: None,
+        });
+        // Use a fixed dt so the tick loop is deterministic (no wall-clock drift).
+        app.insert_resource(forge_app::FixedDt(Some(1.0 / 60.0)));
+        app.run_with(forge_app::HeadlessRunner::default());
     } else {
         app.run_with(forge_window::WinitRunner);
     }
@@ -981,11 +1055,56 @@ mod tests {
         std::env::temp_dir().join(format!("forge_cli_{label}_{nanos}"))
     }
 
+    // ── derive_crate_name ──
+
+    #[test]
+    fn derive_crate_name_from_path() {
+        assert_eq!(derive_crate_name(Path::new("/tmp/My-Game")), "my_game");
+        assert_eq!(derive_crate_name(Path::new("/tmp/123start")), "_123start");
+        assert_eq!(derive_crate_name(Path::new("/tmp/foo/bar")), "bar");
+    }
+
+    #[test]
+    fn derive_crate_name_already_valid() {
+        assert_eq!(derive_crate_name(Path::new("/tmp/my_game")), "my_game");
+        assert_eq!(derive_crate_name(Path::new("hello")), "hello");
+    }
+
+    // ── rewrite_cargo_toml_paths ──
+
+    #[test]
+    fn rewrite_cargo_toml_paths_substitutes_prefix() {
+        let input = "[dependencies]\nforge-app = { path = \"../../crates/forge-app\" }\nforge-core = { path = \"../../crates/forge-core\" }\n";
+        let engine_root = Path::new("/home/u/forge");
+        let output = rewrite_cargo_toml_paths(input, engine_root);
+        assert!(
+            output.contains("path = \"/home/u/forge/crates/forge-app\""),
+            "forge-app path not rewritten: {output}"
+        );
+        assert!(
+            output.contains("path = \"/home/u/forge/crates/forge-core\""),
+            "forge-core path not rewritten: {output}"
+        );
+    }
+
+    #[test]
+    fn rewrite_cargo_toml_paths_appends_workspace_table() {
+        let input = "[package]\nname = \"test\"\n";
+        let output = rewrite_cargo_toml_paths(input, Path::new("/some/root"));
+        assert!(
+            output.contains("\n[workspace]\n"),
+            "[workspace] table missing: {output}"
+        );
+    }
+
+    // ── forge new (integration) ──
+
     #[test]
     fn test_forge_new_creates_expected_files() {
-        let dir = unique_temp_dir("new");
+        // Use a path whose last component is "test_game" so the derived crate name matches.
+        let dir = unique_temp_dir("new").join("test_game");
 
-        cmd_new("test_game", Some(&dir), "default").unwrap();
+        cmd_new(&dir, "default").unwrap();
 
         // Verify all expected files exist
         assert!(dir.join("project.ron").exists(), "project.ron missing");
@@ -1021,7 +1140,7 @@ mod tests {
         let rhai = std::fs::read_to_string(dir.join("scripts/player.rhai")).unwrap();
         assert!(rhai.contains("get_translation"));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
@@ -1072,8 +1191,8 @@ mod tests {
 
     #[test]
     fn test_package_native_runtime_creates_launchable_layout() {
-        let dir = unique_temp_dir("build");
-        cmd_new("packaged_game", Some(&dir), "default").unwrap();
+        let dir = unique_temp_dir("build").join("packaged_game");
+        cmd_new(&dir, "default").unwrap();
         let project = ForgeProject::load(&dir).unwrap();
 
         let fake_runtime = dir.join(runtime_binary_name());
@@ -1086,6 +1205,6 @@ mod tests {
         assert!(output_dir.join("project/scenes/main.scene.ron").exists());
         assert!(output_dir.join("project/scripts/player.rhai").exists());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

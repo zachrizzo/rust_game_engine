@@ -15,7 +15,7 @@ pub mod runner;
 pub use app::{App, AppExit};
 pub use forge_core::{FixedDt, PlayMode, PlayModeState, SimulationTick, TimeScale};
 pub use plugin::{Plugin, PluginGroup};
-pub use runner::{DefaultRunner, Runner};
+pub use runner::{DefaultRunner, HeadlessRunner, Runner};
 
 /// Re-export common ECS types for convenience.
 pub use forge_ecs::{self, Schedule, World, stage_label};
