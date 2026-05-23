@@ -1,9 +1,10 @@
 //! Genre-agnostic gameplay primitives.
 //!
 //! Components and systems usable by FPS, third-person, RTS, survival, city-builder,
-//! or tower-defense games. This crate contains no rendering, input, or physics code —
-//! just the data model and pure-ECS systems for:
+//! or tower-defense games. This crate contains no rendering code — just the data
+//! model and pure-ECS systems for:
 //!
+//! - [`controllers`] — genre-specific character controllers (FPS, TPS, RTS stubs).
 //! - [`faction`] — teams and stance relations.
 //! - [`health`] — HP, damage events, death.
 //! - [`selection`] — entity selection state and set resource.
@@ -14,6 +15,7 @@
 
 pub mod combat;
 pub mod command;
+pub mod controllers;
 pub mod economy;
 pub mod faction;
 pub mod health;

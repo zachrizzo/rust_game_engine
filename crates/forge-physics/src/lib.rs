@@ -17,7 +17,8 @@ pub mod systems;
 pub(crate) mod test_utils;
 
 pub use character_controller::{CameraMode, CharacterController};
-pub use character_systems::{character_controller_system, ground_detection_system};
+pub use character_systems::ground_detection_system;
+// character_controller_system has moved to forge_gameplay::controllers::fps
 pub use components::{
     Collider, ColliderShape, ExternalForce, ExternalImpulse, RigidBody, RigidBodyType, Velocity,
 };
