@@ -5,6 +5,7 @@
 //! live here; per-topic dispatch lives in the child modules.
 
 pub mod assets;
+pub mod audio;
 pub mod component;
 pub mod entity;
 pub mod hud;
@@ -490,6 +491,7 @@ pub(super) fn update_voxel_world_state(
 /// Execute an `EngineCommand` against the given `World`, returning an
 /// `EngineResponse`.
 pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse {
+    use audio::execute_play_sound;
     use assets::execute_list_assets;
     use component::{
         execute_add_component, execute_list_component_types, execute_remove_component,
@@ -775,6 +777,13 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
 
         // ── HUD ──
         EngineCommand::SetHud { elements } => hud::execute_set_hud(world, elements),
+
+        // ── Audio ──
+        EngineCommand::PlaySound {
+            clip,
+            volume,
+            looping,
+        } => execute_play_sound(world, clip, volume, looping),
     }
 }
 

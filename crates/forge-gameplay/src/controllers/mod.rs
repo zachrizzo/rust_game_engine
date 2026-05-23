@@ -26,3 +26,8 @@
 pub mod fps;
 pub mod rts;
 pub mod tps;
+
+pub use rts::{
+    RtsCameraController, RtsDragSelect, RtsSelectionGroups, RtsUnit,
+    rts_camera_system, rts_command_system, rts_pathfind_system, rts_selection_system,
+};

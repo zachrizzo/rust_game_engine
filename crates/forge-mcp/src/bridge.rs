@@ -215,6 +215,13 @@ pub enum EngineCommand {
     SetHud {
         elements: Vec<serde_json::Value>,
     },
+
+    // ── Audio ──
+    PlaySound {
+        clip: String,
+        volume: f32,
+        looping: bool,
+    },
 }
 
 /// A response from the engine to the MCP server.

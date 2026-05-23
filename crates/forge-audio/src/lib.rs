@@ -3,6 +3,10 @@
 //! Provides an `AudioManager` resource for playing sounds, a `SoundHandle`
 //! for controlling playback, and an `AudioPlugin` for the app builder.
 
+pub mod playback;
+
+pub use playback::{AudioError, AudioPlayer, AudioSource, HandleId, audio_system};
+
 use forge_app::{App, Plugin};
 use kira::AudioManager as KiraManager;
 use kira::AudioManagerSettings;

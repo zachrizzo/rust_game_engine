@@ -9,6 +9,7 @@ forge-math = { workspace = true }
 forge-renderer = { workspace = true }
 forge-scene = { workspace = true }
 forge-asset = { workspace = true }
+forge-audio = { workspace = true }
 forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
 forge-terrain = { workspace = true }
