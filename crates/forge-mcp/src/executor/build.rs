@@ -29,10 +29,9 @@ pub struct Diagnostic {
 // JSON-line parser (pure function — unit-testable without running cargo)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Parse a cargo `--message-format=json-render-diagnostics` stdout stream into
-/// two buckets: warnings and errors.  Each line is tried as JSON; lines that
-/// are not valid JSON or whose `reason` is not `"compiler-message"` are
-/// silently skipped.
+/// Parse a cargo `--message-format=json` stdout stream into two buckets:
+/// warnings and errors.  Each line is tried as JSON; lines that are not valid
+/// JSON or whose `reason` is not `"compiler-message"` are silently skipped.
 pub fn parse_diagnostics(stdout: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
@@ -124,7 +123,16 @@ pub struct TestSummary {
 /// streaming output and cannot be reliably extracted from the final summary
 /// block.
 pub fn parse_test_output(stdout: &str) -> TestSummary {
-    let mut summary = TestSummary::default();
+    // Accumulate counts across all crates so that a failure in an early crate
+    // is not lost when a later crate passes.
+    let mut total_passed: u64 = 0;
+    let mut total_failed: u64 = 0;
+    let mut total_ignored: u64 = 0;
+    // all_ok stays true only if every "test result:" line is "ok" AND we saw at
+    // least one such line.  Starts false so that empty output → ok=false.
+    let mut saw_result = false;
+    let mut all_ok = true;
+    let mut failures: Vec<String> = Vec::new();
     let mut in_failures = false;
 
     for line in stdout.lines() {
@@ -136,32 +144,49 @@ pub fn parse_test_output(stdout: &str) -> TestSummary {
             continue;
         }
 
+        // "test result:" exits the failures block AND is parsed for counts.
+        if trimmed.starts_with("test result:") {
+            in_failures = false;
+        }
+
         // Collect failure names from the indented list inside the block.
         if in_failures {
-            if trimmed.is_empty() || trimmed.starts_with("error[") || trimmed.starts_with("error:") {
+            if trimmed.is_empty()
+                || trimmed.starts_with("error[")
+                || trimmed.starts_with("error:")
+            {
                 in_failures = false;
                 continue;
             }
             // Each failure is listed as a bare test name (no `test ` prefix in
             // the summary failures block).
-            if !trimmed.is_empty() && !trimmed.contains("FAILED") && !trimmed.starts_with("test result:") {
-                summary.failures.push(trimmed.to_string());
+            if !trimmed.is_empty() && !trimmed.contains("FAILED") {
+                failures.push(trimmed.to_string());
             }
             continue;
         }
 
         // Parse "test result: ok. 5 passed; 0 failed; 0 ignored; ..."
         if let Some(rest) = trimmed.strip_prefix("test result:") {
-            let ok = rest.trim_start().starts_with("ok");
-            summary.ok = ok;
-            // Parse passed/failed/ignored counts.
-            summary.passed = extract_count(rest, "passed");
-            summary.failed = extract_count(rest, "failed");
-            summary.ignored = extract_count(rest, "ignored");
+            let line_ok = rest.trim_start().starts_with("ok");
+            saw_result = true;
+            if !line_ok {
+                all_ok = false;
+            }
+            // Accumulate counts across all crates (+= instead of =).
+            total_passed += extract_count(rest, "passed");
+            total_failed += extract_count(rest, "failed");
+            total_ignored += extract_count(rest, "ignored");
         }
     }
 
-    summary
+    TestSummary {
+        ok: saw_result && all_ok && total_failed == 0,
+        passed: total_passed,
+        failed: total_failed,
+        ignored: total_ignored,
+        failures,
+    }
 }
 
 fn extract_count(text: &str, label: &str) -> u64 {
@@ -194,7 +219,12 @@ struct CargoOutput {
     duration_ms: u128,
 }
 
-fn run_cargo(args: &[&str], manifest_path: Option<&str>) -> Result<CargoOutput, String> {
+/// Build a configured (but not yet spawned) `cargo` [`Command`].
+///
+/// Extracted so that tests can inspect `cmd.get_current_dir()` without
+/// actually invoking cargo.  `run_cargo` delegates here for the configuration
+/// step.
+pub(crate) fn build_cargo_command(args: &[&str], manifest_path: Option<&str>) -> Result<Command, String> {
     // Validate manifest path if provided.
     if let Some(path) = manifest_path {
         if !Path::new(path).exists() {
@@ -206,8 +236,19 @@ fn run_cargo(args: &[&str], manifest_path: Option<&str>) -> Result<CargoOutput, 
     cmd.args(args);
     if let Some(path) = manifest_path {
         cmd.arg("--manifest-path").arg(path);
+        // Set cwd to the directory containing the manifest so that cargo
+        // always operates relative to the correct project, regardless of the
+        // MCP server's own working directory.
+        if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+            cmd.current_dir(parent);
+        }
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    Ok(cmd)
+}
+
+fn run_cargo(args: &[&str], manifest_path: Option<&str>) -> Result<CargoOutput, String> {
+    let mut cmd = build_cargo_command(args, manifest_path)?;
 
     let start = Instant::now();
 
@@ -268,7 +309,7 @@ pub fn execute_build(
     release: bool,
     manifest_path: Option<String>,
 ) -> EngineResponse {
-    let mut args: Vec<&str> = vec!["build", "--message-format=json-render-diagnostics"];
+    let mut args: Vec<&str> = vec!["build", "--message-format=json"];
 
     let pkg_owned;
     if let Some(ref pkg) = package {
@@ -364,7 +405,10 @@ pub fn execute_clippy(
 ) -> EngineResponse {
     // IMPORTANT: --message-format must come BEFORE `--` to be a cargo arg,
     // not a rustc arg.
-    let mut args: Vec<&str> = vec!["clippy", "--message-format=json-render-diagnostics"];
+    // IMPORTANT: --message-format=json (not json-render-diagnostics) emits
+    // machine-readable compiler-message JSON lines to stdout that parse_diagnostics
+    // can consume.  json-render-diagnostics emits human text to stderr only.
+    let mut args: Vec<&str> = vec!["clippy", "--message-format=json"];
 
     let pkg_owned;
     if let Some(ref pkg) = package {
@@ -550,5 +594,140 @@ mod tests {
         assert_eq!(extract_count("27 passed; 0 failed; 3 ignored", "failed"), 0);
         assert_eq!(extract_count("27 passed; 0 failed; 3 ignored", "ignored"), 3);
         assert_eq!(extract_count("no numbers here", "passed"), 0);
+    }
+
+    // ── New tests for FIX-G ──────────────────────────────────────────────────
+
+    /// FIX-G Defect 2: a failure in the first crate must not be hidden by a
+    /// passing second crate.
+    #[test]
+    fn parse_test_output_multi_crate_failure() {
+        // Crate 1 fails, crate 2 passes.
+        let output = "\
+running 5 tests\n\
+test a ... ok\n\
+test b ... ok\n\
+test c ... ok\n\
+test d ... ok\n\
+test e ... ok\n\
+\n\
+test result: ok. 5 passed; 0 failed; 0 ignored;\n\
+\n\
+running 2 tests\n\
+test x ... ok\n\
+test y ... FAILED\n\
+\n\
+failures:\n\
+    y\n\
+\n\
+test result: FAILED. 1 passed; 1 failed; 0 ignored;\n";
+        let summary = parse_test_output(output);
+        assert!(!summary.ok, "ok should be false when any crate fails");
+        assert_eq!(summary.passed, 6, "passed must be accumulated across crates");
+        assert_eq!(summary.failed, 1);
+        assert!(summary.failures.contains(&"y".to_string()));
+    }
+
+    /// FIX-G Defect 2: counts accumulate across two passing crates.
+    #[test]
+    fn parse_test_output_multi_crate_all_pass() {
+        let output = "\
+test result: ok. 5 passed; 0 failed; 1 ignored;\n\
+test result: ok. 3 passed; 0 failed; 0 ignored;\n";
+        let summary = parse_test_output(output);
+        assert!(summary.ok);
+        assert_eq!(summary.passed, 8);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.ignored, 1);
+    }
+
+    /// FIX-G Defect 3: build_cargo_command sets current_dir to the manifest's
+    /// parent directory.  We do NOT actually invoke cargo here.
+    ///
+    /// This test uses a real filesystem path that is guaranteed to exist
+    /// (the workspace Cargo.toml) so that the existence check inside
+    /// build_cargo_command passes.
+    #[test]
+    fn cwd_resolution() {
+        // Find the workspace Cargo.toml at the repo root two levels above this
+        // source file, or fall back to /tmp.  We just need *any* real file.
+        let manifest = std::env::current_dir()
+            .ok()
+            .map(|d| d.join("Cargo.toml"))
+            .filter(|p| p.exists());
+
+        let manifest_str;
+        let (manifest_arg, expected_parent) = match manifest {
+            Some(ref p) => {
+                manifest_str = p.to_string_lossy().to_string();
+                let parent = p.parent().unwrap().to_path_buf();
+                (manifest_str.as_str(), Some(parent))
+            }
+            None => {
+                // If we can't find a Cargo.toml just skip rather than fail.
+                return;
+            }
+        };
+
+        // build_cargo_command validates existence, so use a real manifest.
+        let cmd = build_cargo_command(&["build"], Some(manifest_arg))
+            .expect("build_cargo_command should succeed with a valid manifest");
+
+        let got_cwd = cmd.get_current_dir().map(|p| p.to_path_buf());
+        assert_eq!(
+            got_cwd,
+            expected_parent,
+            "current_dir should be the parent of the manifest"
+        );
+    }
+
+    /// FIX-G Defect 1: integration-style smoke test — invoke real cargo on a
+    /// deliberately broken project and assert that parse_diagnostics actually
+    /// returns errors.
+    ///
+    /// Run with:  cargo test -p forge-mcp -- --ignored execute_build_json_format
+    #[test]
+    #[ignore = "requires cargo + filesystem access; run manually"]
+    fn execute_build_json_format_integration() {
+        use std::fs;
+
+        let dir = std::path::PathBuf::from("/tmp/broken-check");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"broken_check\"\nversion = \"0.0.1\"\nedition = \"2021\"\n[lib]\npath = \"src/lib.rs\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn broken() -> i32 {\n    let x: i32 = \"not an int\";\n    undefined_function();\n    x\n}\n",
+        )
+        .unwrap();
+
+        let manifest = dir.join("Cargo.toml").to_string_lossy().to_string();
+        let response = execute_build(None, false, Some(manifest));
+        let data = match response {
+            crate::bridge::EngineResponse::Success(v) => v,
+            crate::bridge::EngineResponse::Error { message, .. } => {
+                panic!("execute_build returned error: {message}");
+            }
+        };
+
+        assert_eq!(
+            data["ok"].as_bool().unwrap_or(true),
+            false,
+            "broken crate should not build ok"
+        );
+        let errors = data["errors"].as_array().expect("errors must be an array");
+        assert!(
+            errors.len() >= 2,
+            "expected at least 2 errors, got {}; --message-format=json is required",
+            errors.len()
+        );
+        // Verify file attribution
+        assert!(
+            errors.iter().any(|e| e["file"].as_str().unwrap_or("").contains("lib.rs")),
+            "at least one error should point to src/lib.rs"
+        );
     }
 }
