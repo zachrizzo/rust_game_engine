@@ -15,7 +15,9 @@ forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
 forge-terrain = { workspace = true }
 forge-ui = { workspace = true }
+forge-render-backend = { workspace = true }
 glam = { workspace = true }
+base64 = "0.22"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

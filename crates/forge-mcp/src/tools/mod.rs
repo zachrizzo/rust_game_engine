@@ -614,11 +614,34 @@ mod tests {
     fn test_screenshot_tool_build_command() {
         use crate::bridge::EngineCommand;
         let tool = assets::ScreenshotTool;
-        let input = serde_json::json!({ "output_path": "/tmp/screenshot.png" });
+        // With explicit path and dimensions.
+        let input = serde_json::json!({
+            "path": "/tmp/screenshot.png",
+            "width": 512,
+            "height": 288
+        });
         let cmd = tool.build_command(input).unwrap();
         match cmd {
-            EngineCommand::Screenshot { output_path } => {
-                assert_eq!(output_path, "/tmp/screenshot.png");
+            EngineCommand::Screenshot { path, width, height } => {
+                assert_eq!(path.as_deref(), Some("/tmp/screenshot.png"));
+                assert_eq!(width, Some(512));
+                assert_eq!(height, Some(288));
+            }
+            _ => panic!("Expected Screenshot command"),
+        }
+    }
+
+    #[test]
+    fn test_screenshot_tool_defaults() {
+        use crate::bridge::EngineCommand;
+        let tool = assets::ScreenshotTool;
+        // All fields omitted → None values (executor will apply defaults).
+        let cmd = tool.build_command(serde_json::json!({})).unwrap();
+        match cmd {
+            EngineCommand::Screenshot { path, width, height } => {
+                assert!(path.is_none());
+                assert!(width.is_none());
+                assert!(height.is_none());
             }
             _ => panic!("Expected Screenshot command"),
         }
