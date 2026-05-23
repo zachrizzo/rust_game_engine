@@ -5,6 +5,7 @@
 //! live here; per-topic dispatch lives in the child modules.
 
 pub mod assets;
+pub mod build;
 pub mod component;
 pub mod entity;
 pub mod logs;
@@ -770,6 +771,17 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::GetEntityInfo { name } => execute_get_entity_info(world, &name),
         EngineCommand::FindEntitiesByType { component } => {
             execute_find_entities_by_type(world, &component)
+        }
+
+        // ── AI Dev Loop: Cargo tooling ──
+        EngineCommand::Build(params) => {
+            build::execute_build(params.package, params.release, params.manifest_path)
+        }
+        EngineCommand::Test(params) => {
+            build::execute_test(params.package, params.test_name, params.manifest_path)
+        }
+        EngineCommand::Clippy(params) => {
+            build::execute_clippy(params.package, params.manifest_path)
         }
     }
 }

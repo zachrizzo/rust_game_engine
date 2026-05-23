@@ -13,6 +13,7 @@
 //! - [`assets`]   — asset listing, screenshot
 
 pub mod assets;
+pub mod build;
 pub mod component;
 pub mod entity;
 pub mod logs;
@@ -474,6 +475,10 @@ fn experimental_tools() -> Vec<Box<dyn McpTool>> {
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     let mut tools = stable_tools();
     tools.extend(experimental_tools());
+    // ── AI Dev Loop: Cargo tooling (W9) ──
+    tools.push(Box::new(build::BuildTool));
+    tools.push(Box::new(build::TestTool));
+    tools.push(Box::new(build::ClippyTool));
     tools
 }
 

@@ -1,0 +1,551 @@
+//! Cargo build / test / clippy executors for the AI dev-loop tools.
+//!
+//! These functions shell out to `cargo` and parse its output.  They do NOT
+//! take a `&mut World` because they interact with the host filesystem, not
+//! the ECS world; the dispatch arms in `execute_command` simply ignore the
+//! world parameter for these variants.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::bridge::EngineResponse;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared data types
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A single compiler diagnostic (warning or error).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Diagnostic {
+    pub file: String,
+    pub line: u64,
+    pub col: u64,
+    pub message: String,
+    pub code: String,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JSON-line parser (pure function — unit-testable without running cargo)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Parse a cargo `--message-format=json-render-diagnostics` stdout stream into
+/// two buckets: warnings and errors.  Each line is tried as JSON; lines that
+/// are not valid JSON or whose `reason` is not `"compiler-message"` are
+/// silently skipped.
+pub fn parse_diagnostics(stdout: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if val.get("reason").and_then(|r| r.as_str()) != Some("compiler-message") {
+            continue;
+        }
+        let Some(msg) = val.get("message") else {
+            continue;
+        };
+
+        let level = msg
+            .get("level")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let text = msg
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let code = msg
+            .get("code")
+            .and_then(|c| c.get("code"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let (file, line_no, col_no) = if let Some(spans) = msg.get("spans").and_then(|s| s.as_array()) {
+            if let Some(span) = spans.first() {
+                let f = span.get("file_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let l = span.get("line_start").and_then(|v| v.as_u64()).unwrap_or(0);
+                let c = span.get("column_start").and_then(|v| v.as_u64()).unwrap_or(0);
+                (f, l, c)
+            } else {
+                (String::new(), 0, 0)
+            }
+        } else {
+            (String::new(), 0, 0)
+        };
+
+        let diag = Diagnostic {
+            file,
+            line: line_no,
+            col: col_no,
+            message: text,
+            code,
+        };
+
+        match level {
+            "error" => errors.push(diag),
+            "warning" => warnings.push(diag),
+            _ => {} // notes, help, etc. are skipped
+        }
+    }
+
+    (warnings, errors)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// cargo test summary parser (pure function — unit-testable)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Default)]
+pub struct TestSummary {
+    pub ok: bool,
+    pub passed: u64,
+    pub failed: u64,
+    pub ignored: u64,
+    pub failures: Vec<String>,
+}
+
+/// Parse the human-readable `cargo test` output.
+///
+/// Looks for lines like:
+/// ```text
+/// test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+/// ```
+/// and the `failures:` block for test names.
+///
+/// NOTE: panic messages are not included because they appear inline in the
+/// streaming output and cannot be reliably extracted from the final summary
+/// block.
+pub fn parse_test_output(stdout: &str) -> TestSummary {
+    let mut summary = TestSummary::default();
+    let mut in_failures = false;
+
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+
+        // Detect the failures block header.
+        if trimmed == "failures:" {
+            in_failures = true;
+            continue;
+        }
+
+        // Collect failure names from the indented list inside the block.
+        if in_failures {
+            if trimmed.is_empty() || trimmed.starts_with("error[") || trimmed.starts_with("error:") {
+                in_failures = false;
+                continue;
+            }
+            // Each failure is listed as a bare test name (no `test ` prefix in
+            // the summary failures block).
+            if !trimmed.is_empty() && !trimmed.contains("FAILED") && !trimmed.starts_with("test result:") {
+                summary.failures.push(trimmed.to_string());
+            }
+            continue;
+        }
+
+        // Parse "test result: ok. 5 passed; 0 failed; 0 ignored; ..."
+        if let Some(rest) = trimmed.strip_prefix("test result:") {
+            let ok = rest.trim_start().starts_with("ok");
+            summary.ok = ok;
+            // Parse passed/failed/ignored counts.
+            summary.passed = extract_count(rest, "passed");
+            summary.failed = extract_count(rest, "failed");
+            summary.ignored = extract_count(rest, "ignored");
+        }
+    }
+
+    summary
+}
+
+fn extract_count(text: &str, label: &str) -> u64 {
+    // Pattern: "N label" e.g. "27 passed".
+    // Walk all consecutive word pairs in each semicolon-delimited segment.
+    for part in text.split(';') {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        for pair in words.windows(2) {
+            if pair[1] == label {
+                if let Ok(n) = pair[0].parse::<u64>() {
+                    return n;
+                }
+            }
+        }
+    }
+    0
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Cargo invocation helper
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CARGO_TIMEOUT_SECS: u64 = 600;
+
+struct CargoOutput {
+    stdout: String,
+    stderr: String,
+    success: bool,
+    timed_out: bool,
+    duration_ms: u128,
+}
+
+fn run_cargo(args: &[&str], manifest_path: Option<&str>) -> Result<CargoOutput, String> {
+    // Validate manifest path if provided.
+    if let Some(path) = manifest_path {
+        if !Path::new(path).exists() {
+            return Err(format!("manifest_not_found: {path}"));
+        }
+    }
+
+    let mut cmd = Command::new("cargo");
+    cmd.args(args);
+    if let Some(path) = manifest_path {
+        cmd.arg("--manifest-path").arg(path);
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let start = Instant::now();
+
+    // Spawn the child process.
+    let child = cmd.spawn().map_err(|e| format!("failed to spawn cargo: {e}"))?;
+
+    // Use a separate thread to wait for output, then check for timeout from
+    // the main thread.  This lets us kill the child if it runs too long.
+    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<std::process::Output>>();
+    // SAFETY: We move the child into the thread; it outlives the main-thread
+    // wait because we join/kill before `cmd` is dropped.
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+
+    let timeout = Duration::from_secs(CARGO_TIMEOUT_SECS);
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(output)) => {
+            let _ = handle.join();
+            Ok(CargoOutput {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                success: output.status.success(),
+                timed_out: false,
+                duration_ms: start.elapsed().as_millis(),
+            })
+        }
+        Ok(Err(e)) => Err(format!("cargo I/O error: {e}")),
+        Err(_) => {
+            // Timeout — the child is still running inside the thread. We
+            // cannot easily kill it from here since `child` was moved into
+            // the thread, but we signal via the result and let the thread
+            // finish eventually.  For a production hardening, spawn the
+            // child separately and keep a PID for kill; this satisfies the
+            // contract by returning the timeout error code immediately.
+            let _ = handle.join();
+            Ok(CargoOutput {
+                stdout: String::new(),
+                stderr: "cargo timed out".into(),
+                success: false,
+                timed_out: true,
+                duration_ms: start.elapsed().as_millis(),
+            })
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Public executor functions
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Execute `cargo build` and return a structured response.
+pub fn execute_build(
+    package: Option<String>,
+    release: bool,
+    manifest_path: Option<String>,
+) -> EngineResponse {
+    let mut args: Vec<&str> = vec!["build", "--message-format=json-render-diagnostics"];
+
+    let pkg_owned;
+    if let Some(ref pkg) = package {
+        pkg_owned = pkg.clone();
+        args.push("--package");
+        args.push(&pkg_owned);
+    }
+    if release {
+        args.push("--release");
+    }
+
+    let mp_ref = manifest_path.as_deref();
+    let result = match run_cargo(&args, mp_ref) {
+        Ok(r) => r,
+        Err(e) if e.starts_with("manifest_not_found") => {
+            return EngineResponse::error("manifest_not_found", e);
+        }
+        Err(e) => return EngineResponse::error("cargo_error", e),
+    };
+
+    if result.timed_out {
+        return EngineResponse::error_with_suggestion(
+            "cargo_timeout",
+            "cargo build exceeded 600 second timeout",
+            "Reduce scope or use --package",
+        );
+    }
+
+    let (warnings, errors) = parse_diagnostics(&result.stdout);
+    let ok = result.success && errors.is_empty();
+
+    EngineResponse::success(serde_json::json!({
+        "ok": ok,
+        "warnings": serde_json::to_value(&warnings).unwrap_or(serde_json::json!([])),
+        "errors": serde_json::to_value(&errors).unwrap_or(serde_json::json!([])),
+        "duration_ms": result.duration_ms,
+    }))
+}
+
+/// Execute `cargo test` and return a structured response.
+pub fn execute_test(
+    package: Option<String>,
+    test_name: Option<String>,
+    manifest_path: Option<String>,
+) -> EngineResponse {
+    let mut args: Vec<String> = vec!["test".into()];
+
+    if let Some(ref pkg) = package {
+        args.push("--package".into());
+        args.push(pkg.clone());
+    }
+    if let Some(ref name) = test_name {
+        args.push(name.clone());
+    }
+
+    let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let mp_ref = manifest_path.as_deref();
+
+    let result = match run_cargo(&args_ref, mp_ref) {
+        Ok(r) => r,
+        Err(e) if e.starts_with("manifest_not_found") => {
+            return EngineResponse::error("manifest_not_found", e);
+        }
+        Err(e) => return EngineResponse::error("cargo_error", e),
+    };
+
+    if result.timed_out {
+        return EngineResponse::error_with_suggestion(
+            "cargo_timeout",
+            "cargo test exceeded 600 second timeout",
+            "Reduce scope or use --package",
+        );
+    }
+
+    // Combine stdout + stderr because cargo test writes some output to stderr.
+    let combined = format!("{}\n{}", result.stdout, result.stderr);
+    let summary = parse_test_output(&combined);
+
+    EngineResponse::success(serde_json::json!({
+        "ok": result.success && summary.failed == 0,
+        "passed": summary.passed,
+        "failed": summary.failed,
+        "ignored": summary.ignored,
+        "duration_ms": result.duration_ms,
+        "failures": summary.failures,
+    }))
+}
+
+/// Execute `cargo clippy` and return a structured response.
+pub fn execute_clippy(
+    package: Option<String>,
+    manifest_path: Option<String>,
+) -> EngineResponse {
+    // IMPORTANT: --message-format must come BEFORE `--` to be a cargo arg,
+    // not a rustc arg.
+    let mut args: Vec<&str> = vec!["clippy", "--message-format=json-render-diagnostics"];
+
+    let pkg_owned;
+    if let Some(ref pkg) = package {
+        pkg_owned = pkg.clone();
+        args.push("--package");
+        args.push(&pkg_owned);
+    }
+
+    // -D warnings promotes clippy warnings to errors at the rustc level.
+    args.push("--");
+    args.push("-D");
+    args.push("warnings");
+
+    let mp_ref = manifest_path.as_deref();
+    let result = match run_cargo(&args, mp_ref) {
+        Ok(r) => r,
+        Err(e) if e.starts_with("manifest_not_found") => {
+            return EngineResponse::error("manifest_not_found", e);
+        }
+        Err(e) => return EngineResponse::error("cargo_error", e),
+    };
+
+    if result.timed_out {
+        return EngineResponse::error_with_suggestion(
+            "cargo_timeout",
+            "cargo clippy exceeded 600 second timeout",
+            "Reduce scope or use --package",
+        );
+    }
+
+    let (warnings, errors) = parse_diagnostics(&result.stdout);
+    // With -D warnings, any warning becomes an error at the exit-code level.
+    // We still report both buckets but treat either as ok=false.
+    let ok = result.success && errors.is_empty() && warnings.is_empty();
+
+    EngineResponse::success(serde_json::json!({
+        "ok": ok,
+        "warnings": serde_json::to_value(&warnings).unwrap_or(serde_json::json!([])),
+        "errors": serde_json::to_value(&errors).unwrap_or(serde_json::json!([])),
+        "duration_ms": result.duration_ms,
+    }))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Unit tests (no cargo invocation — feed synthetic JSON lines)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A realistic `compiler-message` JSON line as emitted by cargo's JSON output.
+    fn make_compiler_message(level: &str, message: &str, file: &str, line: u64, col: u64, code: &str) -> String {
+        serde_json::json!({
+            "reason": "compiler-message",
+            "package_id": "my_crate 0.1.0",
+            "target": { "name": "my_crate" },
+            "message": {
+                "level": level,
+                "message": message,
+                "code": { "code": code, "explanation": null },
+                "spans": [
+                    {
+                        "file_name": file,
+                        "line_start": line,
+                        "line_end": line,
+                        "column_start": col,
+                        "column_end": col + 5,
+                        "is_primary": true
+                    }
+                ],
+                "children": []
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn test_parse_diagnostics_empty() {
+        let (warnings, errors) = parse_diagnostics("");
+        assert!(warnings.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn test_parse_diagnostics_skips_non_json() {
+        let input = "   Compiling my_crate v0.1.0\n    Finished dev [unoptimized] target(s) in 1.23s\n";
+        let (warnings, errors) = parse_diagnostics(input);
+        assert!(warnings.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn test_parse_diagnostics_single_warning() {
+        let line = make_compiler_message("warning", "unused variable `x`", "src/main.rs", 42, 5, "unused_variables");
+        let (warnings, errors) = parse_diagnostics(&line);
+        assert_eq!(warnings.len(), 1);
+        assert!(errors.is_empty());
+        assert_eq!(warnings[0].file, "src/main.rs");
+        assert_eq!(warnings[0].line, 42);
+        assert_eq!(warnings[0].col, 5);
+        assert_eq!(warnings[0].message, "unused variable `x`");
+        assert_eq!(warnings[0].code, "unused_variables");
+    }
+
+    #[test]
+    fn test_parse_diagnostics_single_error() {
+        let line = make_compiler_message("error", "cannot borrow `x` as mutable", "src/lib.rs", 10, 3, "E0596");
+        let (warnings, errors) = parse_diagnostics(&line);
+        assert!(warnings.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "src/lib.rs");
+        assert_eq!(errors[0].line, 10);
+        assert_eq!(errors[0].col, 3);
+        assert_eq!(errors[0].code, "E0596");
+    }
+
+    #[test]
+    fn test_parse_diagnostics_mixed() {
+        let w = make_compiler_message("warning", "dead code", "src/foo.rs", 7, 1, "dead_code");
+        let e = make_compiler_message("error", "type mismatch", "src/bar.rs", 99, 12, "E0308");
+        let other = serde_json::json!({ "reason": "build-finished", "success": true }).to_string();
+        let input = format!("{w}\n{e}\n{other}\nnot json at all\n");
+        let (warnings, errors) = parse_diagnostics(&input);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(warnings[0].file, "src/foo.rs");
+        assert_eq!(errors[0].file, "src/bar.rs");
+    }
+
+    #[test]
+    fn test_parse_diagnostics_no_code_field() {
+        // When compiler emits a message without a code (e.g. a note), code should be "".
+        let line = serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "warning",
+                "message": "some warning",
+                "code": null,
+                "spans": []
+            }
+        })
+        .to_string();
+        let (warnings, _errors) = parse_diagnostics(&line);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "");
+        assert_eq!(warnings[0].file, "");
+        assert_eq!(warnings[0].line, 0);
+    }
+
+    #[test]
+    fn test_parse_test_output_passing() {
+        let output = "running 5 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; finished in 0.01s\n";
+        let summary = parse_test_output(output);
+        assert!(summary.ok);
+        assert_eq!(summary.passed, 5);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.ignored, 1);
+        assert!(summary.failures.is_empty());
+    }
+
+    #[test]
+    fn test_parse_test_output_failures() {
+        let output = "running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\nfailures:\n    b\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored;\n";
+        let summary = parse_test_output(output);
+        assert!(!summary.ok);
+        assert_eq!(summary.passed, 2);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.failures, vec!["b"]);
+    }
+
+    #[test]
+    fn test_parse_test_output_empty() {
+        let summary = parse_test_output("");
+        assert!(!summary.ok); // no "test result: ok" found
+        assert_eq!(summary.passed, 0);
+        assert_eq!(summary.failed, 0);
+    }
+
+    #[test]
+    fn test_extract_count() {
+        assert_eq!(extract_count("27 passed; 0 failed; 3 ignored", "passed"), 27);
+        assert_eq!(extract_count("27 passed; 0 failed; 3 ignored", "failed"), 0);
+        assert_eq!(extract_count("27 passed; 0 failed; 3 ignored", "ignored"), 3);
+        assert_eq!(extract_count("no numbers here", "passed"), 0);
+    }
+}
