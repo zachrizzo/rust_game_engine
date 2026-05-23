@@ -6,6 +6,7 @@
 
 pub mod assets;
 pub mod audio;
+pub mod build;
 pub mod component;
 pub mod entity;
 pub mod hud;
@@ -784,6 +785,17 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             volume,
             looping,
         } => execute_play_sound(world, clip, volume, looping),
+
+        // ── AI Dev Loop: Cargo tooling ──
+        EngineCommand::Build(params) => {
+            build::execute_build(params.package, params.release, params.manifest_path)
+        }
+        EngineCommand::Test(params) => {
+            build::execute_test(params.package, params.test_name, params.manifest_path)
+        }
+        EngineCommand::Clippy(params) => {
+            build::execute_clippy(params.package, params.manifest_path)
+        }
     }
 }
 

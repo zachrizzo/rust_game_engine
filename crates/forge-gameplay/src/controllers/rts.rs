@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn drag_box_selects_units_in_bounds() {
-        let (mut world, a, b, _c) = make_world_with_selection();
+        let (mut world, a, b, c) = make_world_with_selection();
 
         // Manually emulate what rts_selection_system does for drag-box:
         // entities within a screen AABB get selected.
@@ -950,7 +950,8 @@ mod tests {
     #[test]
     fn pathfind_system_moves_unit_toward_destination() {
         let mut world = World::new();
-        world.insert_resource(forge_core::Time::new());
+        // Deliberately omit `Time` so the system uses its 1/60 s fallback dt,
+        // guaranteeing a non-zero movement on the first tick.
 
         // Create a 10×10 walkable grid.
         let grid = WalkGrid::flat(10, 10, 1.0);

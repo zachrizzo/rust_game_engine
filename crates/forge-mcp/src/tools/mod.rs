@@ -15,6 +15,7 @@
 
 pub mod assets;
 pub mod audio;
+pub mod build;
 pub mod component;
 pub mod entity;
 pub mod hud;
@@ -481,6 +482,10 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     tools.extend(experimental_tools());
     // HUD tool
     tools.push(Box::new(hud::SetHudTool));
+    // ── AI Dev Loop: Cargo tooling (W9) ──
+    tools.push(Box::new(build::BuildTool));
+    tools.push(Box::new(build::TestTool));
+    tools.push(Box::new(build::ClippyTool));
     tools
 }
 

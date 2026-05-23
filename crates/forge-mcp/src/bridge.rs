@@ -222,6 +222,42 @@ pub enum EngineCommand {
         volume: f32,
         looping: bool,
     },
+
+    // ── AI Dev Loop: Cargo tooling ──
+    Build(BuildParams),
+    Test(TestParams),
+    Clippy(ClippyParams),
+}
+
+/// Parameters for `forge_build`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildParams {
+    /// Limit to a specific package (`--package`).
+    pub package: Option<String>,
+    /// Build in release mode (`--release`).
+    pub release: bool,
+    /// Path to Cargo.toml; defaults to cwd.
+    pub manifest_path: Option<String>,
+}
+
+/// Parameters for `forge_test`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestParams {
+    /// Limit to a specific package (`--package`).
+    pub package: Option<String>,
+    /// Optional test name filter (passed as a positional arg to `cargo test`).
+    pub test_name: Option<String>,
+    /// Path to Cargo.toml; defaults to cwd.
+    pub manifest_path: Option<String>,
+}
+
+/// Parameters for `forge_clippy`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClippyParams {
+    /// Limit to a specific package (`--package`).
+    pub package: Option<String>,
+    /// Path to Cargo.toml; defaults to cwd.
+    pub manifest_path: Option<String>,
 }
 
 /// A response from the engine to the MCP server.
