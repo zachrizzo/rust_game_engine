@@ -18,6 +18,7 @@ use forge_gameplay::controllers::tps::{
 };
 use forge_physics::{
     Collider, ColliderShape, PhysicsActive, PhysicsPlugin, RigidBody, RigidBodyType,
+    camera_obs_bridge_system,
 };
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
@@ -87,6 +88,9 @@ fn main() {
     // UPDATE: sync camera state for renderer, run renderer camera, exit
     app.add_system(sync_tps_camera_state);
     app.add_system(game_camera_system);
+    // Bridge camera state into forge-observe so observation_update_system
+    // (POST_UPDATE) can report live camera data to AI agents.
+    app.add_system(camera_obs_bridge_system);
     app.add_system(exit_on_escape);
 
     // ── Startup ──────────────────────────────────────────────────────────────

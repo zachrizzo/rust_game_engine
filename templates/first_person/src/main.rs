@@ -17,8 +17,9 @@ use forge_math::{Quat, Transform, Vec3};
 use forge_observe::events::{EventBuffer, GameplayEvent};
 use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, PhysicsActive, PhysicsPlugin,
-    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, ground_detection_system,
-    physics_update_system, spawn_player_entity,
+    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, camera_obs_bridge_system,
+    character_obs_bridge_system, ground_detection_system, physics_update_system,
+    spawn_player_entity,
 };
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
@@ -93,6 +94,10 @@ fn main() {
     // UPDATE
     app.add_system(sync_game_camera_state);
     app.add_system(game_camera_system);
+    // Bridge physics/camera state into forge-observe resources so that
+    // the observation_update_system (POST_UPDATE) can report live player data.
+    app.add_system(character_obs_bridge_system);
+    app.add_system(camera_obs_bridge_system);
     app.add_system(weapon_system);
     app.add_system(damage_application_system);
     app.add_system(win_lose_system);
