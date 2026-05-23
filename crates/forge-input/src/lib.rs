@@ -14,6 +14,7 @@ pub mod gamepad;
 pub mod keyboard;
 pub mod map;
 pub mod mouse;
+pub mod replay;
 pub mod state;
 
 pub use action::InputAction;
@@ -23,4 +24,7 @@ pub use gamepad::{GamepadAxis, GamepadButton};
 pub use keyboard::KeyCode;
 pub use map::{ActionBinding, AxisBinding, InputMap};
 pub use mouse::MouseButton;
-pub use state::{ButtonState, InputState};
+pub use replay::{
+    apply_input_replay_system, parse_key_code, InputFrame, InputReplay, InputReplayQueue,
+};
+pub use state::{ButtonState, InputState, RawInputEvent};
