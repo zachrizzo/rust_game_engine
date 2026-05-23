@@ -57,6 +57,18 @@ pub enum EngineCommand {
     },
     GetLogs {
         count: usize,
+        /// Optional minimum severity level ("ERROR" / "WARN" / "INFO" / "DEBUG" / "TRACE").
+        /// Case-insensitive.  Only entries at or above this level are returned.
+        #[serde(default)]
+        level: Option<String>,
+        /// Optional module-path prefix filter (case-sensitive).
+        /// Only entries whose module path starts with this string are returned.
+        #[serde(default)]
+        module_prefix: Option<String>,
+        /// Optional lower-bound tick filter (inclusive).
+        /// Only entries logged at or after this tick are returned.
+        #[serde(default)]
+        since_tick: Option<u64>,
     },
     RunRhai {
         code: String,
@@ -236,6 +248,29 @@ pub enum EngineCommand {
 
     // ── Input Replay (W5) ──
     InjectInput(InjectInputParams),
+
+    // ── Frame-control / AI dev loop (FIX-B) ──
+    /// Advance the simulation by exactly `frames` ticks (via AppStepRequest).
+    StepFrames {
+        frames: u32,
+    },
+    /// Pause the simulation (sets PlayModeState.mode = PlayMode::Paused).
+    PauseSim,
+    /// Resume the simulation (sets PlayModeState.mode = PlayMode::Playing).
+    ResumeSim,
+    /// Set the global TimeScale resource. Negative values are clamped to 0.0.
+    SetTimeScale {
+        scale: f32,
+    },
+    /// Drain gameplay events from the EventBuffer.
+    GetEvents {
+        /// If set, return only events with tick > since_tick. If None, return last 50.
+        since_tick: Option<u64>,
+    },
+    /// Validate a .scene.ron file (or the live world if path is None).
+    ValidateScene {
+        path: Option<String>,
+    },
 }
 
 /// Parameters for `forge_build`.

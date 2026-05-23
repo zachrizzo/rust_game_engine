@@ -1,6 +1,6 @@
 //! The App — high-level builder for constructing and running a Forge engine application.
 
-use forge_core::{FixedDt, PlayMode, PlayModeState, SimulationTick, Time, TimeScale};
+use forge_core::{AppStepRequest, FixedDt, PlayMode, PlayModeState, SimulationTick, Time, TimeScale};
 use forge_ecs::system::into_boxed_system;
 use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
 
@@ -38,6 +38,7 @@ impl App {
         world.insert_resource(TimeScale::default());
         world.insert_resource(FixedDt::default());
         world.insert_resource(PlayModeState::default());
+        world.insert_resource(AppStepRequest::default());
 
         Self {
             world,
@@ -162,13 +163,30 @@ impl App {
         // Run all systems in the schedule.
         self.schedule.run(&mut self.world);
 
-        // Increment SimulationTick once per update while Playing.
+        // Consume one step from AppStepRequest if pending (MCP forge_step tool).
+        // When a step is pending, tick advances regardless of PlayMode — this
+        // allows frame-stepping while paused.
+        let step_pending = self
+            .world
+            .resource_mut::<AppStepRequest>()
+            .map(|req| {
+                if req.0 > 0 {
+                    req.0 -= 1;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+
+        // Increment SimulationTick once per update while Playing, or when a
+        // step was explicitly requested via AppStepRequest.
         let is_playing = self
             .world
             .resource::<PlayModeState>()
             .map(|s| s.mode == PlayMode::Playing)
             .unwrap_or(false);
-        if is_playing {
+        if is_playing || step_pending {
             if let Some(tick) = self.world.resource_mut::<SimulationTick>() {
                 tick.0 += 1;
             }

@@ -22,6 +22,7 @@ pub mod hud;
 pub mod input;
 pub mod logs;
 pub mod material;
+pub mod observe;
 pub mod playmode;
 pub mod renderer;
 pub mod scene;
@@ -489,6 +490,13 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     tools.push(Box::new(build::BuildTool));
     tools.push(Box::new(build::TestTool));
     tools.push(Box::new(build::ClippyTool));
+    // ── Frame-control / AI dev loop (FIX-B) ──
+    tools.push(Box::new(playmode::StepTool));
+    tools.push(Box::new(playmode::PauseTool));
+    tools.push(Box::new(playmode::ResumeTool));
+    tools.push(Box::new(playmode::SetTimeScaleTool));
+    tools.push(Box::new(observe::GetEventsTool));
+    tools.push(Box::new(scene::ValidateSceneTool));
     tools
 }
 

@@ -232,3 +232,87 @@ fn set_player_class_f32(
     Ok(())
 }
 
+
+// ── FIX-B: Frame-control executors ──
+
+use forge_core::{AppStepRequest, PlayMode, PlayModeState, SimulationTick, TimeScale};
+
+/// Queue `frames` simulation ticks via `AppStepRequest`.
+///
+/// The MCP executor only touches the World. `App::update` on the engine thread
+/// consumes one step per call. `tick_after` = tick_before + frames (expected target).
+pub(super) fn execute_step(world: &mut World, frames: u32) -> EngineResponse {
+    let tick_before = world
+        .resource::<SimulationTick>()
+        .map(|t| t.0)
+        .unwrap_or(0);
+
+    if let Some(r) = world.resource_mut::<AppStepRequest>() {
+        r.0 = r.0.saturating_add(frames);
+    } else {
+        world.insert_resource(AppStepRequest(frames));
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "ok": true,
+        "tick_before": tick_before,
+        "tick_after": tick_before + frames as u64,
+    }))
+}
+
+/// Pause the simulation (sets PlayModeState.mode = PlayMode::Paused).
+pub(super) fn execute_pause(world: &mut World) -> EngineResponse {
+    let previous_mode = world
+        .resource::<PlayModeState>()
+        .map(|s| format!("{:?}", s.mode))
+        .unwrap_or_else(|| "Editing".to_string());
+
+    if world.resource::<PlayModeState>().is_none() {
+        world.insert_resource(PlayModeState::default());
+    }
+    if let Some(state) = world.resource_mut::<PlayModeState>() {
+        state.mode = PlayMode::Paused;
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "ok": true,
+        "previous_mode": previous_mode,
+    }))
+}
+
+/// Resume the simulation (sets PlayModeState.mode = PlayMode::Playing).
+pub(super) fn execute_resume(world: &mut World) -> EngineResponse {
+    let previous_mode = world
+        .resource::<PlayModeState>()
+        .map(|s| format!("{:?}", s.mode))
+        .unwrap_or_else(|| "Editing".to_string());
+
+    if world.resource::<PlayModeState>().is_none() {
+        world.insert_resource(PlayModeState::default());
+    }
+    if let Some(state) = world.resource_mut::<PlayModeState>() {
+        state.mode = PlayMode::Playing;
+    }
+
+    EngineResponse::success(serde_json::json!({
+        "ok": true,
+        "previous_mode": previous_mode,
+    }))
+}
+
+/// Set the global TimeScale resource. Negative values are clamped to 0.0.
+pub(super) fn execute_set_time_scale(world: &mut World, scale: f32) -> EngineResponse {
+    let scale = scale.max(0.0);
+    let previous_scale = world
+        .resource::<TimeScale>()
+        .map(|ts| ts.0)
+        .unwrap_or(1.0);
+
+    world.insert_resource(TimeScale(scale));
+
+    EngineResponse::success(serde_json::json!({
+        "ok": true,
+        "previous_scale": previous_scale,
+        "new_scale": scale,
+    }))
+}

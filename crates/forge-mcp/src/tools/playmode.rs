@@ -173,3 +173,141 @@ impl crate::tools::McpTool for AddSpawnPointTool {
         })
     }
 }
+
+// ── FIX-B: Frame-control tools ──
+
+pub struct StepTool;
+impl crate::tools::McpTool for StepTool {
+    fn name(&self) -> &str { "forge_step" }
+    fn description(&self) -> &str {
+        "Advance the simulation by exactly N frames (tick-accurate, ignores wall-clock). \
+         Uses AppStepRequest so the engine processes the frames on its own thread. \
+         Returns { ok, tick_before, tick_after } where tick_after = tick_before + frames."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "frames": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Number of frames to advance (must be >= 1)"
+                }
+            },
+            "required": ["frames"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<crate::bridge::EngineCommand, String> {
+        let frames = input
+            .get("frames")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing required parameter: frames".to_string())?;
+        if frames == 0 {
+            return Err("frames must be >= 1".to_string());
+        }
+        Ok(crate::bridge::EngineCommand::StepFrames { frames: frames as u32 })
+    }
+}
+
+crate::tools::define_no_param_tool!(
+    PauseTool,
+    "forge_pause",
+    "Pause the simulation (sets PlayMode to Paused). Returns { ok, previous_mode }.",
+    crate::bridge::EngineCommand::PauseSim
+);
+
+crate::tools::define_no_param_tool!(
+    ResumeTool,
+    "forge_resume",
+    "Resume the simulation (sets PlayMode to Playing). Returns { ok, previous_mode }.",
+    crate::bridge::EngineCommand::ResumeSim
+);
+
+pub struct SetTimeScaleTool;
+impl crate::tools::McpTool for SetTimeScaleTool {
+    fn name(&self) -> &str { "forge_set_time_scale" }
+    fn description(&self) -> &str {
+        "Set the global time-scale multiplier. 1.0 = realtime, 0.5 = half speed, 2.0 = double. \
+         Negative values are clamped to 0.0. Returns { ok, previous_scale, new_scale }."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "scale": {
+                    "type": "number",
+                    "description": "Time scale multiplier (clamped to >= 0.0, 1.0 = realtime)"
+                }
+            },
+            "required": ["scale"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<crate::bridge::EngineCommand, String> {
+        let scale = crate::tools::require_f32(&input, "scale")?;
+        Ok(crate::bridge::EngineCommand::SetTimeScale { scale: scale.max(0.0) })
+    }
+}
+
+#[cfg(test)]
+mod fixb_tests {
+    use super::*;
+    use crate::bridge::EngineCommand;
+    use crate::tools::McpTool;
+
+    #[test]
+    fn step_tool_valid_input() {
+        let cmd = StepTool.build_command(serde_json::json!({ "frames": 5 })).unwrap();
+        match cmd {
+            EngineCommand::StepFrames { frames } => assert_eq!(frames, 5),
+            _ => panic!("expected StepFrames"),
+        }
+    }
+
+    #[test]
+    fn step_tool_missing_frames() {
+        let result = StepTool.build_command(serde_json::json!({}));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn step_tool_zero_frames() {
+        let result = StepTool.build_command(serde_json::json!({ "frames": 0 }));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn pause_tool_no_params() {
+        let cmd = PauseTool.build_command(serde_json::json!({})).unwrap();
+        assert!(matches!(cmd, EngineCommand::PauseSim));
+    }
+
+    #[test]
+    fn resume_tool_no_params() {
+        let cmd = ResumeTool.build_command(serde_json::json!({})).unwrap();
+        assert!(matches!(cmd, EngineCommand::ResumeSim));
+    }
+
+    #[test]
+    fn set_time_scale_valid() {
+        let cmd = SetTimeScaleTool.build_command(serde_json::json!({ "scale": 2.0 })).unwrap();
+        match cmd {
+            EngineCommand::SetTimeScale { scale } => assert!((scale - 2.0).abs() < f32::EPSILON),
+            _ => panic!("expected SetTimeScale"),
+        }
+    }
+
+    #[test]
+    fn set_time_scale_negative_clamped() {
+        let cmd = SetTimeScaleTool.build_command(serde_json::json!({ "scale": -1.0 })).unwrap();
+        match cmd {
+            EngineCommand::SetTimeScale { scale } => assert_eq!(scale, 0.0),
+            _ => panic!("expected SetTimeScale"),
+        }
+    }
+
+    #[test]
+    fn set_time_scale_missing() {
+        let result = SetTimeScaleTool.build_command(serde_json::json!({}));
+        assert!(result.is_err());
+    }
+}

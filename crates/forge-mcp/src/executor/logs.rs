@@ -26,7 +26,13 @@ impl LogBuffer {
     }
 }
 
-pub(super) fn execute_get_logs(world: &World, count: usize) -> EngineResponse {
+pub(super) fn execute_get_logs(
+    world: &World,
+    count: usize,
+    _level: Option<String>,
+    _module_prefix: Option<String>,
+    _since_tick: Option<u64>,
+) -> EngineResponse {
     let entries = match world.resource::<LogBuffer>() {
         Some(buf) => {
             let start = buf.entries.len().saturating_sub(count);

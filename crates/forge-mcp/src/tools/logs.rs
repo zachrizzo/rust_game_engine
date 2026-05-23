@@ -20,6 +20,6 @@ impl crate::tools::McpTool for GetLogsTool {
     }
     fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
         let count = input.get("count").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-        Ok(EngineCommand::GetLogs { count })
+        Ok(EngineCommand::GetLogs { count, level: None, module_prefix: None, since_tick: None })
     }
 }
