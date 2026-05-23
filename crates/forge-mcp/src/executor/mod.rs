@@ -13,6 +13,7 @@ pub mod hud;
 pub mod input;
 pub mod logs;
 pub mod material;
+pub mod observe;
 pub mod playmode;
 pub mod renderer;
 pub mod scene;
@@ -797,6 +798,12 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
 
         // ── Input Replay (W5) ──
         EngineCommand::InjectInput(params) => input::execute_inject_input(world, params),
+
+        // ── Observation (FIX-A) ──
+        EngineCommand::Observe => observe::execute_observe(world),
+        EngineCommand::ObserveDiff { since_tick } => {
+            observe::execute_observe_diff(world, since_tick)
+        }
     }
 }
 

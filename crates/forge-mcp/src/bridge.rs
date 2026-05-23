@@ -236,6 +236,16 @@ pub enum EngineCommand {
 
     // ── Input Replay (W5) ──
     InjectInput(InjectInputParams),
+
+    // ── Observation (FIX-A) ──
+    /// Return the current `Observation` snapshot as JSON.
+    Observe,
+    /// Return an `ObservationDiff` between the previous frame and now.
+    /// `since_tick` is informational — the diff is always relative to the
+    /// last captured `PreviousObservation`.
+    ObserveDiff {
+        since_tick: u64,
+    },
 }
 
 /// Parameters for `forge_build`.
