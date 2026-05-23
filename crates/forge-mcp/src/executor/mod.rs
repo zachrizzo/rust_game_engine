@@ -562,7 +562,9 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             height,
             path,
         } => execute_screenshot(world, width, height, path),
-        EngineCommand::GetLogs { count } => execute_get_logs(world, count),
+        EngineCommand::GetLogs { count, level, module_prefix, since_tick } => {
+            execute_get_logs(world, count, level, module_prefix, since_tick)
+        }
         EngineCommand::RunRhai { code } => execute_run_rhai(world, &code),
         EngineCommand::CreateVoxelWorld { settings } => execute_create_voxel_world(world, settings),
         EngineCommand::GetVoxelWorld => execute_get_voxel_world(world),
