@@ -30,6 +30,7 @@ members = [
     "crates/forge-cli",
     "crates/forge-demo",
     "examples/rts_demo",
+    "examples/tps_demo",
     "forge-editor-bin",
     "forge-mcp-stdio",
     "crates/forge-observe",
