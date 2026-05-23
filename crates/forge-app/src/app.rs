@@ -1,6 +1,6 @@
 //! The App — high-level builder for constructing and running a Forge engine application.
 
-use forge_core::Time;
+use forge_core::{FixedDt, PlayMode, PlayModeState, SimulationTick, Time, TimeScale};
 use forge_ecs::system::into_boxed_system;
 use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
 
@@ -34,6 +34,10 @@ impl App {
     pub fn new() -> Self {
         let mut world = World::new();
         world.insert_resource(Time::new());
+        world.insert_resource(SimulationTick::default());
+        world.insert_resource(TimeScale::default());
+        world.insert_resource(FixedDt::default());
+        world.insert_resource(PlayModeState::default());
 
         Self {
             world,
@@ -120,9 +124,31 @@ impl App {
         // frame remain readable while older events expire.
         self.world.update_events();
 
-        // Update the Time resource.
+        // Update the Time resource (establishes wall-clock delta).
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update();
+        }
+
+        // Apply TimeScale to the Time resource.
+        let time_scale = self
+            .world
+            .resource::<TimeScale>()
+            .copied()
+            .unwrap_or_default();
+        if let Some(time) = self.world.resource_mut::<Time>() {
+            time.set_time_scale(time_scale.0 as f64);
+        }
+
+        // If FixedDt is set, override the wall-clock delta.
+        let fixed_dt = self
+            .world
+            .resource::<FixedDt>()
+            .copied()
+            .unwrap_or_default();
+        if let Some(dt) = fixed_dt.0 {
+            if let Some(time) = self.world.resource_mut::<Time>() {
+                time.set_delta_seconds(dt);
+            }
         }
 
         if !self.startup_ran {
@@ -136,9 +162,47 @@ impl App {
         // Run all systems in the schedule.
         self.schedule.run(&mut self.world);
 
+        // Increment SimulationTick once per update while Playing.
+        let is_playing = self
+            .world
+            .resource::<PlayModeState>()
+            .map(|s| s.mode == PlayMode::Playing)
+            .unwrap_or(false);
+        if is_playing {
+            if let Some(tick) = self.world.resource_mut::<SimulationTick>() {
+                tick.0 += 1;
+            }
+        }
+
         // Check if an AppExit marker was inserted.
         if self.world.has_resource::<AppExit>() {
             self.exit_requested = true;
+        }
+    }
+
+    /// Advance the simulation exactly `frames` ticks ignoring wall-clock.
+    /// Used by AI test harnesses and MCP frame-stepping. Calls
+    /// `self.update()` `frames` times with FixedDt forced to 1/60 unless
+    /// the caller has already set it.
+    pub fn step(&mut self, frames: u32) {
+        // Use caller's FixedDt if already set; otherwise force 1/60.
+        let prior = self
+            .world
+            .resource::<FixedDt>()
+            .copied()
+            .unwrap_or_default();
+        let forced = prior.0.is_none();
+        if forced {
+            self.world.insert_resource(FixedDt(Some(1.0 / 60.0)));
+        }
+
+        for _ in 0..frames {
+            self.update();
+        }
+
+        // Restore prior state (remove forced override).
+        if forced {
+            self.world.insert_resource(prior);
         }
     }
 

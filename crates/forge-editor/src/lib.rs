@@ -28,5 +28,5 @@ pub use editor_mode::EditorMode;
 pub use gizmo_controller::GizmoController;
 pub use hot_reload::{HotReloadEvent, HotReloadState};
 pub use layout::LayoutConfig;
-pub use play_mode::{PlayMode, PlayModeState};
+pub use play_mode::{EditorPlayState, PlayMode, PlayModeState};
 pub use selection::SelectionState;

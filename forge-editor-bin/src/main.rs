@@ -5991,7 +5991,7 @@ impl App {
                 HotReloadEvent::SceneChanged(ref path) => {
                     tracing::info!("Scene changed: {}", path.display());
                     // Only auto-reload if we're in editing mode and the path matches current scene.
-                    if self.ed.play_mode.mode == forge_editor::PlayMode::Editing {
+                    if self.ed.play_mode.mode() == forge_editor::PlayMode::Editing {
                         if let Some(ref current) = self.ed.current_scene_path {
                             if current.ends_with(path) || path.ends_with(current) {
                                 self.ed.pending.open_scene_path = Some(current.clone());

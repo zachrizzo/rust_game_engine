@@ -94,6 +94,12 @@ impl Time {
     pub fn set_time_scale(&mut self, scale: f64) {
         self.time_scale = scale.max(0.0);
     }
+
+    /// Override the delta for this frame. Used by `App::step` / `FixedDt` to
+    /// make the simulation deterministic without relying on wall-clock timing.
+    pub fn set_delta_seconds(&mut self, dt: f32) {
+        self.delta = Duration::from_secs_f64(dt as f64);
+    }
 }
 
 #[cfg(test)]

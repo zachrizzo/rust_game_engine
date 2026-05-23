@@ -13,6 +13,7 @@ pub mod plugin;
 pub mod runner;
 
 pub use app::{App, AppExit};
+pub use forge_core::{FixedDt, PlayMode, PlayModeState, SimulationTick, TimeScale};
 pub use plugin::{Plugin, PluginGroup};
 pub use runner::{DefaultRunner, Runner};
 
