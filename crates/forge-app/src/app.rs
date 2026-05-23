@@ -116,6 +116,10 @@ impl App {
 
     /// Performs one tick: updates time, runs the schedule, checks for exit.
     pub fn update(&mut self) {
+        // Advance event buffers before systems run so events from the previous
+        // frame remain readable while older events expire.
+        self.world.update_events();
+
         // Update the Time resource.
         if let Some(time) = self.world.resource_mut::<Time>() {
             time.update();

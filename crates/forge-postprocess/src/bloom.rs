@@ -8,8 +8,8 @@
 //! The GPU shader lives in `assets/shaders/postprocess/bloom.wgsl`.
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, clamp_u32, postprocess_config,
+    PostProcessEffect, Quality, QualityPreset, ValidateConfig, clamp_f32, clamp_u32,
+    postprocess_config,
 };
 
 postprocess_config! {
@@ -57,10 +57,26 @@ impl PostProcessEffect for BloomConfig {
 impl QualityPreset for BloomConfig {
     fn from_quality(quality: Quality) -> Self {
         match quality {
-            Quality::Low => Self { threshold: 1.2, intensity: 0.02, passes: 3 },
-            Quality::Medium => Self { threshold: 1.0, intensity: 0.04, passes: 4 },
-            Quality::High => Self { threshold: 1.0, intensity: 0.04, passes: 6 },
-            Quality::Ultra => Self { threshold: 0.8, intensity: 0.06, passes: 8 },
+            Quality::Low => Self {
+                threshold: 1.2,
+                intensity: 0.02,
+                passes: 3,
+            },
+            Quality::Medium => Self {
+                threshold: 1.0,
+                intensity: 0.04,
+                passes: 4,
+            },
+            Quality::High => Self {
+                threshold: 1.0,
+                intensity: 0.04,
+                passes: 6,
+            },
+            Quality::Ultra => Self {
+                threshold: 0.8,
+                intensity: 0.06,
+                passes: 8,
+            },
         }
     }
 }
@@ -119,7 +135,12 @@ mod tests {
 
     #[test]
     fn bloom_validate_clamps() {
-        let cfg = BloomConfig { threshold: -1.0, intensity: 99.0, passes: 0 }.validated();
+        let cfg = BloomConfig {
+            threshold: -1.0,
+            intensity: 99.0,
+            passes: 0,
+        }
+        .validated();
         assert_eq!(cfg.threshold, 0.0);
         assert_eq!(cfg.intensity, 2.0);
         assert_eq!(cfg.passes, 1);

@@ -3,16 +3,20 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
+use crate::event::Events;
+
 /// A unique resource, identified by its type.
 /// Resources are singleton data accessible to systems (e.g., Time, Input state).
 pub struct Resources {
     data: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    event_updaters: HashMap<TypeId, fn(&mut (dyn Any + Send + Sync))>,
 }
 
 impl Resources {
     pub fn new() -> Self {
         Self {
             data: HashMap::new(),
+            event_updaters: HashMap::new(),
         }
     }
 
@@ -26,6 +30,7 @@ impl Resources {
 
     /// Removes a resource.
     pub fn remove<T: Send + Sync + 'static>(&mut self) -> Option<T> {
+        self.event_updaters.remove(&TypeId::of::<T>());
         self.data
             .remove(&TypeId::of::<T>())
             .and_then(|b| b.downcast::<T>().ok())
@@ -49,6 +54,26 @@ impl Resources {
         self.data
             .get_mut(&TypeId::of::<T>())
             .and_then(|b| b.downcast_mut::<T>())
+    }
+
+    /// Inserts an event resource and records how to advance it at frame boundaries.
+    pub fn insert_event<T: Send + Sync + 'static>(&mut self) -> Option<Events<T>> {
+        let type_id = TypeId::of::<Events<T>>();
+        self.event_updaters.insert(type_id, |resource| {
+            if let Some(events) = resource.downcast_mut::<Events<T>>() {
+                events.update();
+            }
+        });
+        self.insert(Events::<T>::new())
+    }
+
+    /// Advances all registered event resources by one frame.
+    pub fn update_events(&mut self) {
+        for (type_id, resource) in &mut self.data {
+            if let Some(update) = self.event_updaters.get(type_id) {
+                update(resource.as_mut());
+            }
+        }
     }
 }
 

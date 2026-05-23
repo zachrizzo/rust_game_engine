@@ -52,7 +52,6 @@ pub(crate) fn set_directional_light_sun_angles(
 
 /// Create a default directional-light transform at the given position with
 /// sensible sun angles.
-#[allow(dead_code)]
 pub(crate) fn default_directional_light_transform(translation: forge_math::Vec3) -> Transform {
     let mut transform = Transform::from_translation(translation);
     set_directional_light_sun_angles(&mut transform, 35.0, 50.0);

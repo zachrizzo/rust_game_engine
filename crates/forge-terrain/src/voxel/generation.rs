@@ -1,7 +1,7 @@
 use super::chunk::VoxelChunk;
 use super::config::{BiomeConfig, OreConfig, WorldGenConfig};
 use super::tree::{self, TreeConfig};
-use super::{clamp01, safe_voxel_scale, Voxel, VoxelMaterialId};
+use super::{Voxel, VoxelMaterialId, clamp01, safe_voxel_scale};
 use crate::noise::{build_perm_table, fbm2d, perlin3d, simple_hash};
 use std::cmp::Ordering;
 
@@ -189,11 +189,7 @@ const SLOPE_GRASS_THRESHOLD: f32 = 0.6;
 fn biome_height_range(biome: &BiomeConfig) -> (f32, f32) {
     let min = biome.min_height.clamp(0.0, 1.0);
     let max = biome.max_height.clamp(0.0, 1.0);
-    if min <= max {
-        (min, max)
-    } else {
-        (max, min)
-    }
+    if min <= max { (min, max) } else { (max, min) }
 }
 
 #[inline]

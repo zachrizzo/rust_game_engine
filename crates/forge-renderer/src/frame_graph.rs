@@ -63,10 +63,7 @@ fn depth_target(label: &str, width: u32, height: u32) -> TextureDesc {
 }
 
 /// Bind depth and gbuffer-normal as read dependencies on a pass when they exist.
-fn read_deferred_inputs(
-    pass: &mut PassBuilder<'_>,
-    handles: &RendererFrameGraphHandles,
-) {
+fn read_deferred_inputs(pass: &mut PassBuilder<'_>, handles: &RendererFrameGraphHandles) {
     if let Some(depth) = handles.depth {
         pass.read(depth);
     }

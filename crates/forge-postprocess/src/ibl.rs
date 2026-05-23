@@ -6,9 +6,8 @@
 //! editor binary; this module only owns the portable, GPU-agnostic pieces.
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
+    DEFAULT_ENABLED, DEFAULT_INTENSITY, PostProcessEffect, Quality, QualityPreset, ValidateConfig,
     clamp_f32, postprocess_config,
-    DEFAULT_ENABLED, DEFAULT_INTENSITY,
 };
 
 postprocess_config! {
@@ -50,7 +49,10 @@ impl PostProcessEffect for IblConfig {
 impl QualityPreset for IblConfig {
     fn from_quality(quality: Quality) -> Self {
         match quality {
-            Quality::Low => Self { enabled: false, intensity: DEFAULT_INTENSITY },
+            Quality::Low => Self {
+                enabled: false,
+                intensity: DEFAULT_INTENSITY,
+            },
             Quality::Medium | Quality::High | Quality::Ultra => Self {
                 enabled: true,
                 intensity: DEFAULT_INTENSITY,
@@ -231,7 +233,11 @@ mod tests {
 
     #[test]
     fn ibl_validate_clamps() {
-        let cfg = IblConfig { enabled: true, intensity: -5.0 }.validated();
+        let cfg = IblConfig {
+            enabled: true,
+            intensity: -5.0,
+        }
+        .validated();
         assert_eq!(cfg.intensity, 0.0);
     }
 }

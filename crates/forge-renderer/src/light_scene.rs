@@ -132,18 +132,20 @@ pub fn build_light_buffer(world: &World) -> LightBufferData {
     let mut truncated = false;
 
     let (slot, t) = query_and_pack::<DirectionalLight>(
-        world, &mut buffer, 0, pack_directional_light, DIRECTIONAL_LIGHT_TYPE,
+        world,
+        &mut buffer,
+        0,
+        pack_directional_light,
+        DIRECTIONAL_LIGHT_TYPE,
     );
     truncated |= t;
 
-    let (slot, t) = query_and_pack::<PointLight>(
-        world, &mut buffer, slot, pack_point_light, POINT_LIGHT_TYPE,
-    );
+    let (slot, t) =
+        query_and_pack::<PointLight>(world, &mut buffer, slot, pack_point_light, POINT_LIGHT_TYPE);
     truncated |= t;
 
-    let (_slot, t) = query_and_pack::<SpotLight>(
-        world, &mut buffer, slot, pack_spot_light, SPOT_LIGHT_TYPE,
-    );
+    let (_slot, t) =
+        query_and_pack::<SpotLight>(world, &mut buffer, slot, pack_spot_light, SPOT_LIGHT_TYPE);
     truncated |= t;
 
     if truncated {

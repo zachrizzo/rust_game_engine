@@ -76,7 +76,13 @@ impl AssetServer {
 
         let entry = LoaderEntry {
             load_fn: Box::new(|any_loader: &dyn Any, bytes: &[u8]| {
-                let loader = any_loader.downcast_ref::<L>().unwrap();
+                // Downcast is infallible: the closure is monomorphized for `L`
+                // and the entry's `loader` field is constructed as `Box<L>` on
+                // the same line. The only way to hit None here would be a bug
+                // that swaps the loader field out from under us.
+                let loader = any_loader
+                    .downcast_ref::<L>()
+                    .expect("load_fn invoked with loader of the wrong concrete type");
                 let asset = loader.load(bytes)?;
                 Ok(Box::new(asset) as Box<dyn Any + Send + Sync>)
             }),
@@ -116,23 +122,17 @@ impl AssetServer {
         loader_idx: usize,
     ) -> ForgeResult<Box<dyn Any + Send + Sync>> {
         let full_path = self.root.join(path);
-        let bytes = std::fs::read(&full_path)
-            .map_err(|e| ForgeError::asset_load_failed(path, e))?;
+        let bytes =
+            std::fs::read(&full_path).map_err(|e| ForgeError::asset_load_failed(path, e))?;
 
         let loaders = self.loaders.read();
         let entry = &loaders[loader_idx];
-        (entry.load_fn)(&*entry.loader, &bytes)
-            .map_err(|e| ForgeError::asset_load_failed(path, e))
+        (entry.load_fn)(&*entry.loader, &bytes).map_err(|e| ForgeError::asset_load_failed(path, e))
     }
 
     /// Resolve the loader, read bytes from disk, and store the asset under the
     /// given ID and type. Shared implementation for both initial load and reload.
-    fn resolve_and_store(
-        &self,
-        path: &str,
-        id: AssetId,
-        type_id: TypeId,
-    ) -> ForgeResult<()> {
+    fn resolve_and_store(&self, path: &str, id: AssetId, type_id: TypeId) -> ForgeResult<()> {
         let loader_idx = self.resolve_loader(path)?;
         let data = self.load_bytes_with_loader(path, loader_idx)?;
 
@@ -144,24 +144,20 @@ impl AssetServer {
     /// Load an asset from a path (relative to root), returning a typed handle.
     /// If the asset is already loaded, returns the existing handle.
     pub fn load<T: Send + Sync + 'static>(&self, path: &str) -> ForgeResult<Handle<T>> {
-        // Check if already loaded
+        let type_id = TypeId::of::<T>();
+
+        // Return existing handle if the path is already loaded as this type.
+        if let Some(&(id, existing_type)) = self.path_map.read().get(path)
+            && existing_type == type_id
         {
-            let path_map = self.path_map.read();
-            if let Some(&(id, ref_type_id)) = path_map.get(path) {
-                if ref_type_id == TypeId::of::<T>() {
-                    return Ok(Handle::new(id));
-                }
-            }
+            return Ok(Handle::new(id));
         }
 
         let id = AssetId::new();
-        self.resolve_and_store(path, id, TypeId::of::<T>())?;
-
-        // Register path mapping
-        {
-            let mut path_map = self.path_map.write();
-            path_map.insert(path.to_string(), (id, TypeId::of::<T>()));
-        }
+        self.resolve_and_store(path, id, type_id)?;
+        self.path_map
+            .write()
+            .insert(path.to_string(), (id, type_id));
 
         tracing::debug!("Loaded asset: {} (id: {:?})", path, id);
         Ok(Handle::new(id))
@@ -170,21 +166,18 @@ impl AssetServer {
     /// Get a reference to a loaded asset by its handle.
     pub fn get<T: Send + Sync + 'static>(&self, handle: &Handle<T>) -> Option<AssetRef<'_, T>> {
         let assets = self.assets.read();
-        match assets.get(&handle.id) {
-            Some(AssetEntry::Loaded(stored)) => {
-                if stored.type_id == TypeId::of::<T>() {
-                    // Safety: we verified the type matches
-                    Some(AssetRef {
-                        _guard: assets,
-                        id: handle.id,
-                        _marker: std::marker::PhantomData,
-                    })
-                } else {
-                    None
-                }
-            }
-            _ => None,
+        let Some(AssetEntry::Loaded(stored)) = assets.get(&handle.id) else {
+            return None;
+        };
+        if stored.type_id != TypeId::of::<T>() {
+            return None;
         }
+        // Safety: we verified the type matches and hold the read guard.
+        Some(AssetRef {
+            _guard: assets,
+            id: handle.id,
+            _marker: std::marker::PhantomData,
+        })
     }
 
     /// Check if an asset with the given ID has finished loading.
@@ -205,12 +198,8 @@ impl AssetServer {
 
     /// Reload an asset from disk.
     pub fn reload(&self, path: &str) -> ForgeResult<()> {
-        let (id, type_id) = {
-            let path_map = self.path_map.read();
-            match path_map.get(path) {
-                Some(&entry) => entry,
-                None => return Err(ForgeError::AssetNotFound(path.to_string())),
-            }
+        let Some(&(id, type_id)) = self.path_map.read().get(path) else {
+            return Err(ForgeError::AssetNotFound(path.to_string()));
         };
 
         self.resolve_and_store(path, id, type_id)?;
@@ -235,8 +224,14 @@ pub struct AssetRef<'a, T: 'static> {
 
 impl<'a, T: 'static> AssetRef<'a, T> {
     pub fn get(&self) -> &T {
+        // Invariant: AssetRef is only constructed by `AssetServer::get` after
+        // verifying `stored.type_id == TypeId::of::<T>()`, and the read guard
+        // held in `_guard` prevents the entry from being reloaded / retyped.
         match self._guard.get(&self.id) {
-            Some(AssetEntry::Loaded(stored)) => stored.data.downcast_ref::<T>().unwrap(),
+            Some(AssetEntry::Loaded(stored)) => stored
+                .data
+                .downcast_ref::<T>()
+                .expect("AssetRef type invariant violated: stored type differs from T"),
             _ => unreachable!("AssetRef should only exist for loaded assets"),
         }
     }
@@ -264,8 +259,7 @@ mod tests {
         }
 
         fn load(&self, bytes: &[u8]) -> ForgeResult<String> {
-            String::from_utf8(bytes.to_vec())
-                .map_err(|e| ForgeError::asset_load_failed("", e))
+            String::from_utf8(bytes.to_vec()).map_err(|e| ForgeError::asset_load_failed("", e))
         }
     }
 

@@ -12,7 +12,9 @@ use crate::scene::{ComponentDescriptor, EntityDescriptor};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prefab {
     pub name: String,
+    #[serde(default)]
     pub components: Vec<ComponentDescriptor>,
+    #[serde(default)]
     pub children: Vec<EntityDescriptor>,
 }
 
@@ -95,6 +97,15 @@ mod tests {
         assert_eq!(prefab.components.len(), 2);
         assert_eq!(prefab.children.len(), 1);
         assert_eq!(prefab.children[0].name, "Gun");
+    }
+
+    #[test]
+    fn test_load_prefab_defaults_empty_lists() {
+        let prefab = load_prefab_from_str(r#"Prefab(name: "Empty")"#).unwrap();
+
+        assert_eq!(prefab.name, "Empty");
+        assert!(prefab.components.is_empty());
+        assert!(prefab.children.is_empty());
     }
 
     #[test]

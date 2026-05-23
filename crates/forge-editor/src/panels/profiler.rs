@@ -48,23 +48,29 @@ impl ProfilerPanel {
         if self.frame_times.is_empty() {
             return (0.0, 0.0);
         }
-        let mut lo = f32::INFINITY;
-        let mut hi = f32::NEG_INFINITY;
-        for &v in &self.frame_times {
-            if v < lo {
-                lo = v;
-            }
-            if v > hi {
-                hi = v;
-            }
-        }
-        (lo, hi)
+        self.frame_times
+            .iter()
+            .copied()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            })
     }
 
     /// Current FPS based on average frame time.
     fn fps(&self) -> f32 {
         let avg = self.avg_frame_time();
         if avg > 0.0 { 1000.0 / avg } else { 0.0 }
+    }
+
+    /// Color for a frame-time sample: green <= 60 FPS budget, yellow <= 30 FPS budget, red beyond.
+    fn frame_time_color(ms: f32) -> egui::Color32 {
+        if ms > 33.33 {
+            theme::STATUS_ERROR
+        } else if ms > 16.67 {
+            theme::STATUS_WARNING
+        } else {
+            theme::STATUS_SUCCESS
+        }
     }
 
     /// Render the profiler panel into the given egui area.
@@ -84,69 +90,35 @@ impl ProfilerPanel {
             Some("\u{23F1}"),
             true,
             |ui| {
-                ui_helpers::labeled_row(ui, "FPS", |ui| {
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{:.0}", fps))
-                                    .color(fps_col)
-                                    .strong(),
-                            );
-                        },
+                stat_row(ui, "FPS", |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{:.0}", fps))
+                            .color(fps_col)
+                            .strong(),
                     );
                 });
-                ui_helpers::labeled_row(ui, "Avg frame", |ui| {
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{:.2} ms", avg))
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                        },
+                stat_row(ui, "Avg frame", |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{:.2} ms", avg)).color(theme::TEXT_PRIMARY),
                     );
                 });
-                ui_helpers::labeled_row(ui, "Min / Max", |ui| {
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let max_col = if max_ms > 33.33 {
-                                theme::STATUS_ERROR
-                            } else if max_ms > 16.67 {
-                                theme::STATUS_WARNING
-                            } else {
-                                theme::STATUS_SUCCESS
-                            };
-                            ui.label(
-                                egui::RichText::new(format!("{:.2}", max_ms)).color(max_col),
-                            );
-                            ui.label(
-                                egui::RichText::new(" / ").color(theme::TEXT_SECONDARY),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("{:.2}", min_ms))
-                                    .color(theme::STATUS_SUCCESS),
-                            );
-                            ui.label(
-                                egui::RichText::new("ms ").color(theme::TEXT_SECONDARY),
-                            );
-                        },
+                stat_row(ui, "Min / Max", |ui| {
+                    let max_col = Self::frame_time_color(max_ms);
+                    ui.label(egui::RichText::new(format!("{:.2}", max_ms)).color(max_col));
+                    ui.label(egui::RichText::new(" / ").color(theme::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new(format!("{:.2}", min_ms)).color(theme::STATUS_SUCCESS),
                     );
+                    ui.label(egui::RichText::new("ms ").color(theme::TEXT_SECONDARY));
                 });
-                ui_helpers::labeled_row(ui, "Samples", |ui| {
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} / {}",
-                                    self.frame_times.len(),
-                                    self.max_history
-                                ))
-                                .color(theme::TEXT_SECONDARY),
-                            );
-                        },
+                stat_row(ui, "Samples", |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} / {}",
+                            self.frame_times.len(),
+                            self.max_history
+                        ))
+                        .color(theme::TEXT_SECONDARY),
                     );
                 });
             },
@@ -170,8 +142,12 @@ impl ProfilerPanel {
                     return;
                 }
 
-                let points: Vec<f32> = self.frame_times.iter().copied().collect();
-                let graph_max_ms = points.iter().cloned().fold(0.0f32, f32::max).max(16.67);
+                let graph_max_ms = self
+                    .frame_times
+                    .iter()
+                    .copied()
+                    .fold(0.0f32, f32::max)
+                    .max(16.67);
 
                 let graph_height = 100.0f32;
                 let available_width = ui.available_width();
@@ -185,10 +161,10 @@ impl ProfilerPanel {
                 // Background.
                 painter.rect_filled(rect, 4.0, theme::BG_CARD.linear_multiply(0.7));
 
-                let n = points.len();
+                let n = self.frame_times.len();
                 let bar_width = (rect.width() / n as f32).max(1.0);
 
-                for (i, &ms) in points.iter().enumerate() {
+                for (i, &ms) in self.frame_times.iter().enumerate() {
                     let bar_height = (ms / graph_max_ms) * rect.height();
                     let x = rect.left() + i as f32 * bar_width;
                     let bar_rect = egui::Rect::from_min_size(
@@ -196,37 +172,20 @@ impl ProfilerPanel {
                         egui::vec2(bar_width.max(1.0), bar_height),
                     );
 
-                    let color = if ms > 33.33 {
-                        theme::STATUS_ERROR
-                    } else if ms > 16.67 {
-                        theme::STATUS_WARNING
-                    } else {
-                        theme::STATUS_SUCCESS
-                    };
-
-                    painter.rect_filled(bar_rect, 0.0, color);
+                    painter.rect_filled(bar_rect, 0.0, Self::frame_time_color(ms));
                 }
 
-                // 60 FPS reference line (16.67 ms).
-                let y_60fps = rect.bottom() - (16.67 / graph_max_ms) * rect.height();
-                painter.line_segment(
-                    [
-                        egui::pos2(rect.left(), y_60fps),
-                        egui::pos2(rect.right(), y_60fps),
-                    ],
-                    egui::Stroke::new(1.0, theme::STATUS_WARNING.linear_multiply(0.6)),
-                );
-
-                // 30 FPS reference line (33.33 ms).
-                if graph_max_ms > 33.33 {
-                    let y_30fps = rect.bottom() - (33.33 / graph_max_ms) * rect.height();
+                // Horizontal reference lines for the 60 / 30 FPS budgets.
+                let h_line = |ms: f32, color: egui::Color32| {
+                    let y = rect.bottom() - (ms / graph_max_ms) * rect.height();
                     painter.line_segment(
-                        [
-                            egui::pos2(rect.left(), y_30fps),
-                            egui::pos2(rect.right(), y_30fps),
-                        ],
-                        egui::Stroke::new(1.0, theme::STATUS_ERROR.linear_multiply(0.6)),
+                        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                        egui::Stroke::new(1.0, color.linear_multiply(0.6)),
                     );
+                };
+                h_line(16.67, theme::STATUS_WARNING);
+                if graph_max_ms > 33.33 {
+                    h_line(33.33, theme::STATUS_ERROR);
                 }
 
                 ui.add_space(4.0);
@@ -237,4 +196,11 @@ impl ProfilerPanel {
             },
         );
     }
+}
+
+/// A profiler stat row: left-aligned label with right-aligned value(s).
+fn stat_row(ui: &mut egui::Ui, label: &str, add_value: impl FnOnce(&mut egui::Ui)) {
+    ui_helpers::labeled_row(ui, label, |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add_value);
+    });
 }

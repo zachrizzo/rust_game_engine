@@ -8,18 +8,13 @@ use std::collections::HashMap;
 pub trait Component: Send + Sync + 'static {}
 
 /// How a component is stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StorageType {
     /// Column-based storage in archetype tables (default, cache-friendly for iteration).
+    #[default]
     Table,
     /// Sparse set storage (fast add/remove, slower iteration).
     SparseSet,
-}
-
-impl Default for StorageType {
-    fn default() -> Self {
-        StorageType::Table
-    }
 }
 
 /// A unique identifier for a component type.

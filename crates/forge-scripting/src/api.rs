@@ -130,12 +130,9 @@ fn floats_to_rhai_array_4(x: f64, y: f64, z: f64, w: f64) -> rhai::Array {
 macro_rules! register_entity_xyz_command {
     ($engine:expr, $queue:expr, $fn_name:expr, $variant:ident) => {{
         let q = $queue.clone();
-        $engine.register_fn(
-            $fn_name,
-            move |entity_id: i64, x: f64, y: f64, z: f64| {
-                push_command(&q, ScriptCommand::$variant { entity_id, x, y, z });
-            },
-        );
+        $engine.register_fn($fn_name, move |entity_id: i64, x: f64, y: f64, z: f64| {
+            push_command(&q, ScriptCommand::$variant { entity_id, x, y, z });
+        });
     }};
 }
 

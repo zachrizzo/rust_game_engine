@@ -21,9 +21,7 @@ pub fn color32_from_rgb(color: [f32; 3]) -> egui::Color32 {
 /// a separator, and a small gap.  Used across the material editor and other panels.
 pub fn section_header(ui: &mut egui::Ui, label: &str) {
     ui.add_space(6.0);
-    ui.label(
-        crate::theme::body_text(label, crate::theme::TEXT_SECONDARY).strong(),
-    );
+    ui.label(crate::theme::body_text(label, crate::theme::TEXT_SECONDARY).strong());
     ui.separator();
     ui.add_space(2.0);
 }
@@ -53,14 +51,13 @@ pub fn file_browse_row(
                 .size(11.0)
                 .color(crate::theme::TEXT_SECONDARY),
         );
-        let resp = ui.add(
-            egui::TextEdit::singleline(value)
-                .desired_width(text_width)
-                .hint_text(hint),
-        );
-        if resp.changed() {
-            changed = true;
-        }
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .desired_width(text_width)
+                    .hint_text(hint),
+            )
+            .changed();
         if ui.small_button("Browse...").clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title(dialog_title)
@@ -179,11 +176,7 @@ pub fn rgb_channel_drag(
     channel: &mut f32,
 ) -> bool {
     let mut changed = false;
-    ui.label(
-        egui::RichText::new(label)
-            .size(10.0)
-            .color(label_color),
-    );
+    ui.label(egui::RichText::new(label).size(10.0).color(label_color));
     let mut u8_val = (*channel * 255.0) as u8;
     if ui
         .add(egui::DragValue::new(&mut u8_val).range(0..=255).speed(1.0))

@@ -93,11 +93,7 @@ impl<T> EventReader<T> {
         // How many events existed when we last read.
         let skip = if total >= self.last_event_count {
             let new_count = total - self.last_event_count;
-            if new_count > available {
-                0 // We missed some events.
-            } else {
-                available - new_count
-            }
+            available.saturating_sub(new_count)
         } else {
             0
         };

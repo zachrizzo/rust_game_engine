@@ -72,14 +72,13 @@ fn draw_mode_button(
     } else {
         egui::Color32::TRANSPARENT
     };
-    ui.painter()
-        .rect_filled(rect, theme::CORNER_ROUNDING, fill);
+    ui.painter().rect_filled(rect, theme::CORNER_ROUNDING, fill);
 
-    // Icon (top) & caption (bottom) colors.
-    let (icon_color, caption_color) = if active {
-        (theme::TEXT_PRIMARY, theme::TEXT_PRIMARY)
+    // Icon is always primary; caption brightens to primary when active.
+    let caption_color = if active {
+        theme::TEXT_PRIMARY
     } else {
-        (theme::TEXT_PRIMARY, theme::TEXT_SECONDARY)
+        theme::TEXT_SECONDARY
     };
 
     // Icon label (larger, on top).
@@ -89,10 +88,10 @@ fn draw_mode_button(
         egui::Align2::CENTER_CENTER,
         mode.icon_label(),
         egui::FontId::proportional(theme::FONT_SUBHEADING),
-        icon_color,
+        theme::TEXT_PRIMARY,
     );
 
-    // Caption label (smaller, below the icon) — FONT_CAPTION / TEXT_SECONDARY.
+    // Caption label (smaller, below the icon).
     let caption_y = rect.bottom() - rect.height() * 0.28;
     ui.painter().text(
         egui::pos2(rect.center().x, caption_y),

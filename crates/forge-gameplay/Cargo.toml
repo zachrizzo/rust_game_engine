@@ -1,0 +1,16 @@
+[package]
+name = "forge-gameplay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+forge-ecs.workspace = true
+forge-math.workspace = true
+glam.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ron.workspace = true

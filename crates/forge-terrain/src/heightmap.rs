@@ -103,16 +103,98 @@ impl TerrainComponent {
         self.get_height(x, ny)
     }
 
+    /// Sample the world-space height at `(world_x, world_z)`, returning `None`
+    /// if the query lies outside the terrain footprint.
+    pub fn height_at(&self, world_x: f32, world_z: f32) -> Option<f32> {
+        let half = self.config.size * 0.5;
+        if world_x < -half || world_x > half || world_z < -half || world_z > half {
+            return None;
+        }
+        Some(self.get_height_interpolated(world_x, world_z))
+    }
+
+    /// Approximate world-space slope (radians) at `(world_x, world_z)` using
+    /// central differences. Returns `None` if outside the footprint.
+    pub fn slope_at(&self, world_x: f32, world_z: f32) -> Option<f32> {
+        const H: f32 = 0.5;
+        let hp_x = self.height_at(world_x + H, world_z)?;
+        let hm_x = self.height_at(world_x - H, world_z)?;
+        let hp_z = self.height_at(world_x, world_z + H)?;
+        let hm_z = self.height_at(world_x, world_z - H)?;
+        let dx = (hp_x - hm_x) / (2.0 * H);
+        let dz = (hp_z - hm_z) / (2.0 * H);
+        Some((dx * dx + dz * dz).sqrt().atan())
+    }
+
+    /// Iteratively raycast against the heightmap. Marches in fixed steps along
+    /// the ray, then bisects on the first sign flip to refine. Returns the
+    /// world-space hit point or `None` if the ray misses within `max_dist`.
+    ///
+    /// Rays may start outside the terrain footprint (common for pick-rays
+    /// cast from a camera) — out-of-bounds samples are treated as "no ground
+    /// here, keep marching" rather than aborting the whole raycast.
+    pub fn raycast(
+        &self,
+        origin: glam::Vec3,
+        direction: glam::Vec3,
+        max_dist: f32,
+    ) -> Option<glam::Vec3> {
+        const STEP: f32 = 0.5;
+        let dir = direction.normalize_or_zero();
+        if dir.length_squared() < 1e-10 {
+            return None;
+        }
+        let mut t = 0.0f32;
+        let mut prev_delta: Option<f32> = None;
+        let mut prev_t = 0.0f32;
+        while t < max_dist {
+            let p = origin + dir * t;
+            let ground = match self.height_at(p.x, p.z) {
+                Some(g) => g,
+                None => {
+                    // Outside terrain footprint — reset sign-flip tracking so
+                    // we don't compare samples across a gap, and keep marching.
+                    prev_delta = None;
+                    prev_t = t;
+                    t += STEP;
+                    continue;
+                }
+            };
+            let delta = p.y - ground;
+            if let Some(pd) = prev_delta
+                && pd.signum() != delta.signum()
+            {
+                // Bisect between prev_t (above) and t (below).
+                let mut lo = prev_t;
+                let mut hi = t;
+                for _ in 0..16 {
+                    let m = 0.5 * (lo + hi);
+                    let q = origin + dir * m;
+                    let g = self.height_at(q.x, q.z).unwrap_or(0.0);
+                    if (q.y - g) >= 0.0 {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                let final_t = 0.5 * (lo + hi);
+                return Some(origin + dir * final_t);
+            }
+            prev_delta = Some(delta);
+            prev_t = t;
+            t += STEP;
+        }
+        None
+    }
+
     /// Compute the surface normal at integer coordinates using central differences.
     pub fn compute_normal(&self, x: u32, y: u32) -> glam::Vec3 {
         let scale = self.config.height_scale;
         let cell_size = self.config.size / self.width as f32;
 
-        let dx = (self.clamped_height_x(x, y, 1) - self.clamped_height_x(x, y, -1))
-            * scale
+        let dx = (self.clamped_height_x(x, y, 1) - self.clamped_height_x(x, y, -1)) * scale
             / (2.0 * cell_size);
-        let dz = (self.clamped_height_y(x, y, 1) - self.clamped_height_y(x, y, -1))
-            * scale
+        let dz = (self.clamped_height_y(x, y, 1) - self.clamped_height_y(x, y, -1)) * scale
             / (2.0 * cell_size);
 
         glam::Vec3::new(-dx, 1.0, -dz).normalize()

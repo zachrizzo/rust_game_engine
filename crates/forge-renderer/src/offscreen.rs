@@ -118,10 +118,22 @@ impl OffscreenTarget {
         use crate::gpu_util::ATTACHMENT_USAGE;
         let w = width.max(1);
         let h = height.max(1);
-        let (color_texture, color_view) =
-            crate::gpu_util::create_texture_2d(device, "offscreen_color", w, h, wgpu::TextureFormat::Bgra8UnormSrgb, ATTACHMENT_USAGE);
-        let (depth_texture, depth_view) =
-            crate::gpu_util::create_texture_2d(device, "offscreen_depth", w, h, wgpu::TextureFormat::Depth32Float, ATTACHMENT_USAGE);
+        let (color_texture, color_view) = crate::gpu_util::create_texture_2d(
+            device,
+            "offscreen_color",
+            w,
+            h,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            ATTACHMENT_USAGE,
+        );
+        let (depth_texture, depth_view) = crate::gpu_util::create_texture_2d(
+            device,
+            "offscreen_depth",
+            w,
+            h,
+            wgpu::TextureFormat::Depth32Float,
+            ATTACHMENT_USAGE,
+        );
         Self {
             color_texture,
             color_view,

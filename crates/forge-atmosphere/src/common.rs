@@ -4,17 +4,11 @@ use forge_math::interpolation::lerp_color;
 use glam::Vec3;
 
 // ---------------------------------------------------------------------------
-// DRY Fix #1: Type alias for the `[f32; 3]` color representation used
-// throughout sky, fog, and water configs.
+// Color type and palette
 // ---------------------------------------------------------------------------
 
 /// RGB color represented as three f32 components in `[0.0, 1.0]` range.
 pub type Color3 = [f32; 3];
-
-// ---------------------------------------------------------------------------
-// DRY Fix #2: Named constants for the sky palette used in ambient_color().
-// Previously these were anonymous literals buried inside an if/else chain.
-// ---------------------------------------------------------------------------
 
 /// Night sky color (dark blue).
 pub const SKY_NIGHT: Color3 = [0.02, 0.02, 0.08];
@@ -24,10 +18,7 @@ pub const SKY_DAY: Color3 = [0.4, 0.6, 1.0];
 pub const SKY_SUNSET: Color3 = [0.8, 0.4, 0.1];
 
 // ---------------------------------------------------------------------------
-// DRY Fix #3: Exponential decay helper — replaces the repeated pattern
-//     `1.0 - (-distance * coefficient).exp()`  (distance fog)
-//     `(-height * falloff).exp()`               (height fog)
-// Both are the same underlying `e^(-x*k)` curve.
+// Math helpers
 // ---------------------------------------------------------------------------
 
 /// Compute exponential decay: `e^(-value * rate)`.
@@ -38,11 +29,6 @@ pub const SKY_SUNSET: Color3 = [0.8, 0.4, 0.1];
 pub fn exp_decay(value: f32, rate: f32) -> f32 {
     (-value * rate).exp()
 }
-
-// ---------------------------------------------------------------------------
-// DRY Fix #9: Vec3 <-> [f32; 3] conversion helpers.
-// Previously `TimeOfDay::apply_to` manually destructured `Vec3` to an array.
-// ---------------------------------------------------------------------------
 
 /// Convert a `Vec3` to a `Color3` / `[f32; 3]` array.
 #[inline]
@@ -56,12 +42,6 @@ pub fn array_to_vec3(a: &Color3) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
 }
 
-// ---------------------------------------------------------------------------
-// DRY Fix #6: Generic "blend toward a target color by a factor" helper.
-// Used by FogConfig::apply_fog and WaterConfig::depth_color to avoid
-// every call site manually writing `lerp_color(&src, &target, factor)`.
-// ---------------------------------------------------------------------------
-
 /// Blend `source` toward `target` by `factor` (0.0 = all source, 1.0 = all target).
 #[inline]
 pub fn blend_color(source: &Color3, target: &Color3, factor: f32) -> Color3 {
@@ -69,9 +49,7 @@ pub fn blend_color(source: &Color3, target: &Color3, factor: f32) -> Color3 {
 }
 
 // ---------------------------------------------------------------------------
-// DRY Fix #8: Shared validation/clamping for config fields.
-// All three config types (Sky, Fog, Water) have fields that must stay within
-// physically meaningful ranges. This helper centralises the clamping logic.
+// Field clamping
 // ---------------------------------------------------------------------------
 
 /// Clamp a non-negative f32 field (density, intensity, speed, etc.).

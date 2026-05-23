@@ -10,9 +10,8 @@
 //! 3. **Neighborhood clamping** in YCoCg space to prevent ghosting
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, postprocess_config,
-    DEFAULT_ENABLED,
+    DEFAULT_ENABLED, PostProcessEffect, Quality, QualityPreset, ValidateConfig, clamp_f32,
+    postprocess_config,
 };
 
 postprocess_config! {
@@ -56,10 +55,22 @@ impl PostProcessEffect for TaaConfig {
 impl QualityPreset for TaaConfig {
     fn from_quality(quality: Quality) -> Self {
         match quality {
-            Quality::Low => Self { enabled: false, current_weight: 0.15 },
-            Quality::Medium => Self { enabled: true, current_weight: 0.12 },
-            Quality::High => Self { enabled: true, current_weight: 0.1 },
-            Quality::Ultra => Self { enabled: true, current_weight: 0.05 },
+            Quality::Low => Self {
+                enabled: false,
+                current_weight: 0.15,
+            },
+            Quality::Medium => Self {
+                enabled: true,
+                current_weight: 0.12,
+            },
+            Quality::High => Self {
+                enabled: true,
+                current_weight: 0.1,
+            },
+            Quality::Ultra => Self {
+                enabled: true,
+                current_weight: 0.05,
+            },
         }
     }
 }
@@ -178,7 +189,11 @@ mod tests {
 
     #[test]
     fn taa_validate_clamps() {
-        let cfg = TaaConfig { enabled: true, current_weight: 0.0 }.validated();
+        let cfg = TaaConfig {
+            enabled: true,
+            current_weight: 0.0,
+        }
+        .validated();
         assert_eq!(cfg.current_weight, 0.01);
     }
 }

@@ -51,11 +51,9 @@ impl ViewportRenderer {
         render_config: &RenderConfig,
         settings: &RendererSettings,
     ) -> ForgeResult<&RendererFrameGraph> {
-        self.frame_graph = Some(build_renderer_frame_graph(render_config, settings)?);
         Ok(self
             .frame_graph
-            .as_ref()
-            .expect("frame graph should exist after successful compilation"))
+            .insert(build_renderer_frame_graph(render_config, settings)?))
     }
 
     pub fn frame_graph(&self) -> Option<&RendererFrameGraph> {

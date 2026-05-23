@@ -1,12 +1,14 @@
 //! Camera component card (removable).
 
 use crate::component_cards::{
-    card_frame, checkbox_row, color_row, drag_value_row, drag_value_pair, enum_combo_row,
-    slider_row, RANGE_POSITIVE_NONZERO,
+    RANGE_POSITIVE_NONZERO, card_frame, checkbox_row, color_row, drag_value_pair, drag_value_row,
+    enum_combo_row, slider_row,
 };
 use crate::theme::COMP_CAMERA;
 use forge_ecs::{Entity, World};
-use forge_renderer::{Camera, DEFAULT_CLEAR_COLOR, DEFAULT_FAR_PLANE, DEFAULT_NEAR_PLANE, Projection};
+use forge_renderer::{
+    Camera, DEFAULT_CLEAR_COLOR, DEFAULT_FAR_PLANE, DEFAULT_NEAR_PLANE, Projection,
+};
 
 /// Default FOV in degrees for the camera card UI fallback.
 const DEFAULT_FOV_DEG: f32 = 45.0;
@@ -20,8 +22,9 @@ pub fn camera_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
     let mut near = DEFAULT_NEAR_PLANE;
     let mut far = DEFAULT_FAR_PLANE;
     let mut is_active = true;
-    let mut clear_color = [DEFAULT_CLEAR_COLOR[0], DEFAULT_CLEAR_COLOR[1], DEFAULT_CLEAR_COLOR[2]];
-    let mut clear_alpha = DEFAULT_CLEAR_COLOR[3];
+    let [r0, g0, b0, a0] = DEFAULT_CLEAR_COLOR;
+    let mut clear_color = [r0, g0, b0];
+    let mut clear_alpha = a0;
     let mut ortho_left = -10.0f32;
     let mut ortho_right = 10.0f32;
     let mut ortho_bottom = -10.0f32;
@@ -29,8 +32,9 @@ pub fn camera_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
 
     if let Some(cam) = world.get::<Camera>(entity) {
         is_active = cam.is_active;
-        clear_color = [cam.clear_color[0], cam.clear_color[1], cam.clear_color[2]];
-        clear_alpha = cam.clear_color[3];
+        let [r, g, b, a] = cam.clear_color;
+        clear_color = [r, g, b];
+        clear_alpha = a;
         match cam.projection {
             Projection::Perspective {
                 fov,
@@ -87,16 +91,13 @@ pub fn camera_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
                     egui::Slider::new(&mut fov_deg, 10.0..=120.0).suffix("deg"),
                 );
             } else {
-                changed |= drag_value_pair(
-                    ui, "Left", &mut ortho_left, "Right", &mut ortho_right, 0.1,
-                );
-                changed |= drag_value_pair(
-                    ui, "Bottom", &mut ortho_bottom, "Top", &mut ortho_top, 0.1,
-                );
+                changed |=
+                    drag_value_pair(ui, "Left", &mut ortho_left, "Right", &mut ortho_right, 0.1);
+                changed |=
+                    drag_value_pair(ui, "Bottom", &mut ortho_bottom, "Top", &mut ortho_top, 0.1);
             }
 
-            changed |=
-                drag_value_row(ui, "Near", &mut near, 0.01, RANGE_POSITIVE_NONZERO, None);
+            changed |= drag_value_row(ui, "Near", &mut near, 0.01, RANGE_POSITIVE_NONZERO, None);
             changed |= drag_value_row(ui, "Far", &mut far, 1.0, Some(0.01..=f32::MAX), None);
             changed |= color_row(ui, "Clear Color", &mut clear_color);
             changed |= drag_value_row(

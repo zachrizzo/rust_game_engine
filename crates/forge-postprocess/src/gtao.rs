@@ -25,9 +25,8 @@
 //! the GTAO compute shader itself.
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, clamp_u32, postprocess_config,
-    temporal_blend_default, DEFAULT_HALF_RES, DEFAULT_INTENSITY,
+    DEFAULT_HALF_RES, DEFAULT_INTENSITY, PostProcessEffect, Quality, QualityPreset, ValidateConfig,
+    clamp_f32, clamp_u32, postprocess_config, temporal_blend_default,
 };
 
 postprocess_config! {
@@ -95,21 +94,30 @@ impl QualityPreset for GtaoConfig {
     fn from_quality(quality: Quality) -> Self {
         match quality {
             Quality::Low => Self {
-                slices: 2, steps: 2, half_res: true,
-                temporal_enabled: false, multi_bounce: false,
+                slices: 2,
+                steps: 2,
+                half_res: true,
+                temporal_enabled: false,
+                multi_bounce: false,
                 bilateral_upsample: false,
                 ..Self::default()
             },
             Quality::Medium => Self::default(),
             Quality::High => Self {
-                slices: 6, steps: 6, half_res: false,
-                temporal_enabled: true, multi_bounce: true,
+                slices: 6,
+                steps: 6,
+                half_res: false,
+                temporal_enabled: true,
+                multi_bounce: true,
                 bilateral_upsample: true,
                 ..Self::default()
             },
             Quality::Ultra => Self {
-                slices: 8, steps: 8, half_res: false,
-                temporal_enabled: true, multi_bounce: true,
+                slices: 8,
+                steps: 8,
+                half_res: false,
+                temporal_enabled: true,
+                multi_bounce: true,
                 bilateral_upsample: true,
                 ..Self::default()
             },
@@ -246,7 +254,8 @@ mod tests {
             steps: 100,
             temporal_blend: 2.0,
             ..GtaoConfig::default()
-        }.validated();
+        }
+        .validated();
         assert_eq!(cfg.radius, 0.1);
         assert_eq!(cfg.intensity, 0.0);
         assert_eq!(cfg.slices, 1);

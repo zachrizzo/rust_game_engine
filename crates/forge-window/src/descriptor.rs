@@ -3,34 +3,24 @@
 use serde::{Deserialize, Serialize};
 
 /// Presentation / vsync mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PresentMode {
     /// No vsync — as fast as possible.
     Immediate,
     /// Double-buffered vsync (wait for vblank).
+    #[default]
     Fifo,
     /// Mailbox (triple-buffered, low latency vsync).
     Mailbox,
 }
 
-impl Default for PresentMode {
-    fn default() -> Self {
-        Self::Fifo
-    }
-}
-
 /// Window mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WindowMode {
+    #[default]
     Windowed,
     Fullscreen,
     BorderlessFullscreen,
-}
-
-impl Default for WindowMode {
-    fn default() -> Self {
-        Self::Windowed
-    }
 }
 
 /// Configuration for the primary application window.

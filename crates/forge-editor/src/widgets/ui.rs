@@ -75,7 +75,11 @@ pub fn section_header(ui: &mut Ui, label: &str, icon: Option<&str>) {
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         if let Some(ic) = icon {
-            ui.label(RichText::new(ic).size(FONT_SUBHEADING).color(TEXT_SECONDARY));
+            ui.label(
+                RichText::new(ic)
+                    .size(FONT_SUBHEADING)
+                    .color(TEXT_SECONDARY),
+            );
         }
         ui.label(
             RichText::new(label.to_uppercase())
@@ -89,11 +93,7 @@ pub fn section_header(ui: &mut Ui, label: &str, icon: Option<&str>) {
 
 /// A muted hint label — used for secondary text below a control.
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(FONT_CAPTION)
-            .color(TEXT_DISABLED),
-    );
+    ui.label(RichText::new(text).size(FONT_CAPTION).color(TEXT_DISABLED));
 }
 
 // ---------------------------------------------------------------------------
@@ -153,11 +153,7 @@ pub fn empty_state(ui: &mut Ui, icon: &str, message: &str, hint_text: Option<&st
         ui.add_space((total * 0.35).max(20.0));
         ui.label(RichText::new(icon).size(32.0).color(TEXT_DISABLED));
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(message)
-                .size(FONT_BODY)
-                .color(TEXT_SECONDARY),
-        );
+        ui.label(RichText::new(message).size(FONT_BODY).color(TEXT_SECONDARY));
         if let Some(h) = hint_text {
             ui.add_space(4.0);
             ui.label(RichText::new(h).size(FONT_CAPTION).color(TEXT_DISABLED));
@@ -188,37 +184,32 @@ pub fn persisted_collapsing<R>(
         .unwrap_or(default_open);
 
     let mut ret = None;
-    card_frame()
-        .show(ui, |ui| {
-            let header = ui
-                .horizontal(|ui| {
-                    let arrow = if open { "▾" } else { "▸" };
-                    ui.label(RichText::new(arrow).size(FONT_BODY).color(TEXT_SECONDARY));
-                    if let Some(ic) = icon {
-                        ui.label(
-                            RichText::new(ic)
-                                .size(FONT_SUBHEADING)
-                                .color(TEXT_PRIMARY),
-                        );
-                    }
-                    ui.label(
-                        RichText::new(title)
-                            .size(FONT_BODY)
-                            .color(TEXT_PRIMARY)
-                            .strong(),
-                    );
-                })
-                .response
-                .interact(egui::Sense::click());
-            if header.clicked() {
-                open = !open;
-                ui.ctx().data_mut(|d| d.insert_persisted(id, open));
-            }
-            if open {
-                ui.add_space(6.0);
-                ret = Some(body(ui));
-            }
-        });
+    card_frame().show(ui, |ui| {
+        let header = ui
+            .horizontal(|ui| {
+                let arrow = if open { "▾" } else { "▸" };
+                ui.label(RichText::new(arrow).size(FONT_BODY).color(TEXT_SECONDARY));
+                if let Some(ic) = icon {
+                    ui.label(RichText::new(ic).size(FONT_SUBHEADING).color(TEXT_PRIMARY));
+                }
+                ui.label(
+                    RichText::new(title)
+                        .size(FONT_BODY)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+            })
+            .response
+            .interact(egui::Sense::click());
+        if header.clicked() {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_persisted(id, open));
+        }
+        if open {
+            ui.add_space(6.0);
+            ret = Some(body(ui));
+        }
+    });
     ui.add_space(CARD_GAP);
     ret
 }
@@ -268,11 +259,10 @@ pub fn badge(ui: &mut Ui, label: &str, fill: Color32) {
 /// Thin horizontal divider with surrounding vertical padding.
 pub fn divider(ui: &mut Ui) {
     ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 1.0),
-        egui::Sense::hover(),
-    );
-    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
     ui.add_space(4.0);
 }
 
@@ -317,23 +307,21 @@ pub fn search_box(ui: &mut Ui, buffer: &mut String, hint_text: &str) -> bool {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").size(FONT_CAPTION).color(TEXT_SECONDARY));
-                let resp = ui.add(
-                    egui::TextEdit::singleline(buffer)
-                        .hint_text(hint_text)
-                        .frame(false)
-                        .desired_width(f32::INFINITY),
-                );
-                if resp.changed() {
-                    changed = true;
-                }
-                if !buffer.is_empty() {
-                    if ui
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(buffer)
+                            .hint_text(hint_text)
+                            .frame(false)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed();
+                if !buffer.is_empty()
+                    && ui
                         .small_button(RichText::new("✕").size(FONT_CAPTION))
                         .clicked()
-                    {
-                        buffer.clear();
-                        changed = true;
-                    }
+                {
+                    buffer.clear();
+                    changed = true;
                 }
             });
         });

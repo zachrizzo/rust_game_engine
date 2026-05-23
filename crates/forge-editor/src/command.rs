@@ -2,6 +2,7 @@
 
 use forge_ecs::{Entity, World};
 use forge_math::Transform;
+use forge_scene::EntityName;
 
 /// A reversible editor command that can be applied and undone.
 pub trait EditorCommand: Send + Sync + 'static {
@@ -155,31 +156,80 @@ impl TransformCommand {
     }
 }
 
+impl TransformCommand {
+    /// Apply `transform` to the entity if it still exists with a `Transform`,
+    /// otherwise log a warning and do nothing.
+    fn apply(&self, world: &mut World, transform: Transform, op: &str) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = transform;
+        } else {
+            tracing::warn!(
+                entity = ?self.entity,
+                desc = %self.desc,
+                "TransformCommand::{op} — entity missing or lacks Transform; skipping"
+            );
+        }
+    }
+}
+
 impl EditorCommand for TransformCommand {
     fn description(&self) -> &str {
         &self.desc
     }
 
     fn execute(&mut self, world: &mut World) {
-        if let Some(t) = world.get_mut::<Transform>(self.entity) {
-            *t = self.new_transform;
+        self.apply(world, self.new_transform, "execute");
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        self.apply(world, self.old_transform, "undo");
+    }
+}
+
+/// Records an entity-name change for undo/redo.
+///
+/// Used by the details-panel name field. The panel snapshots the name on
+/// focus-gained and submits this command on focus-lost if the name changed,
+/// yielding exactly one undo entry per edit (not one per keystroke).
+pub struct EntityNameCommand {
+    entity: Entity,
+    old_name: String,
+    new_name: String,
+    desc: String,
+}
+
+impl EntityNameCommand {
+    pub fn new(entity: Entity, old_name: String, new_name: String) -> Self {
+        Self {
+            entity,
+            old_name,
+            new_name,
+            desc: "Rename entity".to_string(),
+        }
+    }
+}
+
+impl EditorCommand for EntityNameCommand {
+    fn description(&self) -> &str {
+        &self.desc
+    }
+
+    fn execute(&mut self, world: &mut World) {
+        if let Some(n) = world.get_mut::<EntityName>(self.entity) {
+            n.0 = self.new_name.clone();
         } else {
-            tracing::warn!(
-                entity = ?self.entity,
-                desc = %self.desc,
-                "TransformCommand::execute — entity missing or lacks Transform; skipping"
-            );
+            // Entity has no EntityName yet — insert one.
+            world.insert(self.entity, EntityName(self.new_name.clone()));
         }
     }
 
     fn undo(&mut self, world: &mut World) {
-        if let Some(t) = world.get_mut::<Transform>(self.entity) {
-            *t = self.old_transform;
+        if let Some(n) = world.get_mut::<EntityName>(self.entity) {
+            n.0 = self.old_name.clone();
         } else {
             tracing::warn!(
                 entity = ?self.entity,
-                desc = %self.desc,
-                "TransformCommand::undo — entity missing or lacks Transform; skipping"
+                "EntityNameCommand::undo — entity missing; skipping"
             );
         }
     }

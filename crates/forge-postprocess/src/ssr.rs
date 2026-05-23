@@ -13,9 +13,8 @@
 //! `assets/shaders/postprocess/depth_downsample.wgsl`.
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, clamp_u32, postprocess_config,
-    DEFAULT_ENABLED, DEFAULT_HALF_RES, DEFAULT_MAX_DISTANCE,
+    DEFAULT_ENABLED, DEFAULT_HALF_RES, DEFAULT_MAX_DISTANCE, PostProcessEffect, Quality,
+    QualityPreset, ValidateConfig, clamp_f32, clamp_u32, postprocess_config,
 };
 
 postprocess_config! {
@@ -179,7 +178,8 @@ mod tests {
             stride: 0.0,
             roughness_threshold: 5.0,
             ..SsrConfig::default()
-        }.validated();
+        }
+        .validated();
         assert_eq!(cfg.max_steps, 1);
         assert_eq!(cfg.max_distance, 1.0);
         assert_eq!(cfg.thickness, 0.001);

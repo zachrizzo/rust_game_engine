@@ -85,11 +85,7 @@ pub fn perlin2d(perm: &[u8; 512], x: f32, y: f32) -> f32 {
     let ba = perm[perm[xi + 1] as usize + yi];
     let bb = perm[perm[xi + 1] as usize + yi + 1];
     let x1 = lerp(grad2d(aa, xf, yf), grad2d(ba, xf - 1.0, yf), u);
-    let x2 = lerp(
-        grad2d(ab, xf, yf - 1.0),
-        grad2d(bb, xf - 1.0, yf - 1.0),
-        u,
-    );
+    let x2 = lerp(grad2d(ab, xf, yf - 1.0), grad2d(bb, xf - 1.0, yf - 1.0), u);
     (lerp(x1, x2, v) + 1.0) * 0.5
 }
 
@@ -241,12 +237,7 @@ mod tests {
     fn test_perlin3d_range() {
         let perm = build_perm_table(99);
         for i in 0..100 {
-            let v = perlin3d(
-                &perm,
-                i as f32 * 0.1,
-                i as f32 * 0.07,
-                i as f32 * 0.13,
-            );
+            let v = perlin3d(&perm, i as f32 * 0.1, i as f32 * 0.07, i as f32 * 0.13);
             assert!(v >= 0.0 && v <= 1.0, "perlin3d out of [0,1]: {v}");
         }
     }

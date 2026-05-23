@@ -93,11 +93,7 @@ impl Archetype {
     pub fn swap_remove_entity(&mut self, row: usize) -> Option<Entity> {
         self.entities.swap_remove(row);
         // If row is now within bounds, the entity at that index was moved from the end.
-        if row < self.entities.len() {
-            Some(self.entities[row])
-        } else {
-            None
-        }
+        self.entities.get(row).copied()
     }
 
     /// Gets the entity at a given row.
@@ -172,7 +168,9 @@ impl Archetypes {
 
     /// Finds the archetype for a given component set.
     pub fn find(&self, components: &BTreeSet<ComponentId>) -> Option<ArchetypeId> {
-        self.by_components.get(&component_set_key(components)).copied()
+        self.by_components
+            .get(&component_set_key(components))
+            .copied()
     }
 
     #[inline]

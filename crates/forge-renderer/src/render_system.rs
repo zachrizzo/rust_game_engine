@@ -165,9 +165,8 @@ pub fn render_system(world: &mut World) {
 
     // Lazily init FrameRenderer if not yet created.
     if !world.has_resource::<RenderPipelineState>() {
-        let gpu_ctx = match world.resource::<GpuContext>() {
-            Some(ctx) => ctx,
-            None => return,
+        let Some(gpu_ctx) = world.resource::<GpuContext>() else {
+            return;
         };
         let device = gpu_ctx.device.clone();
         let surface_format = gpu_ctx.surface_format;
@@ -179,9 +178,8 @@ pub fn render_system(world: &mut World) {
 
     // Resize if needed.
     {
-        let gpu_ctx = match world.resource::<GpuContext>() {
-            Some(ctx) => ctx,
-            None => return,
+        let Some(gpu_ctx) = world.resource::<GpuContext>() else {
+            return;
         };
         let w = gpu_ctx.surface_config.width.max(1);
         let h = gpu_ctx.surface_config.height.max(1);
@@ -227,9 +225,8 @@ pub fn render_system(world: &mut World) {
     });
 
     // Take FrameRenderer out of world to avoid borrow conflict.
-    let mut pipeline_state = match world.remove_resource::<RenderPipelineState>() {
-        Some(s) => s,
-        None => return,
+    let Some(mut pipeline_state) = world.remove_resource::<RenderPipelineState>() else {
+        return;
     };
     pipeline_state.frame_renderer.render_frame(
         &device,

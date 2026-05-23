@@ -49,10 +49,7 @@ impl<T: 'static> Handle<T> {
 
 impl<T: 'static> Clone for Handle<T> {
     fn clone(&self) -> Self {
-        Self {
-            id: self.id,
-            _marker: PhantomData,
-        }
+        *self
     }
 }
 

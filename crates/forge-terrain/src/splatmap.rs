@@ -108,13 +108,7 @@ impl SplatMap {
 
     /// Iterate over all texel indices within a circular brush, calling `f`
     /// with each texel index and its distance from the brush center.
-    fn for_each_brush_texel(
-        &self,
-        cx: i32,
-        cy: i32,
-        radius: f32,
-        mut f: impl FnMut(usize, f32),
-    ) {
+    fn for_each_brush_texel(&self, cx: i32, cy: i32, radius: f32, mut f: impl FnMut(usize, f32)) {
         let r = radius.ceil() as i32;
         for dy in -r..=r {
             for dx in -r..=r {

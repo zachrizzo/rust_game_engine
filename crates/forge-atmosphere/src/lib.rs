@@ -5,11 +5,11 @@ pub mod fog;
 pub mod sky;
 pub mod water;
 
-// DRY Fix #10: Macro that generates the boilerplate ECS Component wrapper
-// for a config struct. FogComponent, WaterComponent, and SkyComponent all
-// follow the identical pattern: a struct with a single `config` field, a
-// `Component` impl, a `Default` that delegates to the config's `Default`,
-// and a `new()` constructor. This macro eliminates the copy-paste.
+/// Generates the ECS `Component` wrapper for an atmosphere config struct.
+///
+/// `FogComponent`, `WaterComponent`, and `SkyComponent` all follow the same
+/// pattern: a single `config` field, a `Component` impl, and a `Default` /
+/// `new()` that delegate to the config's `Default`.
 macro_rules! atmosphere_component {
     (
         $(#[$meta:meta])*
@@ -18,6 +18,7 @@ macro_rules! atmosphere_component {
         }
     ) => {
         $(#[$meta])*
+        #[derive(Clone)]
         $vis struct $name {
             pub config: $cfg,
         }

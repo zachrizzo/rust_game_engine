@@ -4,8 +4,8 @@
 //! picker ([`material_id_picker`]) that render a colored swatch next to a
 //! searchable combo-box of available materials.
 
-use crate::theme;
 use super::color32_from_rgb;
+use crate::theme;
 
 /// Information about an available material for the picker.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -6,7 +6,12 @@ use crate::panels::helpers::{
 };
 use crate::theme;
 use crate::widgets::ui;
-use forge_physics::{GameModeConfig, PlayerClass, SpawnBehavior, character_controller::CameraMode};
+use forge_atmosphere::fog::FogComponent;
+use forge_atmosphere::sky::{SkyComponent, TimeOfDay};
+use forge_input::{ActionBinding, AxisBinding, InputMap};
+use forge_physics::{
+    GameModeConfig, PlayerClassPreset, SpawnBehavior, character_controller::CameraMode,
+};
 use forge_postprocess::{PostProcessConfig, ToneMapOperator as RendererToneMapOperator};
 use forge_renderer::{
     RendererDebugView, RendererSettings, ShadowConfig as RendererShadowConfig,
@@ -152,6 +157,12 @@ impl DebugViewMode {
     }
 }
 
+/// Which binding slot is awaiting a key-press remap.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemapTarget {
+    Action { name: String, index: usize },
+}
+
 /// Settings panel state — shown when Settings mode is active.
 pub struct SettingsPanel {
     // ── Rendering settings ──────────────────────────────────────────
@@ -186,6 +197,12 @@ pub struct SettingsPanel {
 
     // ── Game mode settings ──────────────────────────────────────────
     pub game_mode: GameModeConfig,
+
+    // ── Input binding settings ──────────────────────────────────────
+    /// Snapshot of the project's InputMap, edited in the UI before persisting.
+    pub snapshot_input_map: InputMap,
+    /// Which action binding slot is awaiting a key-press remap.
+    pub remapping_target: Option<RemapTarget>,
 
     // ── Editor-only UI state ────────────────────────────────────────
     pub search_filter: String,
@@ -226,6 +243,10 @@ impl Default for SettingsPanel {
 
             // Game mode defaults
             game_mode: GameModeConfig::default(),
+
+            // Input binding defaults
+            snapshot_input_map: forge_input::default_player_bindings(),
+            remapping_target: None,
 
             // Editor UI state
             search_filter: String::new(),
@@ -278,12 +299,14 @@ impl SettingsPanel {
         // Post-process toggles
         self.taa_enabled = post_process.taa.enabled;
         self.gtao_enabled = post_process.gtao.intensity > 0.0;
+        self.gtao_radius = post_process.gtao.radius;
         if self.gtao_enabled {
             self.gtao_intensity = post_process.gtao.intensity;
         }
         self.ssr_enabled = post_process.ssr.enabled;
         self.ssr_max_steps = post_process.ssr.max_steps;
         self.bloom_enabled = post_process.bloom.intensity > 0.0;
+        self.bloom_threshold = post_process.bloom.threshold;
         if self.bloom_enabled {
             self.bloom_intensity = post_process.bloom.intensity;
         }
@@ -329,6 +352,7 @@ impl SettingsPanel {
 
         // Post-process
         post_process.taa.enabled = self.taa_enabled;
+        post_process.gtao.radius = self.gtao_radius;
         post_process.gtao.intensity = if self.gtao_enabled {
             self.gtao_intensity.max(0.01)
         } else {
@@ -366,6 +390,42 @@ impl SettingsPanel {
         renderer_settings.debug_view = self.debug_view.into();
     }
 
+    /// Sync panel environment state FROM atmosphere ECS resources.
+    pub fn sync_from_atmosphere(
+        &mut self,
+        fog: &FogComponent,
+        sky: &SkyComponent,
+        tod: &TimeOfDay,
+    ) {
+        self.sky_enabled = sky.config.enabled;
+        self.fog_enabled = fog.config.enabled;
+        self.fog_density = fog.config.density;
+        self.fog_color = fog.config.color;
+        self.sun_color = sky.config.sun_color;
+        self.sun_intensity = sky.config.sun_intensity;
+        self.time_of_day = tod.hour;
+    }
+
+    /// Write panel environment state TO atmosphere ECS resources.
+    pub fn apply_to_atmosphere(
+        &self,
+        fog: &mut FogComponent,
+        sky: &mut SkyComponent,
+        tod: &mut TimeOfDay,
+    ) {
+        fog.config.enabled = self.fog_enabled;
+        fog.config.density = self.fog_density;
+        fog.config.color = self.fog_color;
+        fog.config.validate();
+
+        sky.config.enabled = self.sky_enabled;
+        *tod = TimeOfDay::new(self.time_of_day);
+        tod.apply_to(&mut sky.config);
+        sky.config.sun_color = self.sun_color;
+        sky.config.sun_intensity = self.sun_intensity;
+        sky.config.validate();
+    }
+
     /// Build a `GameModeConfig` from the current panel state.
     pub fn game_mode_config(&self) -> GameModeConfig {
         self.game_mode.clone()
@@ -385,6 +445,7 @@ impl SettingsPanel {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             self.game_mode_section(ui);
+            self.input_bindings_section(ui);
             self.rendering_section(ui);
             self.environment_section(ui);
 
@@ -456,7 +517,10 @@ impl SettingsPanel {
                             egui::Slider::new(&mut self.pcss_light_size, 0.001..=0.1)
                                 .logarithmic(true),
                         );
-                        ui::hint(ui, "Larger values make contact shadows softer further away.");
+                        ui::hint(
+                            ui,
+                            "Larger values make contact shadows softer further away.",
+                        );
                     }
 
                     ui.add_space(2.0);
@@ -636,11 +700,8 @@ impl SettingsPanel {
                 ui::divider(ui);
                 ui.horizontal(|ui| {
                     let resp = ui::ghost_button(ui, "Reset");
-                    let resp = ui::tooltip_with_shortcut(
-                        resp,
-                        "Reset Rendering settings to defaults",
-                        "",
-                    );
+                    let resp =
+                        ui::tooltip_with_shortcut(resp, "Reset Rendering settings to defaults", "");
                     if resp.clicked() {
                         self.reset_rendering();
                     }
@@ -714,7 +775,7 @@ impl SettingsPanel {
                         labeled_slider_row(
                             ui,
                             "Sun Intensity",
-                            egui::Slider::new(&mut self.sun_intensity, 0.0..=10.0),
+                            egui::Slider::new(&mut self.sun_intensity, 0.0..=50.0),
                         );
                     }
                     ui.add_space(2.0);
@@ -745,11 +806,7 @@ impl SettingsPanel {
                 }
 
                 // ── Ambient ────────────────────────────────────────
-                if any_match(
-                    &filter,
-                    "Ambient",
-                    &["Ambient Color", "Ambient Intensity"],
-                ) {
+                if any_match(&filter, "Ambient", &["Ambient Color", "Ambient Intensity"]) {
                     ui::section_header(ui, "Ambient", Some("🕯"));
 
                     if matches_filter(&filter, "Ambient Color") {
@@ -815,6 +872,9 @@ impl SettingsPanel {
                 ui::section_header(ui, "Player Classes", Some("👤"));
 
                 let mut remove_index: Option<usize> = None;
+                let mut swap_with_prev: Option<usize> = None;
+                let mut swap_with_next: Option<usize> = None;
+                let mut duplicate_index: Option<usize> = None;
                 let bp_count = self.game_mode.player_classes.len();
 
                 // Snapshot old names so we can detect renames.
@@ -827,28 +887,50 @@ impl SettingsPanel {
 
                 for i in 0..bp_count {
                     let bp_id = format!("settings_bp_{}", i);
+                    let default_marker = if i == self.game_mode.default_player_class {
+                        " (Default)"
+                    } else {
+                        ""
+                    };
+                    let header_text = format!(
+                        "{}{}",
+                        self.game_mode.player_classes[i].name, default_marker
+                    );
                     let bp_header = egui::CollapsingHeader::new(
-                        egui::RichText::new(format!(
-                            "{}{}",
-                            self.game_mode.player_classes[i].name,
-                            if i == self.game_mode.default_player_class {
-                                " (Default)"
-                            } else {
-                                ""
-                            }
-                        ))
-                        .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new(header_text).color(theme::TEXT_PRIMARY),
                     )
                     .id_salt(&bp_id)
                     .default_open(i == 0 && bp_count == 1);
 
                     bp_header.show(ui, |ui| {
-                        let bp = &mut self.game_mode.player_classes[i];
-
-                        // Name
+                        // Name with duplicate/empty validation
+                        let name_is_empty = self.game_mode.player_classes[i].name.trim().is_empty();
+                        let name_is_duplicate = self
+                            .game_mode
+                            .player_classes
+                            .iter()
+                            .enumerate()
+                            .any(|(j, other)| {
+                                j != i && other.name == self.game_mode.player_classes[i].name
+                            });
                         ui::labeled_row(ui, "Name", |ui| {
-                            ui.text_edit_singleline(&mut bp.name);
+                            let text_color = if name_is_empty || name_is_duplicate {
+                                egui::Color32::from_rgb(220, 80, 80)
+                            } else {
+                                ui.visuals().text_color()
+                            };
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut self.game_mode.player_classes[i].name,
+                                )
+                                .text_color(text_color),
+                            );
+                            if name_is_empty && resp.lost_focus() {
+                                self.game_mode.player_classes[i].name = format!("Player {}", i + 1);
+                            }
                         });
+
+                        let bp = &mut self.game_mode.player_classes[i];
 
                         // Mesh
                         ui::labeled_row(ui, "Mesh", |ui| {
@@ -859,7 +941,7 @@ impl SettingsPanel {
                             );
                         });
 
-                        // Camera Mode
+                        // Camera Mode — includes TopDown
                         selectable_enum_combo(
                             ui,
                             "Camera Mode",
@@ -868,7 +950,15 @@ impl SettingsPanel {
                             &[
                                 (CameraMode::FirstPerson, "First Person"),
                                 (CameraMode::ThirdPerson, "Third Person"),
+                                (CameraMode::TopDown, "Top Down"),
                             ],
+                        );
+
+                        // Eye Height (first-person eye level, previously missing from UI)
+                        labeled_slider_row(
+                            ui,
+                            "Eye Height",
+                            egui::Slider::new(&mut bp.eye_height, 0.5..=3.0).suffix(" m"),
                         );
 
                         // Movement
@@ -880,7 +970,7 @@ impl SettingsPanel {
                         labeled_slider_row(
                             ui,
                             "Jump Force",
-                            egui::Slider::new(&mut bp.jump_force, 1.0..=20.0),
+                            egui::Slider::new(&mut bp.jump_force, 0.0..=20.0),
                         );
                         labeled_slider_row(
                             ui,
@@ -905,10 +995,16 @@ impl SettingsPanel {
                             "Camera Distance",
                             egui::Slider::new(&mut bp.camera_distance, 1.0..=20.0),
                         );
+                        // Top-down: camera_height_offset doubles as altitude; allow larger range.
+                        let (height_label, height_max) = if bp.camera_mode == CameraMode::TopDown {
+                            ("Camera Altitude", 120.0)
+                        } else {
+                            ("Camera Height Offset", 5.0)
+                        };
                         labeled_slider_row(
                             ui,
-                            "Camera Height Offset",
-                            egui::Slider::new(&mut bp.camera_height_offset, 0.0..=5.0),
+                            height_label,
+                            egui::Slider::new(&mut bp.camera_height_offset, 0.0..=height_max),
                         );
 
                         // Collider
@@ -934,13 +1030,30 @@ impl SettingsPanel {
                                 .range(1.0..=200.0),
                         );
 
-                        // Delete button (only if more than one player class exists)
-                        if bp_count > 1 {
-                            ui.add_space(4.0);
-                            if crate::panels::helpers::danger_button(ui, "Delete Player Class") {
-                                remove_index = Some(i);
+                        ui.add_space(4.0);
+                        // Reorder + duplicate row
+                        ui.horizontal(|ui| {
+                            if i > 0 && ui.small_button("↑").clicked() {
+                                swap_with_prev = Some(i);
                             }
-                        }
+                            if i + 1 < bp_count && ui.small_button("↓").clicked() {
+                                swap_with_next = Some(i);
+                            }
+                            if ui.small_button("Duplicate").clicked() {
+                                duplicate_index = Some(i);
+                            }
+                            // Delete button (only if more than one player class exists)
+                            if bp_count > 1 {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if crate::panels::helpers::danger_button(ui, "Delete") {
+                                            remove_index = Some(i);
+                                        }
+                                    },
+                                );
+                            }
+                        });
                     });
                 }
 
@@ -960,6 +1073,34 @@ impl SettingsPanel {
                     }
                 }
 
+                // Process reorder operations
+                if let Some(i) = swap_with_prev {
+                    self.game_mode.player_classes.swap(i, i - 1);
+                    let def = &mut self.game_mode.default_player_class;
+                    if *def == i {
+                        *def = i - 1;
+                    } else if *def == i - 1 {
+                        *def = i;
+                    }
+                }
+                if let Some(i) = swap_with_next {
+                    self.game_mode.player_classes.swap(i, i + 1);
+                    let def = &mut self.game_mode.default_player_class;
+                    if *def == i {
+                        *def = i + 1;
+                    } else if *def == i + 1 {
+                        *def = i;
+                    }
+                }
+                if let Some(i) = duplicate_index {
+                    let mut cloned = self.game_mode.player_classes[i].clone();
+                    cloned.name = format!("{} (Copy)", cloned.name);
+                    self.game_mode.player_classes.insert(i + 1, cloned);
+                    if self.game_mode.default_player_class > i {
+                        self.game_mode.default_player_class += 1;
+                    }
+                }
+
                 // Detect renames and warn about orphaned SpawnPoints.
                 for (i, old_name) in old_names.iter().enumerate() {
                     if i < self.game_mode.player_classes.len()
@@ -972,14 +1113,39 @@ impl SettingsPanel {
                     }
                 }
 
-                // Add button
+                // Add Player Class — preset picker popup
                 ui.add_space(4.0);
-                if ui::ghost_button(ui, "+ Add Player Class").clicked() {
-                    let new_name = format!("Player {}", self.game_mode.player_classes.len() + 1);
-                    self.game_mode.player_classes.push(PlayerClass {
-                        name: new_name,
-                        ..Default::default()
+                let add_btn = ui::ghost_button(ui, "+ Add Player Class");
+                let popup_id = ui.make_persistent_id("settings_add_player_class_popup");
+                if add_btn.clicked() {
+                    egui::Popup::open_id(ui.ctx(), popup_id);
+                }
+                if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                    let area = egui::Area::new(popup_id)
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(add_btn.rect.left_bottom() + egui::vec2(0.0, 4.0));
+                    let resp = area.show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(180.0);
+                            ui.label(egui::RichText::new("Choose Preset").strong());
+                            ui.separator();
+                            for preset in PlayerClassPreset::ALL {
+                                if ui.button(preset.label()).clicked() {
+                                    let new_name = format!(
+                                        "Player {}",
+                                        self.game_mode.player_classes.len() + 1
+                                    );
+                                    self.game_mode.player_classes.push(preset.build(new_name));
+                                    egui::Popup::close_id(ui.ctx(), popup_id);
+                                }
+                            }
+                        });
                     });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        || resp.response.clicked_elsewhere()
+                    {
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                    }
                 }
 
                 ui.add_space(6.0);
@@ -1064,11 +1230,8 @@ impl SettingsPanel {
                 ui::divider(ui);
                 ui.horizontal(|ui| {
                     let resp = ui::ghost_button(ui, "Reset");
-                    let resp = ui::tooltip_with_shortcut(
-                        resp,
-                        "Reset Game Mode settings to defaults",
-                        "",
-                    );
+                    let resp =
+                        ui::tooltip_with_shortcut(resp, "Reset Game Mode settings to defaults", "");
                     if resp.clicked() {
                         self.reset_game_mode();
                     }
@@ -1080,6 +1243,247 @@ impl SettingsPanel {
     fn reset_game_mode(&mut self) {
         self.game_mode = GameModeConfig::default();
     }
+
+    // ── Input Bindings ───────────────────────────────────────────────
+
+    /// Look up an action's bindings by name from the snapshot input map.
+    fn action_bindings(&self, name: &str) -> Vec<ActionBinding> {
+        self.snapshot_input_map
+            .iter_action_bindings()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_vec())
+            .unwrap_or_default()
+    }
+
+    /// Look up an axis's bindings by name from the snapshot input map.
+    fn axis_bindings(&self, name: &str) -> Vec<AxisBinding> {
+        self.snapshot_input_map
+            .iter_axis_bindings()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_vec())
+            .unwrap_or_default()
+    }
+
+    fn input_bindings_section(&mut self, ui: &mut egui::Ui) {
+        let filter = self.search_filter.clone();
+        if !any_match(
+            &filter,
+            "Input Bindings",
+            &["Input Bindings", "Actions", "Axes"],
+        ) {
+            return;
+        }
+
+        ui::persisted_collapsing(
+            ui,
+            "settings_section_input_bindings",
+            "Input Bindings",
+            Some("⌨"),
+            false,
+            |ui| {
+                // Handle remap: while waiting for a key, capture any egui key event.
+                if self.remapping_target.is_some() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.remapping_target = None;
+                    } else {
+                        let pressed_key = ui.input(|i| {
+                            i.events.iter().find_map(|e| match e {
+                                egui::Event::Key {
+                                    key, pressed: true, ..
+                                } => Some(*key),
+                                _ => None,
+                            })
+                        });
+                        if let Some(key_code) = pressed_key.and_then(egui_key_to_forge_keycode) {
+                            if let Some(RemapTarget::Action { name, index }) =
+                                self.remapping_target.take()
+                            {
+                                let mut bindings = self.action_bindings(&name);
+                                if index < bindings.len() {
+                                    bindings[index] = ActionBinding::Key(key_code);
+                                    self.snapshot_input_map.set_action_bindings(&name, bindings);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ui.label(
+                    egui::RichText::new("Click a binding to remap. Press Escape to cancel.")
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(4.0);
+
+                // ── Actions ──────────────────────────────────────────
+                ui::section_header(ui, "Actions", None);
+                let action_names: Vec<String> = self
+                    .snapshot_input_map
+                    .action_names_sorted()
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                for name in action_names {
+                    let bindings = self.action_bindings(&name);
+
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [120.0, 18.0],
+                            egui::Label::new(egui::RichText::new(&name).strong()),
+                        );
+                        let mut remove_idx: Option<usize> = None;
+                        for (idx, binding) in bindings.iter().enumerate() {
+                            let is_remapping = self.remapping_target
+                                == Some(RemapTarget::Action {
+                                    name: name.clone(),
+                                    index: idx,
+                                });
+                            let btn_label = if is_remapping {
+                                "[ press key... ]".to_string()
+                            } else {
+                                format_action_binding(binding)
+                            };
+                            if ui.small_button(&btn_label).clicked() && !is_remapping {
+                                self.remapping_target = Some(RemapTarget::Action {
+                                    name: name.clone(),
+                                    index: idx,
+                                });
+                            }
+                            if ui.small_button("✕").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        }
+                        if let Some(idx) = remove_idx {
+                            self.snapshot_input_map.remove_action_binding(&name, idx);
+                        }
+                    });
+                }
+
+                ui.add_space(4.0);
+
+                // ── Axes ─────────────────────────────────────────────
+                ui::section_header(ui, "Axes", None);
+                let axis_names: Vec<String> = self
+                    .snapshot_input_map
+                    .axis_names_sorted()
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                for name in axis_names {
+                    let bindings = self.axis_bindings(&name);
+
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [120.0, 18.0],
+                            egui::Label::new(egui::RichText::new(&name).strong()),
+                        );
+                        let mut remove_idx: Option<usize> = None;
+                        for (idx, binding) in bindings.iter().enumerate() {
+                            ui.label(format_axis_binding(binding));
+                            if ui.small_button("✕").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        }
+                        if let Some(idx) = remove_idx {
+                            self.snapshot_input_map.remove_axis_binding(&name, idx);
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui::divider(ui);
+                ui.horizontal(|ui| {
+                    if ui::ghost_button(ui, "Reset to Defaults").clicked() {
+                        self.snapshot_input_map = forge_input::default_player_bindings();
+                        self.remapping_target = None;
+                    }
+                });
+            },
+        );
+    }
+}
+
+// ── Input binding display helpers ────────────────────────────────────────────
+
+fn format_action_binding(b: &ActionBinding) -> String {
+    match b {
+        ActionBinding::Key(k) => format!("{k:?}"),
+        ActionBinding::Mouse(m) => format!("Mouse {m:?}"),
+        ActionBinding::Gamepad(g) => format!("Gamepad {g:?}"),
+    }
+}
+
+fn format_axis_binding(b: &AxisBinding) -> String {
+    match b {
+        AxisBinding::Keys { negative, positive } => format!("{negative:?} / {positive:?}"),
+        AxisBinding::GamepadAxis(a) => format!("Gamepad {a:?}"),
+    }
+}
+
+/// Convert a subset of egui keys to forge_input::KeyCode for remapping.
+fn egui_key_to_forge_keycode(key: egui::Key) -> Option<forge_input::KeyCode> {
+    use egui::Key as K;
+    use forge_input::KeyCode as FC;
+    Some(match key {
+        K::A => FC::A,
+        K::B => FC::B,
+        K::C => FC::C,
+        K::D => FC::D,
+        K::E => FC::E,
+        K::F => FC::F,
+        K::G => FC::G,
+        K::H => FC::H,
+        K::I => FC::I,
+        K::J => FC::J,
+        K::K => FC::K,
+        K::L => FC::L,
+        K::M => FC::M,
+        K::N => FC::N,
+        K::O => FC::O,
+        K::P => FC::P,
+        K::Q => FC::Q,
+        K::R => FC::R,
+        K::S => FC::S,
+        K::T => FC::T,
+        K::U => FC::U,
+        K::V => FC::V,
+        K::W => FC::W,
+        K::X => FC::X,
+        K::Y => FC::Y,
+        K::Z => FC::Z,
+        K::Space => FC::Space,
+        K::Enter => FC::Enter,
+        K::Tab => FC::Tab,
+        K::Backspace => FC::Backspace,
+        K::Escape => return None, // Escape cancels remap, not a valid bind target
+        K::F1 => FC::F1,
+        K::F2 => FC::F2,
+        K::F3 => FC::F3,
+        K::F4 => FC::F4,
+        K::F5 => FC::F5,
+        K::F6 => FC::F6,
+        K::F7 => FC::F7,
+        K::F8 => FC::F8,
+        K::F9 => FC::F9,
+        K::F10 => FC::F10,
+        K::F11 => FC::F11,
+        K::F12 => FC::F12,
+        K::ArrowLeft => FC::Left,
+        K::ArrowRight => FC::Right,
+        K::ArrowUp => FC::Up,
+        K::ArrowDown => FC::Down,
+        K::Num0 => FC::Key0,
+        K::Num1 => FC::Key1,
+        K::Num2 => FC::Key2,
+        K::Num3 => FC::Key3,
+        K::Num4 => FC::Key4,
+        K::Num5 => FC::Key5,
+        K::Num6 => FC::Key6,
+        K::Num7 => FC::Key7,
+        K::Num8 => FC::Key8,
+        K::Num9 => FC::Key9,
+        _ => return None,
+    })
 }
 
 // ── Searchable label catalogs — keep in sync with the UI below. ────────────
@@ -1123,27 +1527,54 @@ const ENVIRONMENT_LABELS: &[&str] = &[
 
 const GAME_MODE_LABELS: &[&str] = &[
     "Player Classes",
+    "Eye Height",
+    "Camera Mode",
+    "Top Down",
     "Default Player",
     "Spawn Behavior",
     "Gravity",
     "Lock Cursor on Play",
     "Show Crosshair",
     "World",
+    "Input Bindings",
+    "Actions",
+    "Axes",
 ];
 
 /// Paired variants for converting between `DebugViewMode` and `RendererDebugView`.
 /// Defining the mapping in one place eliminates two mirror-image match functions.
 const DEBUG_VIEW_PAIRS: &[(DebugViewMode, RendererDebugView)] = &[
     (DebugViewMode::None, RendererDebugView::None),
-    (DebugViewMode::GBufferAlbedo, RendererDebugView::GBufferAlbedo),
-    (DebugViewMode::GBufferNormal, RendererDebugView::GBufferNormal),
-    (DebugViewMode::GBufferMaterial, RendererDebugView::GBufferMaterial),
-    (DebugViewMode::MotionVectors, RendererDebugView::MotionVectors),
+    (
+        DebugViewMode::GBufferAlbedo,
+        RendererDebugView::GBufferAlbedo,
+    ),
+    (
+        DebugViewMode::GBufferNormal,
+        RendererDebugView::GBufferNormal,
+    ),
+    (
+        DebugViewMode::GBufferMaterial,
+        RendererDebugView::GBufferMaterial,
+    ),
+    (
+        DebugViewMode::MotionVectors,
+        RendererDebugView::MotionVectors,
+    ),
     (DebugViewMode::SdfCoverage, RendererDebugView::SdfCoverage),
-    (DebugViewMode::TerrainDistance, RendererDebugView::TerrainDistance),
+    (
+        DebugViewMode::TerrainDistance,
+        RendererDebugView::TerrainDistance,
+    ),
     (DebugViewMode::SurfaceCache, RendererDebugView::SurfaceCache),
-    (DebugViewMode::RadianceCache, RendererDebugView::RadianceCache),
-    (DebugViewMode::ReflectionConfidence, RendererDebugView::ReflectionConfidence),
+    (
+        DebugViewMode::RadianceCache,
+        RendererDebugView::RadianceCache,
+    ),
+    (
+        DebugViewMode::ReflectionConfidence,
+        RendererDebugView::ReflectionConfidence,
+    ),
     (DebugViewMode::TraceSource, RendererDebugView::TraceSource),
 ];
 

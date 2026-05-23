@@ -38,12 +38,12 @@ impl EntityName {
 }
 
 /// Parent component for hierarchy.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Parent(pub Entity);
 impl Component for Parent {}
 
 /// Children component for hierarchy.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Children(pub Vec<Entity>);
 impl Component for Children {}
 
@@ -105,6 +105,22 @@ pub struct SceneSpawner {
 }
 
 impl SceneSpawner {
+    fn build_saved_descriptor_tree(
+        world: &World,
+        entity: Entity,
+        descriptors: &mut HashMap<Entity, crate::EntityDescriptor>,
+    ) -> Option<crate::EntityDescriptor> {
+        let mut desc = descriptors.remove(&entity)?;
+        if let Some(children) = world.get::<Children>(entity) {
+            desc.children = children
+                .0
+                .iter()
+                .filter_map(|child| Self::build_saved_descriptor_tree(world, *child, descriptors))
+                .collect();
+        }
+        Some(desc)
+    }
+
     /// Creates a new SceneSpawner with all built-in component types registered.
     pub fn new() -> Self {
         let mut s = Self {
@@ -119,6 +135,17 @@ impl SceneSpawner {
         s.register::<forge_physics::CharacterController>("CharacterController");
         s.register::<forge_physics::SpawnPoint>("SpawnPoint");
         s.register::<forge_physics::GameModeConfig>("GameModeConfig");
+        s.register::<forge_gameplay::Health>("Health");
+        s.register::<forge_gameplay::Attack>("Attack");
+        s.register::<forge_gameplay::Faction>("Faction");
+        s.register::<forge_gameplay::Selectable>("Selectable");
+        s.register::<forge_gameplay::Selected>("Selected");
+        s.register::<forge_gameplay::CommandQueue>("CommandQueue");
+        s.register::<forge_gameplay::ResourceWallet>("ResourceWallet");
+        s.register::<forge_gameplay::ResourceNode>("ResourceNode");
+        s.register::<forge_gameplay::Producer>("Producer");
+        s.register::<forge_gameplay::Interactable>("Interactable");
+        s.register::<forge_gameplay::Interactor>("Interactor");
         s.register::<forge_renderer::Camera>("Camera");
         s.register::<forge_renderer::MeshRenderer>("MeshRenderer");
         s.register::<forge_renderer::DirectionalLight>("DirectionalLight");
@@ -192,25 +219,11 @@ impl SceneSpawner {
             }
         }
 
-        // Extract child descriptors first, then attach to parents.
-        for &(entity, _) in &named {
-            if let Some(children) = world.get::<Children>(entity) {
-                let child_descs: Vec<crate::EntityDescriptor> = children
-                    .0
-                    .iter()
-                    .filter_map(|c| descriptors.remove(c))
-                    .collect();
-                if let Some(parent_desc) = descriptors.get_mut(&entity) {
-                    parent_desc.children = child_descs;
-                }
-            }
-        }
-
         // Remaining descriptors are roots (not children of any entity).
         let entities: Vec<crate::EntityDescriptor> = named
             .iter()
             .filter(|(e, _)| !child_set.contains(e))
-            .filter_map(|(e, _)| descriptors.remove(e))
+            .filter_map(|(e, _)| Self::build_saved_descriptor_tree(world, *e, &mut descriptors))
             .collect();
 
         Ok(crate::Scene { entities })
@@ -261,6 +274,7 @@ mod tests {
     use super::*;
     use crate::{ComponentDescriptor, EntityDescriptor, Scene};
     use forge_ecs::QueryState;
+    use forge_gameplay::Health;
     use forge_math::{Transform, Vec3};
     use forge_physics::{
         CameraMode as PhysicsCameraMode, CharacterController, Collider, ColliderShape,
@@ -398,6 +412,30 @@ mod tests {
         assert_eq!(roots.len(), 1);
         // Transform should still be present despite the unknown component.
         assert!(world.has::<Transform>(roots[0]));
+    }
+
+    #[test]
+    fn spawn_registered_gameplay_component() {
+        let scene = Scene::with_entities(vec![
+            EntityDescriptor::new("Enemy").with_component(
+                ComponentDescriptor::from_ron_str(
+                    "Health",
+                    r#"(
+                        current: 25.0,
+                        max: 100.0,
+                    )"#,
+                )
+                .unwrap(),
+            ),
+        ]);
+
+        let spawner = SceneSpawner::new();
+        let mut world = World::new();
+        let roots = spawner.spawn_scene(&mut world, &scene).unwrap();
+
+        let health = world.get::<Health>(roots[0]).unwrap();
+        assert_eq!(health.current, 25.0);
+        assert_eq!(health.max, 100.0);
     }
 
     #[test]
@@ -547,5 +585,33 @@ mod tests {
         let bp = config.default_player_class_config();
         assert_eq!(bp.camera_mode, PhysicsCameraMode::ThirdPerson);
         assert_eq!(bp.move_speed, 8.0);
+    }
+
+    #[test]
+    fn save_world_preserves_nested_children() {
+        let spawner = SceneSpawner::new();
+        let mut world = World::new();
+
+        let root = world.spawn(EntityName("Root".to_string()));
+        world.insert(root, Transform::default());
+
+        let child = world.spawn(EntityName("Child".to_string()));
+        world.insert(child, Transform::default());
+        world.insert(child, Parent(root));
+
+        let grandchild = world.spawn(EntityName("Grandchild".to_string()));
+        world.insert(grandchild, Transform::default());
+        world.insert(grandchild, Parent(child));
+
+        world.insert(root, Children(vec![child]));
+        world.insert(child, Children(vec![grandchild]));
+
+        let scene = spawner.save_world(&world).unwrap();
+        assert_eq!(scene.entities.len(), 1);
+        assert_eq!(scene.entities[0].name, "Root");
+        assert_eq!(scene.entities[0].children.len(), 1);
+        assert_eq!(scene.entities[0].children[0].name, "Child");
+        assert_eq!(scene.entities[0].children[0].children.len(), 1);
+        assert_eq!(scene.entities[0].children[0].children[0].name, "Grandchild");
     }
 }

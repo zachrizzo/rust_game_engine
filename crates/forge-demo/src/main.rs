@@ -19,22 +19,22 @@
 //!   Escape       Quit
 
 use forge_app::{App, AppExit};
-#[allow(unused_imports)]
-use forge_window::WindowMode;
 use forge_audio::AudioPlugin;
 use forge_ecs::{QueryState, World, stage_label};
 use forge_input::{InputMap, InputState, KeyCode, default_player_bindings};
 use forge_math::Transform;
 use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, PhysicsActive, PhysicsPlugin,
-    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, physics_update_system,
-    character_controller_system, ground_detection_system, spawn_player_entity,
+    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, character_controller_system,
+    ground_detection_system, physics_update_system, spawn_player_entity,
 };
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
     Projection, RenderPlugin, game_camera_system,
 };
-use forge_window::{WinitRunner, WindowDescriptor};
+#[allow(unused_imports)]
+use forge_window::WindowMode;
+use forge_window::{WindowDescriptor, WinitRunner};
 use glam::{Quat, Vec3};
 use tracing::info;
 
@@ -123,19 +123,22 @@ fn sync_game_camera_state(world: &mut World) {
         let mut q = QueryState::<(&CharacterController, &Transform)>::new(world);
         let mut result: Option<GameCameraState> = None;
         q.for_each(world, |(cc, t)| {
-            result = Some(GameCameraState {
+            let mut cam_state = GameCameraState {
                 active: true,
-                mode: match cc.camera_mode {
-                    CameraMode::FirstPerson => GameCameraMode::FirstPerson,
-                    CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
-                },
+                mode: cc.camera_mode.into(),
                 player_position: t.translation,
                 yaw: cc.yaw,
                 pitch: cc.pitch,
                 eye_height: cc.eye_height,
                 distance: cc.camera_distance,
                 height_offset: cc.camera_height_offset,
-            });
+                ..GameCameraState::default()
+            };
+            if cam_state.mode == GameCameraMode::TopDown {
+                cam_state.top_down.pivot = t.translation;
+                cam_state.top_down.height = cc.camera_height_offset.max(1.0);
+            }
+            result = Some(cam_state);
         });
         result
     };
@@ -159,106 +162,82 @@ fn exit_on_escape(world: &mut World) {
 // ── World setup ───────────────────────────────────────────────────────────────
 
 fn setup_world(world: &mut World) {
-    // ── Ground plane ─────────────────────────────────────────────────────────
-    world.spawn((
-        Transform {
-            translation: Vec3::new(0.0, -0.5, 0.0),
-            rotation: Quat::IDENTITY,
-            scale: Vec3::new(200.0, 1.0, 200.0),
-        },
-        MeshRenderer::new("cube"),
-        RigidBody {
-            body_type: RigidBodyType::Fixed,
-            ..Default::default()
-        },
-        Collider {
-            shape: ColliderShape::Box {
-                half_extents: Vec3::new(100.0, 0.5, 100.0),
+    let spawn_static_box = |world: &mut World, center: Vec3, size: Vec3| {
+        world.spawn((
+            Transform {
+                translation: center,
+                rotation: Quat::IDENTITY,
+                scale: size,
             },
-            ..Default::default()
-        },
-    ));
+            MeshRenderer::new("cube"),
+            RigidBody {
+                body_type: RigidBodyType::Fixed,
+                ..Default::default()
+            },
+            Collider {
+                shape: ColliderShape::Box {
+                    half_extents: size * 0.5,
+                },
+                ..Default::default()
+            },
+        ));
+    };
+
+    // ── Ground plane ─────────────────────────────────────────────────────────
+    spawn_static_box(
+        world,
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(200.0, 1.0, 200.0),
+    );
 
     // ── Houses / Buildings ────────────────────────────────────────────────────
     // Each house = walls (cube) + roof (cylinder as tower or cone shape)
     let house_positions: &[(f32, f32, f32, f32)] = &[
         // (x, z, width, depth)
         (-20.0, -20.0, 6.0, 5.0),
-        (20.0,  -20.0, 8.0, 6.0),
-        (-20.0,  20.0, 5.0, 7.0),
-        (20.0,   20.0, 7.0, 5.0),
-        (0.0,   -30.0, 9.0, 6.0),
-        (-35.0,   0.0, 6.0, 8.0),
-        (35.0,    0.0, 7.0, 6.0),
+        (20.0, -20.0, 8.0, 6.0),
+        (-20.0, 20.0, 5.0, 7.0),
+        (20.0, 20.0, 7.0, 5.0),
+        (0.0, -30.0, 9.0, 6.0),
+        (-35.0, 0.0, 6.0, 8.0),
+        (35.0, 0.0, 7.0, 6.0),
     ];
 
+    let wall_h = 3.0f32;
+    let roof_thick = 0.4f32;
     for &(hx, hz, hw, hd) in house_positions {
-        let wall_h = 3.0f32;
-        let hx = hx;
-        let hz = hz;
         // Main body
-        world.spawn((
-            Transform {
-                translation: Vec3::new(hx, wall_h * 0.5, hz),
-                rotation: Quat::IDENTITY,
-                scale: Vec3::new(hw, wall_h, hd),
-            },
-            MeshRenderer::new("cube"),
-            RigidBody { body_type: RigidBodyType::Fixed, ..Default::default() },
-            Collider {
-                shape: ColliderShape::Box {
-                    half_extents: Vec3::new(hw * 0.5, wall_h * 0.5, hd * 0.5),
-                },
-                ..Default::default()
-            },
-        ));
+        spawn_static_box(
+            world,
+            Vec3::new(hx, wall_h * 0.5, hz),
+            Vec3::new(hw, wall_h, hd),
+        );
         // Roof (flat slab slightly wider than walls)
-        let roof_thick = 0.4f32;
-        world.spawn((
-            Transform {
-                translation: Vec3::new(hx, wall_h + roof_thick * 0.5, hz),
-                rotation: Quat::IDENTITY,
-                scale: Vec3::new(hw + 0.8, roof_thick, hd + 0.8),
-            },
-            MeshRenderer::new("cube"),
-            RigidBody { body_type: RigidBodyType::Fixed, ..Default::default() },
-            Collider {
-                shape: ColliderShape::Box {
-                    half_extents: Vec3::new((hw + 0.8) * 0.5, roof_thick * 0.5, (hd + 0.8) * 0.5),
-                },
-                ..Default::default()
-            },
-        ));
+        spawn_static_box(
+            world,
+            Vec3::new(hx, wall_h + roof_thick * 0.5, hz),
+            Vec3::new(hw + 0.8, roof_thick, hd + 0.8),
+        );
         // Chimney
-        world.spawn((
-            Transform {
-                translation: Vec3::new(hx + hw * 0.25, wall_h + 1.0, hz + hd * 0.2),
-                rotation: Quat::IDENTITY,
-                scale: Vec3::new(0.6, 2.0, 0.6),
-            },
-            MeshRenderer::new("cube"),
-            RigidBody { body_type: RigidBodyType::Fixed, ..Default::default() },
-            Collider {
-                shape: ColliderShape::Box {
-                    half_extents: Vec3::new(0.3, 1.0, 0.3),
-                },
-                ..Default::default()
-            },
-        ));
+        spawn_static_box(
+            world,
+            Vec3::new(hx + hw * 0.25, wall_h + 1.0, hz + hd * 0.2),
+            Vec3::new(0.6, 2.0, 0.6),
+        );
     }
 
     // ── Decorative trees (cylinder trunk + sphere canopy) ─────────────────────
     let tree_positions = [
         Vec3::new(-12.0, 0.0, -8.0),
-        Vec3::new(12.0,  0.0, -8.0),
-        Vec3::new(-8.0,  0.0, 15.0),
-        Vec3::new(8.0,   0.0, 15.0),
+        Vec3::new(12.0, 0.0, -8.0),
+        Vec3::new(-8.0, 0.0, 15.0),
+        Vec3::new(8.0, 0.0, 15.0),
         Vec3::new(-28.0, 0.0, 5.0),
-        Vec3::new(28.0,  0.0, 5.0),
-        Vec3::new(-5.0,  0.0, -35.0),
-        Vec3::new(5.0,   0.0, -35.0),
+        Vec3::new(28.0, 0.0, 5.0),
+        Vec3::new(-5.0, 0.0, -35.0),
+        Vec3::new(5.0, 0.0, -35.0),
     ];
-    for pos in &tree_positions {
+    for pos in tree_positions {
         // Trunk
         world.spawn((
             Transform {

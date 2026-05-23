@@ -1,6 +1,6 @@
 //! GPU-side mesh storage and upload.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use wgpu::util::DeviceExt;
@@ -111,27 +111,21 @@ pub fn mesh_upload_system(world: &mut World) {
     }
 
     // Check which ones are already uploaded.
-    let already_uploaded: Vec<String> = {
-        match world.resource::<GpuMeshStorage>() {
-            Some(storage) => storage.meshes.keys().cloned().collect(),
-            None => return,
-        }
+    let Some(storage) = world.resource::<GpuMeshStorage>() else {
+        return;
     };
+    let already_uploaded: HashSet<String> = storage.meshes.keys().cloned().collect();
 
-    let gpu_ctx = match world.resource::<GpuContext>() {
-        Some(ctx) => ctx,
-        None => return,
+    let Some(gpu_ctx) = world.resource::<GpuContext>() else {
+        return;
     };
     let device = &gpu_ctx.device;
 
     let mut new_meshes: Vec<(String, GpuMesh, Mesh)> = Vec::new();
+    let mut queued: HashSet<&str> = HashSet::new();
 
     for name in &needed {
-        if already_uploaded.contains(name) {
-            continue;
-        }
-        // Check if we already queued it this frame.
-        if new_meshes.iter().any(|(n, _, _)| n == name) {
+        if already_uploaded.contains(name) || !queued.insert(name.as_str()) {
             continue;
         }
 

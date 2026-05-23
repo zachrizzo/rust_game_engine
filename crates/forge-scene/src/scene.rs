@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// A scene containing a hierarchy of entities.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default)]
     pub entities: Vec<EntityDescriptor>,
 }
 
@@ -32,7 +33,9 @@ impl Default for Scene {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntityDescriptor {
     pub name: String,
+    #[serde(default)]
     pub components: Vec<ComponentDescriptor>,
+    #[serde(default)]
     pub children: Vec<EntityDescriptor>,
 }
 
@@ -70,7 +73,7 @@ pub struct ComponentDescriptor {
     pub data: ron::Value,
     /// Raw RON text for the data field. Populated by the custom loader
     /// to preserve enum variant names that ron::Value loses.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_ron: Option<String>,
 }
 
@@ -101,8 +104,7 @@ impl ComponentDescriptor {
         type_name: impl Into<String>,
         component: &T,
     ) -> Option<Self> {
-        let raw_ron =
-            ron::ser::to_string_pretty(component, crate::ron_pretty_config()).ok()?;
+        let raw_ron = ron::ser::to_string_pretty(component, crate::ron_pretty_config()).ok()?;
         let data: ron::Value = ron::from_str(&raw_ron).ok()?;
         Some(Self {
             type_name: type_name.into(),
@@ -120,8 +122,24 @@ impl ComponentDescriptor {
     /// 3. Fall back to `into_rust()` for simple scalar types.
     pub fn deserialize_as<T: serde::de::DeserializeOwned>(&self) -> Result<T, ron::Error> {
         if let Some(ref raw) = self.raw_ron {
-            if let Ok(val) = ron::from_str(raw) {
-                return Ok(val);
+            match ron::from_str::<ron::Value>(raw) {
+                Ok(parsed) if parsed == self.data => {
+                    if let Ok(val) = ron::from_str(raw) {
+                        return Ok(val);
+                    }
+                }
+                Ok(_) => {
+                    tracing::warn!(
+                        component = %self.type_name,
+                        "Ignoring stale raw_ron because it no longer matches component data"
+                    );
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        component = %self.type_name,
+                        "Ignoring invalid raw_ron while deserializing component"
+                    );
+                }
             }
         }
 
@@ -150,5 +168,41 @@ mod tests {
         assert_eq!(scene.entities[0].components.len(), 1);
         assert_eq!(scene.entities[0].children.len(), 1);
         assert_eq!(scene.entities[0].children[0].name, "Weapon");
+    }
+
+    #[test]
+    fn stale_raw_ron_does_not_override_data() {
+        let data = ron::from_str(
+            r#"(
+                projection: Orthographic(
+                    left: -1.0,
+                    right: 1.0,
+                    bottom: -1.0,
+                    top: 1.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                is_active: true,
+                clear_color: (0.1, 0.1, 0.1, 1.0),
+            )"#,
+        )
+        .unwrap();
+        let stale_raw = r#"(
+            projection: Perspective(fov: 0.7854, near: 0.1, far: 1000.0),
+            is_active: true,
+            clear_color: (0.1, 0.1, 0.1, 1.0),
+        )"#;
+        let component = ComponentDescriptor {
+            type_name: "Camera".to_string(),
+            data,
+            raw_ron: Some(stale_raw.to_string()),
+        };
+
+        assert!(
+            component
+                .deserialize_as::<forge_renderer::Camera>()
+                .is_err(),
+            "stale raw_ron should not silently win over edited data"
+        );
     }
 }

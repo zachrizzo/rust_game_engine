@@ -6,14 +6,14 @@
 //! experience including a live PBR sphere preview, tabbed property editing, and
 //! an AI material generator backed by keyword-to-PBR mapping.
 
+use super::{
+    color32_from_rgb, file_browse_row, mat_checkbox_row, mat_drag_row, mat_slider_row,
+    preset_button_row, rgb_channel_drag, section_header, slider_with_hints,
+};
 use crate::panels::content_drawer::MaterialEditEntry;
 use crate::theme::{
     ACCENT, ACCENT_ACTIVE, BG_CARD, CHANNEL_B, CHANNEL_G, CHANNEL_R, CORNER_RADIUS, TEXT_DISABLED,
     TEXT_PRIMARY, TEXT_SECONDARY,
-};
-use super::{
-    color32_from_rgb, file_browse_row, mat_checkbox_row, mat_drag_row, mat_slider_row,
-    preset_button_row, rgb_channel_drag, section_header, slider_with_hints,
 };
 
 // ---------------------------------------------------------------------------
@@ -306,18 +306,10 @@ fn generate_material_from_prompt(prompt: &str) -> MaterialProperties {
         props.roughness = (props.roughness + 0.3).min(1.0);
     }
     if prompt_lower.contains("dark") {
-        props.color = [
-            props.color[0] * 0.4,
-            props.color[1] * 0.4,
-            props.color[2] * 0.4,
-        ];
+        props.color = props.color.map(|c| c * 0.4);
     }
     if prompt_lower.contains("light") || prompt_lower.contains("pale") {
-        props.color = [
-            (props.color[0] + 0.4).min(1.0),
-            (props.color[1] + 0.4).min(1.0),
-            (props.color[2] + 0.4).min(1.0),
-        ];
+        props.color = props.color.map(|c| (c + 0.4).min(1.0));
     }
     if prompt_lower.contains("metallic") || prompt_lower.contains("metal") {
         props.metallic = (props.metallic + 0.5).min(1.0);
@@ -375,29 +367,12 @@ fn draw_material_preview(
         let spec_power = (1.0 - roughness) * 64.0 + 2.0;
         let spec = ndotl.powf(spec_power) * (1.0 - roughness) * 0.8;
 
-        // Metallic affects specular color:
-        //   metallic = specular is tinted by base color
-        //   non-metallic = specular is white
-        let spec_r = if metallic > 0.5 {
-            color[0] * spec
-        } else {
-            spec
-        };
-        let spec_g = if metallic > 0.5 {
-            color[1] * spec
-        } else {
-            spec
-        };
-        let spec_b = if metallic > 0.5 {
-            color[2] * spec
-        } else {
-            spec
-        };
-
+        // Metallic specular is tinted by base color; non-metallic is white.
+        let spec_tint = if metallic > 0.5 { color } else { [1.0; 3] };
         let diffuse = ndotl * 0.7 + 0.3; // ambient floor
-        let final_r = (color[0] * diffuse + spec_r).min(1.0);
-        let final_g = (color[1] * diffuse + spec_g).min(1.0);
-        let final_b = (color[2] * diffuse + spec_b).min(1.0);
+        let final_r = (color[0] * diffuse + spec_tint[0] * spec).min(1.0);
+        let final_g = (color[1] * diffuse + spec_tint[1] * spec).min(1.0);
+        let final_b = (color[2] * diffuse + spec_tint[2] * spec).min(1.0);
 
         let c = egui::Color32::from_rgb(
             (final_r * 255.0) as u8,
@@ -488,14 +463,13 @@ pub fn material_editor_ui(
                         .size(11.0)
                         .color(TEXT_SECONDARY),
                 );
-                let name_resp = ui.add(
-                    egui::TextEdit::singleline(&mut entry.name)
-                        .desired_width(180.0)
-                        .font(egui::FontId::proportional(13.0)),
-                );
-                if name_resp.changed() {
-                    changed = true;
-                }
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut entry.name)
+                            .desired_width(180.0)
+                            .font(egui::FontId::proportional(13.0)),
+                    )
+                    .changed();
 
                 ui.add_space(8.0);
 
@@ -552,7 +526,6 @@ pub fn material_editor_ui(
                 ui.vertical(|ui| {
                     ui.add_space(8.0);
                     let base_col = color32_from_rgb(entry.color);
-                    let [cr, cg, cb, _] = base_col.to_array();
                     ui.label(
                         egui::RichText::new(&entry.name)
                             .size(13.0)
@@ -569,11 +542,9 @@ pub fn material_editor_ui(
                             base_col,
                         );
                         ui.label(
-                            egui::RichText::new(format!(
-                                "#{:02X}{:02X}{:02X}", cr, cg, cb,
-                            ))
-                            .size(10.0)
-                            .color(TEXT_SECONDARY),
+                            egui::RichText::new(hex_string(entry.color))
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
                         );
                     });
                     ui.label(
@@ -702,31 +673,15 @@ fn properties_tab(ui: &mut egui::Ui, entry: &mut MaterialEditEntry) -> bool {
 
     // RGB sliders (Fix #3: extracted rgb_channel_drag)
     ui.horizontal(|ui| {
-        changed |= rgb_channel_drag(
-            ui,
-            "R:",
-            CHANNEL_R,
-            &mut entry.color[0],
-        );
-        changed |= rgb_channel_drag(
-            ui,
-            "G:",
-            CHANNEL_G,
-            &mut entry.color[1],
-        );
-        changed |= rgb_channel_drag(
-            ui,
-            "B:",
-            CHANNEL_B,
-            &mut entry.color[2],
-        );
+        changed |= rgb_channel_drag(ui, "R:", CHANNEL_R, &mut entry.color[0]);
+        changed |= rgb_channel_drag(ui, "G:", CHANNEL_G, &mut entry.color[1]);
+        changed |= rgb_channel_drag(ui, "B:", CHANNEL_B, &mut entry.color[2]);
     });
 
     // Hex color input
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Hex:").size(10.0).color(TEXT_SECONDARY));
-        let [r, g, b, _] = color32_from_rgb(entry.color).to_array();
-        let mut hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
+        let mut hex = hex_string(entry.color);
         let resp = ui.add(
             egui::TextEdit::singleline(&mut hex)
                 .desired_width(80.0)
@@ -1008,8 +963,14 @@ fn ai_generation_section(
 }
 
 // ---------------------------------------------------------------------------
-// Hex color parser
+// Hex color helpers
 // ---------------------------------------------------------------------------
+
+/// Format an RGB float color as `#RRGGBB`.
+fn hex_string(color: [f32; 3]) -> String {
+    let [r, g, b, _] = color32_from_rgb(color).to_array();
+    format!("#{:02X}{:02X}{:02X}", r, g, b)
+}
 
 /// Parse a hex color string like `#FF00AA` or `FF00AA` into `[f32; 3]`.
 fn parse_hex_color(hex: &str) -> Option<[f32; 3]> {

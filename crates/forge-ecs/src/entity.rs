@@ -2,8 +2,10 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// A unique identifier for an entity: packed u64 with high 32 bits as generation, low 32 as index.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Entity {
     bits: u64,
 }
@@ -119,11 +121,9 @@ impl Entities {
     /// Frees an entity, incrementing its generation.
     /// Returns `true` if the entity was alive and is now freed.
     pub fn free(&mut self, entity: Entity) -> bool {
-        let index = entity.index() as usize;
-        if index >= self.meta.len() {
+        let Some(meta) = self.meta.get_mut(entity.index() as usize) else {
             return false;
-        }
-        let meta = &mut self.meta[index];
+        };
         if !meta.alive || meta.generation != entity.generation() {
             return false;
         }
@@ -136,21 +136,20 @@ impl Entities {
 
     /// Returns whether the entity is currently alive with the correct generation.
     pub fn is_alive(&self, entity: Entity) -> bool {
-        let index = entity.index() as usize;
-        if index >= self.meta.len() {
-            return false;
-        }
-        let meta = &self.meta[index];
-        meta.alive && meta.generation == entity.generation()
+        self.live_meta(entity).is_some()
     }
 
     /// Gets the location for a live entity.
     pub fn get_location(&self, entity: Entity) -> Option<EntityLocation> {
-        if self.is_alive(entity) {
-            Some(self.meta[entity.index() as usize].location)
-        } else {
-            None
-        }
+        self.live_meta(entity).map(|meta| meta.location)
+    }
+
+    /// Returns the metadata for `entity` only if the slot is alive and the
+    /// generation matches. Used by the public `is_alive` / `get_location`
+    /// accessors to share the index/generation check.
+    fn live_meta(&self, entity: Entity) -> Option<&EntityMeta> {
+        let meta = self.meta.get(entity.index() as usize)?;
+        (meta.alive && meta.generation == entity.generation()).then_some(meta)
     }
 
     /// Sets the location for a live entity.

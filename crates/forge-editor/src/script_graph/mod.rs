@@ -8,6 +8,6 @@ pub mod converter;
 pub mod nodes;
 
 pub use nodes::{
-    Connection, MathOp, NodeKind, NodeKindTag, PinType, ScriptGraph, ScriptNode,
-    BOTTOM_PADDING, HEADER_HEIGHT, NODE_WIDTH, PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT,
+    BOTTOM_PADDING, Connection, HEADER_HEIGHT, MathOp, NODE_WIDTH, NodeKind, NodeKindTag,
+    PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT, PinType, ScriptGraph, ScriptNode,
 };

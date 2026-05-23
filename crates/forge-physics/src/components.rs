@@ -5,9 +5,10 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 /// The type of a rigid body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum RigidBodyType {
     /// Affected by forces and gravity.
+    #[default]
     Dynamic,
     /// Immovable, infinite mass.
     Fixed,
@@ -30,12 +31,6 @@ impl RigidBodyType {
                 rapier3d::prelude::RigidBodyBuilder::kinematic_velocity_based()
             }
         }
-    }
-}
-
-impl Default for RigidBodyType {
-    fn default() -> Self {
-        Self::Dynamic
     }
 }
 
@@ -77,9 +72,11 @@ impl ColliderShape {
     pub(crate) fn to_shared_shape(&self) -> rapier3d::prelude::SharedShape {
         match self {
             Self::Ball { radius } => rapier3d::prelude::SharedShape::ball(*radius),
-            Self::Box { half_extents } => {
-                rapier3d::prelude::SharedShape::cuboid(half_extents.x, half_extents.y, half_extents.z)
-            }
+            Self::Box { half_extents } => rapier3d::prelude::SharedShape::cuboid(
+                half_extents.x,
+                half_extents.y,
+                half_extents.z,
+            ),
             Self::Capsule {
                 half_height,
                 radius,
@@ -108,14 +105,17 @@ pub struct Collider {
 }
 
 impl Collider {
-    /// Build a Rapier `Collider` from this component's shape, friction,
-    /// restitution, and sensor settings.
-    pub(crate) fn to_rapier_collider(&self) -> rapier3d::geometry::Collider {
+    fn rapier_builder(&self) -> rapier3d::geometry::ColliderBuilder {
         rapier3d::prelude::ColliderBuilder::new(self.shape.to_shared_shape())
             .friction(self.friction)
             .restitution(self.restitution)
             .sensor(self.is_sensor)
-            .build()
+    }
+
+    /// Build a Rapier `Collider` with an explicit final mass.
+    pub(crate) fn to_rapier_collider_with_mass(&self, mass: f32) -> rapier3d::geometry::Collider {
+        let mass = if mass.is_finite() { mass.max(0.0) } else { 0.0 };
+        self.rapier_builder().mass(mass).build()
     }
 }
 

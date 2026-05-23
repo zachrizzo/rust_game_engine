@@ -7,19 +7,14 @@ use tracing::warn;
 use crate::character_controller::CameraMode;
 
 /// How the player is spawned when entering play mode.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum SpawnBehavior {
     /// Automatically detect: use Spawn Point if one exists, otherwise editor camera.
+    #[default]
     Auto,
     AtEditorCamera,
     AtSpawnPoint,
     AtOrigin,
-}
-
-impl Default for SpawnBehavior {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// A reusable player character definition (like UE5's Pawn/Character class).
@@ -45,6 +40,7 @@ pub struct PlayerClass {
     #[serde(default = "default_eye_height")]
     pub eye_height: f32,
     /// Default camera mode.
+    #[serde(default = "default_camera_mode")]
     pub camera_mode: CameraMode,
     /// Mouse look sensitivity.
     #[serde(default = "default_mouse_sensitivity")]
@@ -89,6 +85,10 @@ serde_default_fn!(default_collider_half_height, DEFAULT_COLLIDER_HALF_HEIGHT);
 serde_default_fn!(default_collider_radius, DEFAULT_COLLIDER_RADIUS);
 serde_default_fn!(default_mass, DEFAULT_MASS);
 
+fn default_camera_mode() -> CameraMode {
+    PlayerClass::DEFAULT_CAMERA_MODE
+}
+
 impl PlayerClass {
     // Canonical default values — used by both `Default` and serde defaults,
     // as well as `CharacterController::default()` for consistency.
@@ -98,6 +98,7 @@ impl PlayerClass {
     pub const DEFAULT_CROUCH_MULTIPLIER: f32 = 0.5;
     pub const DEFAULT_EYE_HEIGHT: f32 = 1.6;
     pub const DEFAULT_MOUSE_SENSITIVITY: f32 = 0.003;
+    pub const DEFAULT_CAMERA_MODE: CameraMode = CameraMode::ThirdPerson;
     pub const DEFAULT_CAMERA_DISTANCE: f32 = 5.0;
     pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 2.0;
     pub const DEFAULT_COLLIDER_HALF_HEIGHT: f32 = 0.5;
@@ -109,8 +110,14 @@ impl PlayerClass {
     /// The body is kinematic-velocity-based (Rapier does not own position)
     /// with mass from `self.mass` and default damping.
     pub fn to_rigid_body(&self) -> crate::components::RigidBody {
+        // KinematicPositionBased: the ECS owns position. Each frame, the
+        // character controller system shape-casts via
+        // `PhysicsWorld::move_character` to get a collision-clamped
+        // translation, applies it to the Transform, then sync pushes the
+        // new Transform into Rapier. This is the only body type that plays
+        // nicely with `KinematicCharacterController::move_shape`.
         crate::components::RigidBody {
-            body_type: crate::components::RigidBodyType::KinematicVelocityBased,
+            body_type: crate::components::RigidBodyType::KinematicPositionBased,
             mass: self.mass,
             gravity_scale: 1.0,
             ..Default::default()
@@ -140,8 +147,18 @@ impl PlayerClass {
         camera_mode_override: Option<CameraMode>,
     ) -> crate::character_controller::CharacterController {
         let cam_mode = camera_mode_override.unwrap_or(self.camera_mode);
+        let pitch = match cam_mode {
+            CameraMode::FirstPerson => 0.0,
+            CameraMode::ThirdPerson => {
+                crate::character_controller::CharacterController::DEFAULT_THIRD_PERSON_PITCH_DEG
+                    .to_radians()
+            }
+            // TopDown: controller pitch is unused; camera pitch comes from TopDownParams.
+            CameraMode::TopDown => 0.0,
+        };
         crate::character_controller::CharacterController {
             yaw,
+            pitch,
             camera_mode: cam_mode,
             move_speed: self.move_speed,
             jump_force: self.jump_force,
@@ -166,7 +183,7 @@ impl Default for PlayerClass {
             sprint_multiplier: Self::DEFAULT_SPRINT_MULTIPLIER,
             crouch_multiplier: Self::DEFAULT_CROUCH_MULTIPLIER,
             eye_height: Self::DEFAULT_EYE_HEIGHT,
-            camera_mode: CameraMode::FirstPerson,
+            camera_mode: Self::DEFAULT_CAMERA_MODE,
             mouse_sensitivity: Self::DEFAULT_MOUSE_SENSITIVITY,
             camera_distance: Self::DEFAULT_CAMERA_DISTANCE,
             camera_height_offset: Self::DEFAULT_CAMERA_HEIGHT_OFFSET,
@@ -269,6 +286,79 @@ impl GameModeConfig {
 
 impl Component for GameModeConfig {}
 
+/// Preset templates for creating new player classes with sensible defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayerClassPreset {
+    /// Classic first-person shooter: high sensitivity, tight collider, FP camera.
+    Fps,
+    /// Third-person action: orbit camera behind the character.
+    Tps,
+    /// Platformer: high jump, responsive air control, TP camera pulled back.
+    Platformer,
+    /// Top-down / RTS: overhead camera, faster movement, no jump needed.
+    TopDown,
+}
+
+impl PlayerClassPreset {
+    pub const ALL: &'static [PlayerClassPreset] =
+        &[Self::Fps, Self::Tps, Self::Platformer, Self::TopDown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fps => "First-Person Shooter",
+            Self::Tps => "Third-Person Action",
+            Self::Platformer => "Platformer",
+            Self::TopDown => "Top-Down",
+        }
+    }
+
+    /// Build a `PlayerClass` pre-configured for this preset.
+    pub fn build(self, name: String) -> PlayerClass {
+        match self {
+            Self::Fps => PlayerClass {
+                name,
+                camera_mode: CameraMode::FirstPerson,
+                move_speed: 6.0,
+                jump_force: 8.0,
+                sprint_multiplier: 2.0,
+                crouch_multiplier: 0.4,
+                eye_height: 1.7,
+                mouse_sensitivity: 0.003,
+                ..PlayerClass::default()
+            },
+            Self::Tps => PlayerClass {
+                name,
+                camera_mode: CameraMode::ThirdPerson,
+                move_speed: 5.5,
+                jump_force: 7.0,
+                sprint_multiplier: 1.8,
+                camera_distance: 6.0,
+                camera_height_offset: 2.0,
+                ..PlayerClass::default()
+            },
+            Self::Platformer => PlayerClass {
+                name,
+                camera_mode: CameraMode::ThirdPerson,
+                move_speed: 8.0,
+                jump_force: 12.0,
+                sprint_multiplier: 1.4,
+                camera_distance: 8.0,
+                camera_height_offset: 1.5,
+                ..PlayerClass::default()
+            },
+            Self::TopDown => PlayerClass {
+                name,
+                camera_mode: CameraMode::TopDown,
+                move_speed: 7.0,
+                jump_force: 0.0,
+                // camera_height_offset is reused as top-down altitude
+                camera_height_offset: 40.0,
+                ..PlayerClass::default()
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,7 +378,7 @@ mod tests {
         assert!(bp.move_speed > 0.0);
         assert!(bp.jump_force > 0.0);
         assert!(bp.sprint_multiplier > 1.0);
-        assert_eq!(bp.camera_mode, CameraMode::FirstPerson);
+        assert_eq!(bp.camera_mode, CameraMode::ThirdPerson);
     }
 
     #[test]
@@ -381,6 +471,77 @@ mod tests {
         let ron_str = ron::ser::to_string(&bp).unwrap();
         let deserialized: PlayerClass = ron::from_str(&ron_str).unwrap();
         assert_eq!(deserialized, bp);
+    }
+
+    #[test]
+    fn player_class_deserializes_saved_camera_mode() {
+        let ron_str = r#"(
+            name: "Legacy First Person",
+            mesh: "capsule",
+            camera_mode: FirstPerson,
+        )"#;
+
+        let deserialized: PlayerClass = ron::from_str(ron_str).unwrap();
+        assert_eq!(deserialized.camera_mode, CameraMode::FirstPerson);
+    }
+
+    #[test]
+    fn player_class_preset_builds_correct_camera_mode() {
+        assert_eq!(
+            PlayerClassPreset::Fps.build("Test".into()).camera_mode,
+            CameraMode::FirstPerson
+        );
+        assert_eq!(
+            PlayerClassPreset::Tps.build("Test".into()).camera_mode,
+            CameraMode::ThirdPerson
+        );
+        assert_eq!(
+            PlayerClassPreset::Platformer
+                .build("Test".into())
+                .camera_mode,
+            CameraMode::ThirdPerson
+        );
+        assert_eq!(
+            PlayerClassPreset::TopDown.build("Test".into()).camera_mode,
+            CameraMode::TopDown
+        );
+    }
+
+    #[test]
+    fn all_presets_produce_valid_player_classes() {
+        for preset in PlayerClassPreset::ALL {
+            let pc = preset.build(format!("{:?}", preset));
+            assert!(!pc.name.is_empty(), "preset name should be set");
+            // TopDown intentionally has jump_force = 0 to discourage jumping in overhead games
+            if !matches!(preset, PlayerClassPreset::TopDown) {
+                assert!(
+                    pc.jump_force > 0.0,
+                    "{:?} jump_force should be positive",
+                    preset
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn player_class_missing_camera_mode_defaults_to_third_person() {
+        let ron_str = r#"(
+            name: "New Default",
+            mesh: "capsule",
+        )"#;
+
+        let deserialized: PlayerClass = ron::from_str(ron_str).unwrap();
+        assert_eq!(deserialized.camera_mode, CameraMode::ThirdPerson);
+    }
+
+    #[test]
+    fn third_person_player_class_starts_with_downward_pitch() {
+        let controller = PlayerClass::default().to_character_controller(0.0, None);
+        assert_eq!(controller.camera_mode, CameraMode::ThirdPerson);
+        assert!(
+            controller.pitch < 0.0,
+            "third-person controller should start pitched slightly downward"
+        );
     }
 
     #[test]

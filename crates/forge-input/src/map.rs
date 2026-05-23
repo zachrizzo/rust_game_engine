@@ -169,7 +169,89 @@ impl InputMap {
 
     /// Shorthand: get the axis value (0.0 if not found or within dead zone).
     pub fn axis_value(&self, name: &str) -> f32 {
-        self.axes.get(name).map(|a| a.value()).unwrap_or(0.0)
+        self.axes.get(name).map_or(0.0, |a| a.value())
+    }
+}
+
+impl Clone for InputMap {
+    fn clone(&self) -> Self {
+        let mut m = Self {
+            action_bindings: self.action_bindings.clone(),
+            axis_bindings: self.axis_bindings.clone(),
+            ..Self::default()
+        };
+        m.rebuild_runtime_state();
+        m
+    }
+}
+
+impl InputMap {
+    // ── Iteration ──
+
+    /// Iterate over all action name → binding-list pairs.
+    pub fn iter_action_bindings(&self) -> impl Iterator<Item = (&str, &[ActionBinding])> {
+        self.action_bindings
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+    }
+
+    /// Iterate over all axis name → binding-list pairs.
+    pub fn iter_axis_bindings(&self) -> impl Iterator<Item = (&str, &[AxisBinding])> {
+        self.axis_bindings
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+    }
+
+    /// Sorted action names for stable UI rendering.
+    pub fn action_names_sorted(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.action_bindings.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Sorted axis names for stable UI rendering.
+    pub fn axis_names_sorted(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.axis_bindings.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
+    // ── Mutation ──
+
+    /// Replace all bindings for a named action.
+    pub fn set_action_bindings(&mut self, action: &str, bindings: Vec<ActionBinding>) {
+        self.action_bindings.insert(action.to_string(), bindings);
+        self.rebuild_runtime_state();
+    }
+
+    /// Replace all bindings for a named axis.
+    pub fn set_axis_bindings(&mut self, axis: &str, bindings: Vec<AxisBinding>) {
+        self.axis_bindings.insert(axis.to_string(), bindings);
+        self.rebuild_runtime_state();
+    }
+
+    /// Remove a single binding by index from a named action. Returns true if removed.
+    pub fn remove_action_binding(&mut self, action: &str, index: usize) -> bool {
+        if let Some(bindings) = self.action_bindings.get_mut(action) {
+            if index < bindings.len() {
+                bindings.remove(index);
+                self.rebuild_runtime_state();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Remove a single binding by index from a named axis. Returns true if removed.
+    pub fn remove_axis_binding(&mut self, axis: &str, index: usize) -> bool {
+        if let Some(bindings) = self.axis_bindings.get_mut(axis) {
+            if index < bindings.len() {
+                bindings.remove(index);
+                self.rebuild_runtime_state();
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -188,8 +270,7 @@ impl<'de> Deserialize<'de> for InputMap {
         let mut map = InputMap {
             action_bindings: data.action_bindings,
             axis_bindings: data.axis_bindings,
-            actions: FxHashMap::default(),
-            axes: FxHashMap::default(),
+            ..InputMap::default()
         };
         map.rebuild_runtime_state();
         Ok(map)
@@ -289,6 +370,80 @@ mod tests {
         ));
         map.update(&input);
         assert_eq!(map.axis_value("LookX"), 0.5);
+    }
+
+    #[test]
+    fn clone_produces_independent_copy() {
+        let mut map = InputMap::new();
+        map.bind_key_action("Jump", KeyCode::Space);
+        let mut cloned = map.clone();
+        cloned.set_action_bindings("Jump", vec![ActionBinding::Key(KeyCode::Enter)]);
+        // Original must be unchanged
+        let mut input = InputState::new();
+        input.process_event(&crate::state::RawInputEvent::KeyPressed(KeyCode::Space));
+        map.update(&input);
+        assert!(
+            map.action_pressed("Jump"),
+            "original should still fire on Space"
+        );
+    }
+
+    #[test]
+    fn action_names_sorted_is_stable() {
+        let mut map = InputMap::new();
+        map.bind_key_action("Zoom", KeyCode::Z);
+        map.bind_key_action("Aim", KeyCode::A);
+        map.bind_key_action("Move", KeyCode::W);
+        let names = map.action_names_sorted();
+        assert_eq!(names, vec!["Aim", "Move", "Zoom"]);
+    }
+
+    #[test]
+    fn axis_names_sorted_is_stable() {
+        let mut map = InputMap::new();
+        map.bind_key_axis("MoveZ", KeyCode::A, KeyCode::D);
+        map.bind_key_axis("MoveA", KeyCode::Q, KeyCode::E);
+        let names = map.axis_names_sorted();
+        assert_eq!(names, vec!["MoveA", "MoveZ"]);
+    }
+
+    #[test]
+    fn set_action_bindings_replaces_existing() {
+        let mut map = InputMap::new();
+        map.bind_key_action("Jump", KeyCode::Space);
+        map.set_action_bindings("Jump", vec![ActionBinding::Key(KeyCode::Enter)]);
+        let mut input = InputState::new();
+        input.process_event(&crate::state::RawInputEvent::KeyPressed(KeyCode::Enter));
+        map.update(&input);
+        assert!(map.action_pressed("Jump"), "Enter should now trigger Jump");
+    }
+
+    #[test]
+    fn remove_action_binding_by_index() {
+        let mut map = InputMap::new();
+        map.bind_key_action("Jump", KeyCode::Space);
+        map.bind_key_action("Jump", KeyCode::Enter);
+        assert!(map.remove_action_binding("Jump", 0));
+        // Only 1 binding remaining
+        let count = map
+            .iter_action_bindings()
+            .find(|(k, _)| *k == "Jump")
+            .map(|(_, v)| v.len())
+            .unwrap_or(0);
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn remove_axis_binding_by_index() {
+        let mut map = InputMap::new();
+        map.bind_key_axis("MoveX", KeyCode::A, KeyCode::D);
+        assert!(map.remove_axis_binding("MoveX", 0));
+        let count = map
+            .iter_axis_bindings()
+            .find(|(k, _)| *k == "MoveX")
+            .map(|(_, v)| v.len())
+            .unwrap_or(0);
+        assert_eq!(count, 0);
     }
 
     #[test]

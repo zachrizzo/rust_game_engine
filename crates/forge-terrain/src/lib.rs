@@ -2,6 +2,7 @@
 //!
 //! Provides heightmap-based terrain with splatmap texturing and procedural generation.
 
+pub mod ground_sampler;
 pub mod heightmap;
 pub mod noise;
 pub mod procedural;

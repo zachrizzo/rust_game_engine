@@ -58,7 +58,7 @@ pub fn card_header(
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let mut action = CardAction::None;
 
-    let header_response = ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
         // Collapse toggle (triangle)
         let is_open = state.is_open();
         let toggle_label = if is_open { "\u{25BE}" } else { "\u{25B8}" };
@@ -91,8 +91,7 @@ pub fn card_header(
                     .stroke(egui::Stroke::NONE)
                     .min_size(egui::vec2(20.0, 20.0));
                     let resp = ui.add(remove_btn);
-                    let resp =
-                        forge_ui::tooltip_with_shortcut(resp, "Remove component", "Del");
+                    let resp = forge_ui::tooltip_with_shortcut(resp, "Remove component", "Del");
                     if resp.clicked() {
                         action = CardAction::Remove;
                     }
@@ -102,7 +101,6 @@ pub fn card_header(
     });
 
     // Separator below header
-    let _ = header_response;
     ui.add(egui::Separator::default().spacing(2.0));
 
     (state.is_open(), action)
@@ -192,23 +190,44 @@ pub fn combo_row(
 
 /// Render an XYZ drag-value row with colored axis labels.
 pub fn vec3_row(ui: &mut egui::Ui, label: &str, vals: &mut [f32; 3], speed: f32) -> bool {
-    let mut changed = false;
+    vec3_row_with_commit(ui, label, vals, speed).changed
+}
+
+/// Edit-commit signal for a drag/text row.
+///
+/// Callers that want to integrate with the undo system apply `changed` edits
+/// immediately (so the UI is responsive) but only push an undo record when
+/// `committed` is true — typically the frame the user releases the drag or
+/// commits the text field. This produces exactly one undo entry per edit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Vec3RowResult {
+    pub started: bool,
+    pub changed: bool,
+    pub committed: bool,
+}
+
+/// Render an XYZ drag-value row, reporting both per-frame change and
+/// edit-commit events. `committed` fires when any axis' DragValue finishes
+/// a drag or loses focus after a text edit.
+pub fn vec3_row_with_commit(
+    ui: &mut egui::Ui,
+    label: &str,
+    vals: &mut [f32; 3],
+    speed: f32,
+) -> Vec3RowResult {
+    let mut result = Vec3RowResult::default();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(label).color(TEXT_SECONDARY));
-        ui.colored_label(AXIS_X, "X");
-        changed |= ui
-            .add(egui::DragValue::new(&mut vals[0]).speed(speed))
-            .changed();
-        ui.colored_label(AXIS_Y, "Y");
-        changed |= ui
-            .add(egui::DragValue::new(&mut vals[1]).speed(speed))
-            .changed();
-        ui.colored_label(AXIS_Z, "Z");
-        changed |= ui
-            .add(egui::DragValue::new(&mut vals[2]).speed(speed))
-            .changed();
+        let axes = [(AXIS_X, "X"), (AXIS_Y, "Y"), (AXIS_Z, "Z")];
+        for (val, (color, axis_label)) in vals.iter_mut().zip(axes) {
+            ui.colored_label(color, axis_label);
+            let response = ui.add(egui::DragValue::new(val).speed(speed));
+            result.started |= response.drag_started() || response.gained_focus();
+            result.changed |= response.changed();
+            result.committed |= response.drag_stopped() || response.lost_focus();
+        }
     });
-    changed
+    result
 }
 
 /// Render a combo box row for a fixed set of enum variants, selected by index.
@@ -266,24 +285,16 @@ pub fn drag_value_pair(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label_a);
-        changed |= ui
-            .add(egui::DragValue::new(val_a).speed(speed))
-            .changed();
+        changed |= ui.add(egui::DragValue::new(val_a).speed(speed)).changed();
         ui.label(label_b);
-        changed |= ui
-            .add(egui::DragValue::new(val_b).speed(speed))
-            .changed();
+        changed |= ui.add(egui::DragValue::new(val_b).speed(speed)).changed();
     });
     changed
 }
 
 /// Render a "Half Height" + "Radius" drag-value pair for collider shapes.
 /// Returns `true` if either value changed. (Fix #1: capsule/cylinder dedup)
-pub fn half_height_radius_rows(
-    ui: &mut egui::Ui,
-    half_height: &mut f32,
-    radius: &mut f32,
-) -> bool {
+pub fn half_height_radius_rows(ui: &mut egui::Ui, half_height: &mut f32, radius: &mut f32) -> bool {
     let mut changed = false;
     changed |= drag_value_row(
         ui,
@@ -293,14 +304,7 @@ pub fn half_height_radius_rows(
         RANGE_POSITIVE_NONZERO,
         None,
     );
-    changed |= drag_value_row(
-        ui,
-        "Radius",
-        radius,
-        0.01,
-        RANGE_POSITIVE_NONZERO,
-        None,
-    );
+    changed |= drag_value_row(ui, "Radius", radius, 0.01, RANGE_POSITIVE_NONZERO, None);
     changed
 }
 
@@ -340,33 +344,28 @@ pub fn card_frame(
     body_fn: impl FnOnce(&mut egui::Ui) -> bool,
 ) -> CardResult {
     if !has_component {
-        return CardResult {
-            changed: false,
-            removed: false,
-        };
+        return CardResult::default();
     }
 
     let (is_open, action) = card_header(ui, id_salt, label, color, removable);
 
-    let changed = if is_open {
-        let mut body_changed = false;
+    let mut changed = false;
+    if is_open {
         card_body(ui, |ui| {
-            body_changed = body_fn(ui);
+            changed = body_fn(ui);
         });
-        body_changed
-    } else {
-        false
-    };
-
-    let removed = action == CardAction::Remove;
+    }
 
     ui.add_space(4.0);
 
-    CardResult { changed, removed }
+    CardResult {
+        changed,
+        removed: action == CardAction::Remove,
+    }
 }
 
 /// Result of rendering a component card via [`card_frame`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CardResult {
     /// Whether any property was edited in the body.
     pub changed: bool,

@@ -156,10 +156,18 @@ mod tests {
     #[test]
     fn postprocess_validated_propagates() {
         let cfg = PostProcessConfig {
-            bloom: BloomConfig { threshold: -10.0, intensity: 99.0, passes: 0 },
-            ssr: SsrConfig { max_steps: 0, ..SsrConfig::default() },
+            bloom: BloomConfig {
+                threshold: -10.0,
+                intensity: 99.0,
+                passes: 0,
+            },
+            ssr: SsrConfig {
+                max_steps: 0,
+                ..SsrConfig::default()
+            },
             ..PostProcessConfig::default()
-        }.validated();
+        }
+        .validated();
         assert_eq!(cfg.bloom.threshold, 0.0);
         assert_eq!(cfg.bloom.intensity, 2.0);
         assert_eq!(cfg.bloom.passes, 1);

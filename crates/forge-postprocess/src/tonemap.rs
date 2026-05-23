@@ -9,8 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, postprocess_config,
+    PostProcessEffect, Quality, QualityPreset, ValidateConfig, clamp_f32, postprocess_config,
 };
 
 /// Available tone-mapping operators.
@@ -134,7 +133,12 @@ mod tests {
 
     #[test]
     fn tonemap_validate_clamps() {
-        let cfg = ToneMapConfig { operator: ToneMapOperator::AcesFilmic, exposure: -1.0, gamma: 0.0 }.validated();
+        let cfg = ToneMapConfig {
+            operator: ToneMapOperator::AcesFilmic,
+            exposure: -1.0,
+            gamma: 0.0,
+        }
+        .validated();
         assert_eq!(cfg.exposure, 0.0);
         assert_eq!(cfg.gamma, 0.1);
     }

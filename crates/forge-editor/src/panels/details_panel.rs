@@ -4,6 +4,7 @@
 //! component cards for every component on the selected entity, and an
 //! "+ Add Component" button at the bottom.
 
+use crate::command::{EntityNameCommand, UndoStack};
 use crate::component_cards::{
     camera, character, light, mesh, physics, script, spawn_point, transform,
 };
@@ -24,20 +25,19 @@ use forge_scripting::Script;
 ///
 /// Displays component cards for the currently selected entity and provides
 /// an "Add Component" flow for attaching new components.
+#[derive(Default)]
 pub struct DetailsPanel {
     /// Search text for the Add Component dropdown.
     pub add_component_search: String,
     /// Whether the Add Component popup is currently shown.
     pub add_component_open: bool,
-}
-
-impl Default for DetailsPanel {
-    fn default() -> Self {
-        Self {
-            add_component_search: String::new(),
-            add_component_open: false,
-        }
-    }
+    /// Snapshot of the entity's name from when the text field most recently
+    /// gained focus. Used to produce a single `EntityNameCommand` per edit
+    /// (pushed on focus-lost) instead of one per keystroke.
+    name_edit_snapshot: Option<(Entity, String)>,
+    /// Snapshot of the transform from when a transform drag/text edit began.
+    /// Consumed on commit so one long drag becomes one undo entry.
+    transform_edit_snapshot: Option<(Entity, Transform)>,
 }
 
 impl DetailsPanel {
@@ -46,10 +46,18 @@ impl DetailsPanel {
     }
 
     /// Render the details panel UI.
-    pub fn ui(&mut self, ui: &mut egui::Ui, selection: &SelectionState, world: &mut World) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        selection: &SelectionState,
+        world: &mut World,
+        undo_stack: &mut UndoStack,
+    ) {
         let entity = match selection.primary() {
             Some(e) => e,
             None => {
+                self.name_edit_snapshot = None;
+                self.transform_edit_snapshot = None;
                 forge_ui::empty_state(
                     ui,
                     "\u{1F4CB}",
@@ -73,7 +81,7 @@ impl DetailsPanel {
         ui.add_space(4.0);
 
         // --- Entity name field ---
-        self.entity_name_field(ui, world, entity);
+        self.entity_name_field(ui, world, entity, undo_stack);
 
         forge_ui::divider(ui);
 
@@ -85,7 +93,7 @@ impl DetailsPanel {
             .max_height(available.max(40.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.component_cards(ui, world, entity);
+                self.component_cards(ui, world, entity, undo_stack);
             });
 
         ui.add_space(4.0);
@@ -98,7 +106,13 @@ impl DetailsPanel {
     // Entity name
     // -----------------------------------------------------------------------
 
-    fn entity_name_field(&self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+    fn entity_name_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        world: &mut World,
+        entity: Entity,
+        undo_stack: &mut UndoStack,
+    ) {
         let mut name = world
             .get::<EntityName>(entity)
             .map(|n| n.0.clone())
@@ -111,11 +125,31 @@ impl DetailsPanel {
                 .text_color(TEXT_PRIMARY),
         );
 
+        // Live-apply the rename each keystroke so the UI stays responsive.
+        // The undo record is posted only on commit (focus lost / Enter), so
+        // each user-observed rename maps to exactly one undo entry.
         if response.changed() {
             if let Some(en) = world.get_mut::<EntityName>(entity) {
                 en.0 = name.clone();
             } else {
-                world.insert(entity, EntityName(name));
+                world.insert(entity, EntityName(name.clone()));
+            }
+        }
+
+        if response.gained_focus() {
+            let snapshot = world
+                .get::<EntityName>(entity)
+                .map(|n| n.0.clone())
+                .unwrap_or_default();
+            self.name_edit_snapshot = Some((entity, snapshot));
+        }
+
+        if response.lost_focus() {
+            if let Some((snap_entity, old_name)) = self.name_edit_snapshot.take() {
+                if snap_entity == entity && old_name != name {
+                    undo_stack
+                        .push_executed(Box::new(EntityNameCommand::new(entity, old_name, name)));
+                }
             }
         }
     }
@@ -124,17 +158,27 @@ impl DetailsPanel {
     // Component cards
     // -----------------------------------------------------------------------
 
-    fn component_cards(&self, ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+    fn component_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        world: &mut World,
+        entity: Entity,
+        undo_stack: &mut UndoStack,
+    ) {
         // Collect available materials from voxel world resource for material pickers.
         let materials: Vec<MaterialEntry> = world
             .resource::<VoxelWorldResource>()
-            .map(|res| {
-                crate::panels::helpers::material_entries_from_settings(&res.settings)
-            })
+            .map(|res| crate::panels::helpers::material_entries_from_settings(&res.settings))
             .unwrap_or_default();
 
         if world.has::<Transform>(entity) {
-            transform::transform_card_ui(ui, world, entity);
+            transform::transform_card_ui(
+                ui,
+                world,
+                entity,
+                undo_stack,
+                &mut self.transform_edit_snapshot,
+            );
             ui.add_space(4.0);
         }
         if world.has::<Camera>(entity) {
@@ -211,11 +255,8 @@ impl DetailsPanel {
                 ui.add(btn)
             })
             .inner;
-        let response = forge_ui::tooltip_with_shortcut(
-            response,
-            "Add a component to this entity",
-            "",
-        );
+        let response =
+            forge_ui::tooltip_with_shortcut(response, "Add a component to this entity", "");
         if response.clicked() {
             self.add_component_open = !self.add_component_open;
             self.add_component_search.clear();
@@ -237,14 +278,8 @@ impl DetailsPanel {
                             self.add_component_popup_contents(ui, world, entity);
                         });
                 });
-
-            // Close if user clicks outside the popup
-            if ui.input(|i| i.pointer.any_click())
-                && !response.hovered()
-                && !ui.ctx().is_pointer_over_area()
-            {
-                // Defer close to avoid flicker — only close if not interacting with popup
-            }
+            // Click-outside-to-close is intentionally deferred — committing it
+            // here causes the popup to flicker closed on its own first frame.
         }
     }
 
@@ -255,11 +290,7 @@ impl DetailsPanel {
         entity: Entity,
     ) {
         // Search field
-        forge_ui::search_box(
-            ui,
-            &mut self.add_component_search,
-            "Search components...",
-        );
+        forge_ui::search_box(ui, &mut self.add_component_search, "Search components...");
 
         ui.add_space(4.0);
 
@@ -336,10 +367,10 @@ impl DetailsPanel {
         world: &mut World,
         entity: Entity,
     ) -> bool {
-        let visible: Vec<&&str> = items
+        let visible: Vec<&str> = items
             .iter()
             .filter(|(name, available)| *available && matches_search(name, filter))
-            .map(|(name, _)| name)
+            .map(|(name, _)| *name)
             .collect();
 
         if visible.is_empty() {
@@ -351,7 +382,7 @@ impl DetailsPanel {
         let mut added = false;
         for name in visible {
             if ui
-                .selectable_label(false, egui::RichText::new(*name).color(TEXT_PRIMARY))
+                .selectable_label(false, egui::RichText::new(name).color(TEXT_PRIMARY))
                 .clicked()
             {
                 Self::add_default_component(world, entity, name);

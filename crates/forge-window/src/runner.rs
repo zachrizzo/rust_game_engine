@@ -114,6 +114,14 @@ impl ApplicationHandler for WinitAppHandler {
                 });
             }
             WindowEvent::Focused(focused) => {
+                // Releasing all held buttons on focus-lost prevents the classic
+                // "hold W, alt-tab, release, return → W is still pressed" bug.
+                // OS key-up events only reach us while we have focus.
+                if !focused {
+                    if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                        input.release_all();
+                    }
+                }
                 self.app.world_mut().send_event(WindowFocused { focused });
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -162,6 +170,9 @@ impl ApplicationHandler for WinitAppHandler {
             }
             WindowEvent::RedrawRequested => {
                 self.app.update();
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    input.begin_frame();
+                }
 
                 if self.app.should_exit() {
                     event_loop.exit();

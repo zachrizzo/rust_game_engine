@@ -5,8 +5,8 @@
 
 use crate::play_mode::PlayMode;
 use crate::theme::{
-    ACCENT, BG_TOOLBAR, BORDER, STATUS_ERROR, STATUS_SUCCESS,
-    TEXT_PRIMARY, TEXT_SECONDARY, TOOLBAR_HEIGHT,
+    ACCENT, BG_TOOLBAR, BORDER, STATUS_ERROR, STATUS_SUCCESS, TEXT_PRIMARY, TEXT_SECONDARY,
+    TOOLBAR_HEIGHT,
 };
 use crate::widgets::ui::{subcard_frame, tooltip_with_shortcut};
 use forge_renderer::GizmoMode;
@@ -16,20 +16,12 @@ use forge_renderer::GizmoMode;
 // ---------------------------------------------------------------------------
 
 /// Actions requested by the user via the viewport toolbar this frame.
+#[derive(Default)]
 pub struct ToolbarActions {
     /// `Some(true)` = play requested, `Some(false)` = stop requested.
     pub play_requested: Option<bool>,
     /// `true` if the pause/resume button was clicked.
     pub pause_requested: bool,
-}
-
-impl Default for ToolbarActions {
-    fn default() -> Self {
-        Self {
-            play_requested: None,
-            pause_requested: false,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -42,8 +34,6 @@ pub struct ViewportToolbar {
     pub gizmo_mode: GizmoMode,
     /// Whether gizmo handles are drawn.
     pub show_gizmos: bool,
-    /// Whether the ground grid is visible.
-    pub show_grid: bool,
     /// Whether snapping is enabled.
     pub snap_enabled: bool,
     /// Grid-snap increment (in world units).
@@ -57,7 +47,6 @@ impl Default for ViewportToolbar {
         Self {
             gizmo_mode: GizmoMode::Translate,
             show_gizmos: true,
-            show_grid: true,
             snap_enabled: false,
             snap_grid_size: 1.0,
             local_space: false,
@@ -83,7 +72,7 @@ impl ViewportToolbar {
         let mut actions = ToolbarActions::default();
 
         // -- Compute toolbar rect ------------------------------------------
-        let toolbar_width = (viewport_rect.width() - 20.0).min(640.0).max(0.0);
+        let toolbar_width = (viewport_rect.width() - 20.0).clamp(0.0, 640.0);
         let toolbar_x = viewport_rect.center().x - toolbar_width * 0.5;
         let toolbar_y = viewport_rect.top() + 8.0;
 
@@ -130,11 +119,7 @@ impl ViewportToolbar {
                 egui::vec2(52.0, 24.0),
             );
             let resp = ui.add(space_btn);
-            let resp = tooltip_with_shortcut(
-                resp,
-                "Toggle Local / World space",
-                "X",
-            );
+            let resp = tooltip_with_shortcut(resp, "Toggle Local / World space", "X");
             if resp.clicked() {
                 self.local_space = !self.local_space;
             }
@@ -156,12 +141,8 @@ impl ViewportToolbar {
         child_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             subcard_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                // right_to_left: visually this draws "Giz" then "Grid".
                 if toggle_button(ui, "Giz", self.show_gizmos, 36.0, "Toggle gizmos", "") {
                     self.show_gizmos = !self.show_gizmos;
-                }
-                if toggle_button(ui, "Grid", self.show_grid, 40.0, "Toggle grid", "G") {
-                    self.show_grid = !self.show_grid;
                 }
             });
         });
@@ -172,13 +153,14 @@ impl ViewportToolbar {
     // -- Private helpers ---------------------------------------------------
 
     fn draw_transform_tools(&mut self, ui: &mut egui::Ui) {
-        let tools: [(GizmoMode, &str, &str, &str); 3] = [
-            (GizmoMode::Translate, "W", "Translate", "W"),
-            (GizmoMode::Rotate, "E", "Rotate", "E"),
-            (GizmoMode::Scale, "R", "Scale", "R"),
+        // Each tool's keyboard shortcut is also its single-character label.
+        let tools: [(GizmoMode, &str, &str); 3] = [
+            (GizmoMode::Translate, "W", "Translate"),
+            (GizmoMode::Rotate, "E", "Rotate"),
+            (GizmoMode::Scale, "R", "Scale"),
         ];
 
-        for (mode, label, desc, shortcut) in &tools {
+        for (mode, key, desc) in &tools {
             let is_active = self.gizmo_mode == *mode;
             let fill = if is_active {
                 ACCENT
@@ -186,12 +168,12 @@ impl ViewportToolbar {
                 egui::Color32::TRANSPARENT
             };
             let btn = crate::theme::toolbar_button(
-                egui::RichText::new(*label).color(TEXT_PRIMARY).strong(),
+                egui::RichText::new(*key).color(TEXT_PRIMARY).strong(),
                 fill,
                 egui::vec2(28.0, 24.0),
             );
             let resp = ui.add(btn);
-            let resp = tooltip_with_shortcut(resp, desc, shortcut);
+            let resp = tooltip_with_shortcut(resp, desc, key);
             if resp.clicked() {
                 self.gizmo_mode = *mode;
             }
@@ -255,7 +237,11 @@ impl ViewportToolbar {
             let resp = ui.add(pause_btn);
             let resp = tooltip_with_shortcut(
                 resp,
-                if is_paused { "Resume simulation" } else { "Pause simulation" },
+                if is_paused {
+                    "Resume simulation"
+                } else {
+                    "Pause simulation"
+                },
                 "F6",
             );
             if resp.clicked() {
@@ -306,7 +292,6 @@ mod tests {
         let tb = ViewportToolbar::new();
         assert_eq!(tb.gizmo_mode, GizmoMode::Translate);
         assert!(tb.show_gizmos);
-        assert!(tb.show_grid);
         assert!(!tb.snap_enabled);
         assert!((tb.snap_grid_size - 1.0).abs() < f32::EPSILON);
         assert!(!tb.local_space);

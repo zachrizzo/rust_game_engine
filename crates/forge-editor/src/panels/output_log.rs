@@ -153,8 +153,7 @@ impl OutputLog {
     pub fn push(&mut self, entry: LogEntry) {
         self.entries.push(entry);
         if self.entries.len() > self.max_entries {
-            let excess = self.entries.len() - self.max_entries;
-            self.entries.drain(..excess);
+            self.entries.drain(..self.entries.len() - self.max_entries);
         }
     }
 
@@ -169,6 +168,7 @@ impl OutputLog {
         if !self.use_separate_window || !self.is_expanded {
             return;
         }
+        use crate::panels::helpers::ViewportResult;
         let result = crate::panels::helpers::show_in_viewport(
             ctx,
             "output_log_viewport",
@@ -181,12 +181,12 @@ impl OutputLog {
             },
         );
         match result {
-            1 => self.use_separate_window = false,  // dock
-            2 => {
+            ViewportResult::Dock => self.use_separate_window = false,
+            ViewportResult::Close => {
                 self.use_separate_window = false;
                 self.is_expanded = false;
             }
-            _ => {}
+            ViewportResult::Open => {}
         }
     }
 
@@ -256,8 +256,8 @@ impl OutputLog {
                 (LogLevel::Error, STATUS_ERROR),
                 (LogLevel::Debug, TEXT_SECONDARY),
             ] {
-                let enabled = *self.enabled_levels.get_mut(level);
-                let fill = if enabled {
+                let enabled_slot = self.enabled_levels.get_mut(level);
+                let fill = if *enabled_slot {
                     color
                 } else {
                     color.linear_multiply(0.25)
@@ -276,8 +276,7 @@ impl OutputLog {
                     egui::Sense::click(),
                 );
                 if resp.clicked() {
-                    let slot = self.enabled_levels.get_mut(level);
-                    *slot = !*slot;
+                    *enabled_slot = !*enabled_slot;
                 }
             }
 

@@ -14,6 +14,7 @@ use forge_ecs::{Entity, World};
 use forge_scene::EntityName;
 
 /// State for the UE5-style outliner panel.
+#[derive(Default)]
 pub struct OutlinerPanel {
     /// Text filter for searching entities by name.
     pub search_filter: String,
@@ -25,18 +26,6 @@ pub struct OutlinerPanel {
     pub delete_selection_requested: bool,
     /// Whether the user requested deleting a specific entity.
     pub delete_entity_requested: Option<Entity>,
-}
-
-impl Default for OutlinerPanel {
-    fn default() -> Self {
-        Self {
-            search_filter: String::new(),
-            hidden_entities: HashSet::new(),
-            add_preset: None,
-            delete_selection_requested: false,
-            delete_entity_requested: None,
-        }
-    }
 }
 
 impl OutlinerPanel {

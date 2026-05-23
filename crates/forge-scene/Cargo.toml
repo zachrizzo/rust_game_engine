@@ -8,6 +8,7 @@ forge-ecs = { workspace = true }
 forge-math = { workspace = true }
 forge-asset = { workspace = true }
 forge-physics = { workspace = true }
+forge-gameplay = { workspace = true }
 forge-renderer = { workspace = true }
 forge-terrain = { workspace = true }
 serde = { workspace = true }

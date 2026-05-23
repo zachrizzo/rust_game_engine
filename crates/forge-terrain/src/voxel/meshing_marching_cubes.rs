@@ -1,5 +1,5 @@
-use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color, normalize_vec3_or};
 use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
+use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color, normalize_vec3_or};
 use crate::noise::lerp;
 
 const ISO_LEVEL: f32 = 0.5;
@@ -333,7 +333,11 @@ fn interpolate_vertex(p1: [f32; 3], p2: [f32; 3], v1: f32, v2: f32) -> [f32; 3] 
         return p1;
     }
     let t = (ISO_LEVEL - v1) / (v2 - v1);
-    [lerp(p1[0], p2[0], t), lerp(p1[1], p2[1], t), lerp(p1[2], p2[2], t)]
+    [
+        lerp(p1[0], p2[0], t),
+        lerp(p1[1], p2[1], t),
+        lerp(p1[2], p2[2], t),
+    ]
 }
 
 #[allow(dead_code)]

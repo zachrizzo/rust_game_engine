@@ -248,10 +248,18 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     // -- text styles -----------------------------------------------------
     use egui::{FontFamily::Proportional, FontId, TextStyle};
-    style.text_styles.insert(TextStyle::Small, FontId::new(FONT_CAPTION, Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(FONT_BODY, Proportional));
-    style.text_styles.insert(TextStyle::Button, FontId::new(FONT_BODY, Proportional));
-    style.text_styles.insert(TextStyle::Heading, FontId::new(FONT_HEADING, Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::new(FONT_CAPTION, Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(FONT_BODY, Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::new(FONT_BODY, Proportional));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, FontId::new(FONT_HEADING, Proportional));
     style.text_styles.insert(
         TextStyle::Monospace,
         FontId::new(FONT_BODY, egui::FontFamily::Monospace),
@@ -282,14 +290,14 @@ pub fn fps_color(fps: f64) -> Color32 {
 /// Used by the mode-bar frame, viewport frame, content-drawer frame, and
 /// separate-viewport wrapper.
 pub fn panel_frame(inner_margin: egui::Margin) -> egui::Frame {
-    egui::Frame::new()
-        .fill(BG_PANEL)
-        .inner_margin(inner_margin)
+    egui::Frame::new().fill(BG_PANEL).inner_margin(inner_margin)
 }
 
 /// Build a `RichText` with caption styling: `FONT_CAPTION` size, `TEXT_SECONDARY` color.
 pub fn caption_text(text: impl Into<String>) -> egui::RichText {
-    egui::RichText::new(text).size(FONT_CAPTION).color(TEXT_SECONDARY)
+    egui::RichText::new(text)
+        .size(FONT_CAPTION)
+        .color(TEXT_SECONDARY)
 }
 
 /// Build a `RichText` with body styling: `FONT_BODY` size, given color.
@@ -301,7 +309,11 @@ pub fn body_text(text: impl Into<String>, color: Color32) -> egui::RichText {
 ///
 /// Used by the viewport toolbar for transform tools, play/stop/pause buttons,
 /// and toggle switches.
-pub fn toolbar_button(label: egui::RichText, fill: Color32, min_size: egui::Vec2) -> egui::Button<'static> {
+pub fn toolbar_button(
+    label: egui::RichText,
+    fill: Color32,
+    min_size: egui::Vec2,
+) -> egui::Button<'static> {
     egui::Button::new(label)
         .fill(fill)
         .corner_radius(CORNER_ROUNDING)

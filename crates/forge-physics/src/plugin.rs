@@ -15,10 +15,42 @@ impl PhysicsPlugin {
         }
     }
 
-    /// Runs the physics tick: insert new bodies, step simulation, sync transforms.
+    /// Runs the physics tick through the same gated fixed-step path used by apps.
     pub fn update(&self, world: &mut World) {
-        crate::systems::insert_physics_bodies(world);
-        crate::systems::step_physics(world);
-        crate::systems::sync_physics_to_transforms(world);
+        crate::systems::physics_update_system(world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collider, PhysicsWorld, RigidBody, RigidBodyType, Velocity};
+    use forge_math::Transform;
+    use glam::Vec3;
+
+    #[test]
+    fn update_pushes_velocity_to_kinematic_bodies() {
+        let plugin = PhysicsPlugin;
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld::with_default_gravity());
+        world.insert_resource(crate::systems::PhysicsActive);
+
+        let entity = world.spawn((
+            RigidBody {
+                body_type: RigidBodyType::KinematicVelocityBased,
+                ..Default::default()
+            },
+            Collider::default(),
+            Transform::default(),
+            Velocity::from_linear(Vec3::new(10.0, 0.0, 0.0)),
+        ));
+
+        plugin.update(&mut world);
+
+        let transform = world.get::<Transform>(entity).unwrap();
+        assert!(
+            transform.translation.x > 0.0,
+            "kinematic velocity should move through PhysicsPlugin::update"
+        );
     }
 }

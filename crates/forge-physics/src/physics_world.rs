@@ -123,6 +123,26 @@ pub struct PhysicsWorld {
 }
 
 impl PhysicsWorld {
+    fn refresh_query_broad_phase(
+        &mut self,
+        modified_colliders: &[ColliderHandle],
+        removed_colliders: &[ColliderHandle],
+    ) {
+        if modified_colliders.is_empty() && removed_colliders.is_empty() {
+            return;
+        }
+
+        let mut events = Vec::new();
+        self.broad_phase.update(
+            &self.integration_parameters,
+            &self.collider_set,
+            &self.rigid_body_set,
+            modified_colliders,
+            removed_colliders,
+            &mut events,
+        );
+    }
+
     /// Creates a new physics world with the given gravity.
     pub fn new(gravity: Vec3) -> Self {
         Self {
@@ -153,7 +173,11 @@ impl PhysicsWorld {
     /// Look up an entity's rigid body (immutable) and apply a closure to it.
     ///
     /// Returns `None` if the entity has no physics body.
-    fn with_body<R>(&self, entity: Entity, f: impl FnOnce(&rapier3d::dynamics::RigidBody) -> R) -> Option<R> {
+    fn with_body<R>(
+        &self,
+        entity: Entity,
+        f: impl FnOnce(&rapier3d::dynamics::RigidBody) -> R,
+    ) -> Option<R> {
         let handle = self.entity_to_body.get(&entity)?;
         let body = self.rigid_body_set.get(*handle)?;
         Some(f(body))
@@ -162,8 +186,14 @@ impl PhysicsWorld {
     /// Look up an entity's rigid body (mutable) and apply a closure to it.
     ///
     /// Does nothing if the entity has no physics body.
-    fn with_body_mut(&mut self, entity: Entity, f: impl FnOnce(&mut rapier3d::dynamics::RigidBody)) {
-        let Some(handle) = self.entity_to_body.get(&entity).copied() else { return };
+    fn with_body_mut(
+        &mut self,
+        entity: Entity,
+        f: impl FnOnce(&mut rapier3d::dynamics::RigidBody),
+    ) {
+        let Some(handle) = self.entity_to_body.get(&entity).copied() else {
+            return;
+        };
         if let Some(body) = self.rigid_body_set.get_mut(handle) {
             f(body);
         }
@@ -177,19 +207,33 @@ impl PhysicsWorld {
         collider: &Collider,
         position: Vec3,
     ) {
+        self.insert_entity_with_rotation(entity, rb, collider, position, glam::Quat::IDENTITY);
+    }
+
+    /// Inserts a rigid body and collider for an entity with an initial rotation.
+    pub fn insert_entity_with_rotation(
+        &mut self,
+        entity: Entity,
+        rb: &RigidBody,
+        collider: &Collider,
+        position: Vec3,
+        rotation: glam::Quat,
+    ) {
         let rapier_body = rb
             .body_type
             .to_rapier_builder()
-            .translation(to_rapier_vec(position))
+            .pose(rapier3d::math::Pose::from_parts(
+                to_rapier_vec(position),
+                to_rapier_quat(rotation),
+            ))
             .linear_damping(rb.linear_damping)
             .angular_damping(rb.angular_damping)
             .gravity_scale(rb.gravity_scale)
-            .additional_mass(rb.mass)
             .build();
 
         let body_handle = self.rigid_body_set.insert(rapier_body);
 
-        let rapier_collider = collider.to_rapier_collider();
+        let rapier_collider = collider.to_rapier_collider_with_mass(rb.mass);
         let collider_handle = self.collider_set.insert_with_parent(
             rapier_collider,
             body_handle,
@@ -199,10 +243,12 @@ impl PhysicsWorld {
         self.entity_to_body.insert(entity, body_handle);
         self.body_to_entity.insert(body_handle, entity);
         self.entity_to_collider.insert(entity, collider_handle);
+        self.refresh_query_broad_phase(&[collider_handle], &[]);
     }
 
     /// Removes a physics entity from the simulation.
     pub fn remove_entity(&mut self, entity: Entity) {
+        let removed_collider = self.entity_to_collider.get(&entity).copied();
         if let Some(body_handle) = self.entity_to_body.remove(&entity) {
             self.body_to_entity.remove(&body_handle);
             self.rigid_body_set.remove(
@@ -215,6 +261,87 @@ impl PhysicsWorld {
             );
         }
         self.entity_to_collider.remove(&entity);
+        if let Some(collider_handle) = removed_collider {
+            self.refresh_query_broad_phase(&[], &[collider_handle]);
+        }
+    }
+
+    /// Sweep a kinematic capsule through the world, clamping movement to
+    /// collisions. Wraps Rapier's `KinematicCharacterController::move_shape`
+    /// so the caller doesn't have to reconstruct the controller and
+    /// QueryPipeline on every call.
+    ///
+    /// Returns `(effective_translation, grounded)`. Apply the translation to
+    /// the character's Transform directly — do NOT let Rapier integrate
+    /// `velocity * dt` on top of it (set the body to `KinematicPositionBased`
+    /// for this reason).
+    ///
+    /// The controller handles:
+    /// - Shape-cast sweep (no tunneling)
+    /// - Wall-slide (velocity perpendicular to wall is cancelled; parallel
+    ///   component slides)
+    /// - Slope climbing up to 45° by default
+    /// - Ground snap (small drops keep you grounded)
+    pub fn move_character(
+        &self,
+        character_pos: Vec3,
+        character_rot: glam::Quat,
+        capsule_half_height: f32,
+        capsule_radius: f32,
+        desired_translation: Vec3,
+        dt: f32,
+        up_direction: Vec3,
+        max_slope_angle_radians: f32,
+        exclude_body: Option<RigidBodyHandle>,
+    ) -> (Vec3, bool) {
+        use rapier3d::control::{CharacterLength, KinematicCharacterController};
+
+        let shape = rapier3d::geometry::SharedShape::capsule_y(capsule_half_height, capsule_radius);
+
+        // Pose = translation + rotation. Rapier 3D uses nalgebra Isometry3<f32>.
+        let translation = to_rapier_vec(character_pos);
+        let rotation_quat = to_rapier_quat(character_rot);
+        let pose = rapier3d::math::Pose::from_parts(translation, rotation_quat);
+
+        let filter = match exclude_body {
+            Some(h) => QueryFilter::default().exclude_rigid_body(h),
+            None => QueryFilter::default(),
+        };
+
+        let query_pipeline = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.rigid_body_set,
+            &self.collider_set,
+            filter,
+        );
+
+        let up = up_direction.normalize_or_zero();
+        let slope_angle = max_slope_angle_radians.clamp(0.0, std::f32::consts::FRAC_PI_2);
+        let controller = KinematicCharacterController {
+            up: to_rapier_vec(if up.length_squared() > 0.0 {
+                up
+            } else {
+                Vec3::Y
+            }),
+            max_slope_climb_angle: slope_angle,
+            min_slope_slide_angle: slope_angle,
+            snap_to_ground: Some(CharacterLength::Absolute(0.1)),
+            ..KinematicCharacterController::default()
+        };
+
+        let effective = controller.move_shape(
+            dt,
+            &query_pipeline,
+            shape.as_ref(),
+            &pose,
+            to_rapier_vec(desired_translation),
+            |_collision| {
+                // No per-collision callback needed. Could emit events here
+                // later (e.g. for sound on wall impact) if desired.
+            },
+        );
+
+        (from_rapier_vec(effective.translation), effective.grounded)
     }
 
     /// Advances the physics simulation by one step.
@@ -258,6 +385,7 @@ impl PhysicsWorld {
 
         let handle = self.collider_set.insert(collider);
         self.ground_plane_handle = Some(handle);
+        self.refresh_query_broad_phase(&[handle], &[]);
         tracing::debug!("Inserted static ground plane at Y={}", y);
     }
 
@@ -271,6 +399,7 @@ impl PhysicsWorld {
                 &mut self.rigid_body_set,
                 false,
             );
+            self.refresh_query_broad_phase(&[], &[handle]);
             tracing::debug!("Removed static ground plane");
         }
     }
@@ -305,6 +434,7 @@ impl PhysicsWorld {
                 let collider = builder.friction(0.8).restitution(0.0).build();
                 let handle = self.collider_set.insert(collider);
                 self.chunk_colliders.insert(chunk_pos, handle);
+                self.refresh_query_broad_phase(&[handle], &[]);
             }
             Err(e) => {
                 tracing::warn!("Trimesh build failed for chunk {:?}: {:?}", chunk_pos, e);
@@ -321,13 +451,14 @@ impl PhysicsWorld {
                 &mut self.rigid_body_set,
                 false,
             );
+            self.refresh_query_broad_phase(&[], &[handle]);
         }
     }
 
     /// Remove all voxel chunk trimesh colliders (call on play mode exit).
     pub fn clear_chunk_colliders(&mut self) {
         let handles: Vec<ColliderHandle> = self.chunk_colliders.values().copied().collect();
-        for handle in handles {
+        for &handle in &handles {
             self.collider_set.remove(
                 handle,
                 &mut self.island_manager,
@@ -336,6 +467,7 @@ impl PhysicsWorld {
             );
         }
         self.chunk_colliders.clear();
+        self.refresh_query_broad_phase(&[], &handles);
         tracing::debug!("Cleared all voxel chunk colliders");
     }
 
@@ -370,6 +502,10 @@ impl PhysicsWorld {
         max_distance: f32,
         exclude_body: Option<RigidBodyHandle>,
     ) -> Option<f32> {
+        let direction = direction.normalize_or_zero();
+        if direction.length_squared() == 0.0 || max_distance <= 0.0 {
+            return None;
+        }
         let ray = rapier3d::geometry::Ray::new(to_rapier_vec(origin), to_rapier_vec(direction));
 
         let filter = match exclude_body {
@@ -396,6 +532,10 @@ impl PhysicsWorld {
     /// [`cast_ray_distance`] instead when you only need to know if something
     /// was hit.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_distance: f32) -> Option<RaycastHit> {
+        let direction = direction.normalize_or_zero();
+        if direction.length_squared() == 0.0 || max_distance <= 0.0 {
+            return None;
+        }
         let ray = rapier3d::geometry::Ray::new(to_rapier_vec(origin), to_rapier_vec(direction));
 
         let query_pipeline = self.broad_phase.as_query_pipeline(
@@ -516,7 +656,12 @@ impl PhysicsWorld {
     ///
     /// DRY FIX #5: Avoids the duplicated `apply_impulse` + `apply_torque_impulse`
     /// call pairs that appear in `step_physics`.
-    pub fn apply_impulse_and_torque_impulse(&mut self, entity: Entity, impulse: Vec3, torque_impulse: Vec3) {
+    pub fn apply_impulse_and_torque_impulse(
+        &mut self,
+        entity: Entity,
+        impulse: Vec3,
+        torque_impulse: Vec3,
+    ) {
         self.with_body_mut(entity, |body| {
             body.apply_impulse(to_rapier_vec(impulse), true);
             body.apply_torque_impulse(to_rapier_vec(torque_impulse), true);
@@ -528,7 +673,6 @@ impl PhysicsWorld {
         self.entity_to_body.contains_key(&entity)
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -548,7 +692,12 @@ mod tests {
         let mut world = PhysicsWorld::with_default_gravity();
         let entity = test_entity();
 
-        world.insert_entity(entity, &RigidBody::default(), &Collider::unit_ball(), Vec3::new(0.0, 10.0, 0.0));
+        world.insert_entity(
+            entity,
+            &RigidBody::default(),
+            &Collider::unit_ball(),
+            Vec3::new(0.0, 10.0, 0.0),
+        );
         assert!(world.contains(entity));
 
         let pos_before = world.get_body_translation(entity).unwrap();
@@ -628,5 +777,110 @@ mod tests {
 
         let pos = world.get_body_translation(entity).unwrap();
         assert_eq!(pos, Vec3::ZERO, "Fixed body should not move");
+    }
+
+    #[test]
+    fn rigid_body_mass_is_final_mass() {
+        let mut world = PhysicsWorld::with_default_gravity();
+        let entity = test_entity();
+        let rb = RigidBody {
+            mass: 5.0,
+            ..Default::default()
+        };
+
+        world.insert_entity(entity, &rb, &Collider::unit_ball(), Vec3::ZERO);
+
+        let handle = world.entity_to_body.get(&entity).unwrap();
+        let body = world.rigid_body_set.get(*handle).unwrap();
+        assert!(
+            (body.mass() - 5.0).abs() < 1e-4,
+            "RigidBody.mass should be the final body mass, got {}",
+            body.mass()
+        );
+    }
+
+    #[test]
+    fn raycast_uses_world_distance_for_non_unit_direction() {
+        use crate::components::{ColliderShape, RigidBodyType};
+
+        let mut world = PhysicsWorld::with_default_gravity();
+        let entity = test_entity();
+        let rb = RigidBody {
+            body_type: RigidBodyType::Fixed,
+            ..Default::default()
+        };
+        let collider = Collider {
+            shape: ColliderShape::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            ..Default::default()
+        };
+
+        world.insert_entity(entity, &rb, &collider, Vec3::new(5.0, 0.0, 0.0));
+
+        assert!(
+            world
+                .raycast(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), 4.0)
+                .is_none(),
+            "raycast should not reach farther just because direction is longer"
+        );
+
+        let hit = world
+            .raycast(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), 5.0)
+            .expect("ray should hit the box within five world units");
+        assert!((hit.distance - 4.5).abs() < 1e-4);
+        assert!((hit.point.x - 4.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn move_character_respects_custom_up_direction() {
+        use crate::components::{ColliderShape, RigidBodyType};
+
+        let mut world = PhysicsWorld::with_default_gravity();
+        let wall = test_entity();
+        let rb = RigidBody {
+            body_type: RigidBodyType::Fixed,
+            ..Default::default()
+        };
+        let collider = Collider {
+            shape: ColliderShape::Box {
+                half_extents: Vec3::new(0.05, 5.0, 5.0),
+            },
+            ..Default::default()
+        };
+        world.insert_entity(wall, &rb, &collider, Vec3::ZERO);
+
+        let position = Vec3::new(0.36, 0.0, 0.0);
+        let default_controller = world.move_character(
+            position,
+            glam::Quat::IDENTITY,
+            0.5,
+            0.3,
+            Vec3::ZERO,
+            1.0 / 60.0,
+            Vec3::Y,
+            std::f32::consts::FRAC_PI_4,
+            None,
+        );
+        let custom_controller = world.move_character(
+            position,
+            glam::Quat::IDENTITY,
+            0.5,
+            0.3,
+            Vec3::ZERO,
+            1.0 / 60.0,
+            Vec3::X,
+            std::f32::consts::FRAC_PI_4,
+            None,
+        );
+
+        assert!(
+            !default_controller.1,
+            "Default +Y up should not treat the wall as ground"
+        );
+        assert!(
+            custom_controller.1,
+            "Custom +X up should treat the wall as ground"
+        );
     }
 }

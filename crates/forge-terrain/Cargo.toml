@@ -7,6 +7,7 @@ forge-core = { workspace = true }
 forge-math = { workspace = true }
 forge-ecs = { workspace = true }
 forge-renderer = { workspace = true }
+forge-navigation = { workspace = true }
 serde = { workspace = true }
 glam = { workspace = true }
 bytemuck = { workspace = true }

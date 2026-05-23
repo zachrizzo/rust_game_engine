@@ -1,17 +1,17 @@
 //! CharacterController component card (removable).
 
 use crate::component_cards::{
-    card_frame, card_section, drag_value_row, enum_combo_row, read_only_bool_row, slider_row,
+    card_frame, card_section, drag_value_row, read_only_bool_row, slider_row,
 };
+use crate::panels::helpers::selectable_enum_combo;
 use crate::theme::COMP_CHARACTER;
 use forge_ecs::{Entity, World};
 use forge_physics::game_mode::PlayerClass;
 use forge_physics::{CharacterController, character_controller::CameraMode};
 
-const CAMERA_MODE_VARIANTS: &[&str] = &["FirstPerson", "ThirdPerson"];
-
 /// Render the CharacterController component card for the given entity.
 pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
+    // Seed with defaults; overwrite from the live component if present.
     let mut move_speed = PlayerClass::DEFAULT_MOVE_SPEED;
     let mut sprint_multiplier = PlayerClass::DEFAULT_SPRINT_MULTIPLIER;
     let mut crouch_multiplier = PlayerClass::DEFAULT_CROUCH_MULTIPLIER;
@@ -19,14 +19,14 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
     let mut air_control = CharacterController::DEFAULT_AIR_CONTROL;
     let mut ground_ray_length = CharacterController::DEFAULT_GROUND_RAY_LENGTH;
     let mut max_slope_angle = CharacterController::DEFAULT_MAX_SLOPE_ANGLE;
-    let mut camera_mode_idx: usize = 0;
+    let mut camera_mode = CameraMode::FirstPerson;
     let mut mouse_sensitivity = PlayerClass::DEFAULT_MOUSE_SENSITIVITY;
     let mut pitch_min_deg = -CharacterController::DEFAULT_PITCH_LIMIT_DEG;
     let mut pitch_max_deg = CharacterController::DEFAULT_PITCH_LIMIT_DEG;
     let mut camera_distance = PlayerClass::DEFAULT_CAMERA_DISTANCE;
     let mut camera_height_offset = CharacterController::DEFAULT_CAMERA_HEIGHT_OFFSET;
 
-    // Runtime state for read-only display
+    // Runtime state for read-only display.
     let mut is_grounded = false;
     let mut is_sprinting = false;
     let mut is_crouching = false;
@@ -39,10 +39,7 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
         air_control = cc.air_control;
         ground_ray_length = cc.ground_ray_length;
         max_slope_angle = cc.max_slope_angle;
-        camera_mode_idx = match cc.camera_mode {
-            CameraMode::FirstPerson => 0,
-            CameraMode::ThirdPerson => 1,
-        };
+        camera_mode = cc.camera_mode;
         mouse_sensitivity = cc.mouse_sensitivity;
         pitch_min_deg = cc.pitch_min.to_degrees();
         pitch_max_deg = cc.pitch_max.to_degrees();
@@ -115,12 +112,16 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
 
             // -- Camera --
             card_section(ui, "Camera");
-            changed |= enum_combo_row(
+            changed |= selectable_enum_combo(
                 ui,
                 "Camera Mode",
                 "card_cc_camera_mode",
-                CAMERA_MODE_VARIANTS,
-                &mut camera_mode_idx,
+                &mut camera_mode,
+                &[
+                    (CameraMode::FirstPerson, "FirstPerson"),
+                    (CameraMode::ThirdPerson, "ThirdPerson"),
+                    (CameraMode::TopDown, "TopDown"),
+                ],
             );
             changed |= drag_value_row(
                 ui,
@@ -147,7 +148,7 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
                 Some(" deg"),
             );
 
-            if camera_mode_idx == 1 {
+            if camera_mode == CameraMode::ThirdPerson {
                 changed |= slider_row(
                     ui,
                     "Camera Distance",
@@ -185,10 +186,7 @@ pub fn character_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
             cc.air_control = air_control;
             cc.ground_ray_length = ground_ray_length;
             cc.max_slope_angle = max_slope_angle;
-            cc.camera_mode = match camera_mode_idx {
-                0 => CameraMode::FirstPerson,
-                _ => CameraMode::ThirdPerson,
-            };
+            cc.camera_mode = camera_mode;
             cc.mouse_sensitivity = mouse_sensitivity;
             cc.pitch_min = pitch_min_deg.to_radians();
             cc.pitch_max = pitch_max_deg.to_radians();

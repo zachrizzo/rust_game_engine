@@ -138,10 +138,7 @@ impl VoxelWorld {
 
     /// Iterate over all loaded chunks, passing each chunk and its world-space
     /// origin to `f` along with the current resolution and voxel scale.
-    fn for_each_chunk_mut(
-        &mut self,
-        mut f: impl FnMut(&mut VoxelChunk, glam::Vec3, usize, f32),
-    ) {
+    fn for_each_chunk_mut(&mut self, mut f: impl FnMut(&mut VoxelChunk, glam::Vec3, usize, f32)) {
         let chunk_resolution = self.config.chunk_resolution();
         let voxel_scale = self.config.effective_voxel_scale();
         for (chunk_pos, chunk) in &mut self.chunks {
@@ -196,7 +193,14 @@ impl VoxelWorld {
                     let (center, radius, density) = (*center, *radius, *density);
                     self.for_each_chunk_mut(|chunk, origin, res, vs| {
                         replay_sculpt_sphere_edit(
-                            chunk, origin, res, vs, center, radius, material_id, density,
+                            chunk,
+                            origin,
+                            res,
+                            vs,
+                            center,
+                            radius,
+                            material_id,
+                            density,
                         );
                     });
                 }

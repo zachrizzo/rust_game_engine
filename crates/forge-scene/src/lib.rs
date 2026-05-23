@@ -24,8 +24,9 @@ pub fn parse_ron<T: serde::de::DeserializeOwned>(
     ron_str: &str,
     type_label: &str,
 ) -> forge_core::ForgeResult<T> {
-    ron::from_str(ron_str)
-        .map_err(|e| forge_core::ForgeError::scene(format!("Failed to parse {}: {}", type_label, e)))
+    ron::from_str(ron_str).map_err(|e| {
+        forge_core::ForgeError::scene(format!("Failed to parse {}: {}", type_label, e))
+    })
 }
 
 /// Serialize a value to a pretty-printed RON string using the standard config.
@@ -33,8 +34,9 @@ pub fn serialize_ron<T: serde::Serialize>(
     value: &T,
     type_label: &str,
 ) -> forge_core::ForgeResult<String> {
-    ron::ser::to_string_pretty(value, ron_pretty_config())
-        .map_err(|e| forge_core::ForgeError::serialization(format!("Failed to serialize {}: {}", type_label, e)))
+    ron::ser::to_string_pretty(value, ron_pretty_config()).map_err(|e| {
+        forge_core::ForgeError::serialization(format!("Failed to serialize {}: {}", type_label, e))
+    })
 }
 
 /// Load a RON file from disk and deserialize it into type `T`.

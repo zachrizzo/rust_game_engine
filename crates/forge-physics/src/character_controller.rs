@@ -10,6 +10,9 @@ pub enum CameraMode {
     #[default]
     FirstPerson,
     ThirdPerson,
+    /// Fixed overhead camera; the renderer's TopDown path drives the view.
+    /// Movement stays WASD-relative to the character's yaw.
+    TopDown,
 }
 
 impl From<CameraMode> for GameCameraMode {
@@ -17,6 +20,7 @@ impl From<CameraMode> for GameCameraMode {
         match mode {
             CameraMode::FirstPerson => GameCameraMode::FirstPerson,
             CameraMode::ThirdPerson => GameCameraMode::ThirdPerson,
+            CameraMode::TopDown => GameCameraMode::TopDown,
         }
     }
 }
@@ -32,6 +36,12 @@ pub struct CharacterController {
     pub crouch_multiplier: f32,
     pub jump_force: f32,
     pub air_control: f32,
+    /// How long a jump press remains eligible before landing.
+    #[serde(default = "default_jump_buffer_seconds")]
+    pub jump_buffer_seconds: f32,
+    /// How long after leaving ground a jump is still allowed.
+    #[serde(default = "default_coyote_time_seconds")]
+    pub coyote_time_seconds: f32,
 
     // Ground detection
     pub ground_ray_length: f32,
@@ -64,6 +74,18 @@ pub struct CharacterController {
     pub pitch: f32,
     #[serde(skip)]
     pub vertical_velocity: f32,
+    #[serde(skip)]
+    pub jump_buffer_timer: f32,
+    #[serde(skip)]
+    pub coyote_time_timer: f32,
+}
+
+fn default_jump_buffer_seconds() -> f32 {
+    CharacterController::DEFAULT_JUMP_BUFFER_SECONDS
+}
+
+fn default_coyote_time_seconds() -> f32 {
+    CharacterController::DEFAULT_COYOTE_TIME_SECONDS
 }
 
 impl CharacterController {
@@ -75,8 +97,20 @@ impl CharacterController {
     pub const DEFAULT_MAX_SLOPE_ANGLE: f32 = 45.0;
     /// Default pitch limit in degrees (symmetric around 0).
     pub const DEFAULT_PITCH_LIMIT_DEG: f32 = 89.0;
+    /// Default starting third-person pitch in degrees.
+    pub const DEFAULT_THIRD_PERSON_PITCH_DEG: f32 = -12.0;
     /// Default third-person camera height offset for the controller.
     pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 1.5;
+    /// Default jump input buffer duration.
+    pub const DEFAULT_JUMP_BUFFER_SECONDS: f32 = 0.12;
+    /// Default coyote-time duration after leaving ground.
+    pub const DEFAULT_COYOTE_TIME_SECONDS: f32 = 0.10;
+    /// Minimum runtime third-person camera distance.
+    pub const MIN_CAMERA_DISTANCE: f32 = 2.0;
+    /// Maximum runtime third-person camera distance.
+    pub const MAX_CAMERA_DISTANCE: f32 = 12.0;
+    /// Third-person zoom units per mouse-wheel line.
+    pub const CAMERA_ZOOM_SPEED: f32 = 0.6;
 
     /// Compute the current speed multiplier based on sprint/crouch state.
     ///
@@ -114,6 +148,8 @@ impl Default for CharacterController {
             crouch_multiplier: PlayerClass::DEFAULT_CROUCH_MULTIPLIER,
             jump_force: PlayerClass::DEFAULT_JUMP_FORCE,
             air_control: Self::DEFAULT_AIR_CONTROL,
+            jump_buffer_seconds: Self::DEFAULT_JUMP_BUFFER_SECONDS,
+            coyote_time_seconds: Self::DEFAULT_COYOTE_TIME_SECONDS,
             ground_ray_length: Self::DEFAULT_GROUND_RAY_LENGTH,
             max_slope_angle: Self::DEFAULT_MAX_SLOPE_ANGLE,
             camera_mode: CameraMode::FirstPerson,
@@ -129,6 +165,8 @@ impl Default for CharacterController {
             yaw: 0.0,
             pitch: 0.0,
             vertical_velocity: 0.0,
+            jump_buffer_timer: 0.0,
+            coyote_time_timer: 0.0,
         }
     }
 }
@@ -150,6 +188,14 @@ mod tests {
             "crouch_multiplier should be between 0 and 1"
         );
         assert!(cc.jump_force > 0.0, "jump_force should be positive");
+        assert_eq!(
+            cc.jump_buffer_seconds,
+            CharacterController::DEFAULT_JUMP_BUFFER_SECONDS
+        );
+        assert_eq!(
+            cc.coyote_time_seconds,
+            CharacterController::DEFAULT_COYOTE_TIME_SECONDS
+        );
         assert!(
             cc.air_control >= 0.0 && cc.air_control <= 1.0,
             "air_control should be in [0, 1]"
@@ -181,6 +227,8 @@ mod tests {
         assert_eq!(cc.yaw, 0.0);
         assert_eq!(cc.pitch, 0.0);
         assert_eq!(cc.vertical_velocity, 0.0);
+        assert_eq!(cc.jump_buffer_timer, 0.0);
+        assert_eq!(cc.coyote_time_timer, 0.0);
     }
 
     #[test]
@@ -188,6 +236,8 @@ mod tests {
         let cc = CharacterController {
             move_speed: 10.0,
             sprint_multiplier: 2.0,
+            jump_buffer_seconds: 0.2,
+            coyote_time_seconds: 0.15,
             camera_mode: CameraMode::ThirdPerson,
             camera_distance: 8.0,
             ..Default::default()
@@ -198,6 +248,8 @@ mod tests {
 
         assert_eq!(cc2.move_speed, 10.0);
         assert_eq!(cc2.sprint_multiplier, 2.0);
+        assert_eq!(cc2.jump_buffer_seconds, 0.2);
+        assert_eq!(cc2.coyote_time_seconds, 0.15);
         assert_eq!(cc2.camera_mode, CameraMode::ThirdPerson);
         assert_eq!(cc2.camera_distance, 8.0);
         // Non-modified fields should survive the roundtrip
@@ -214,6 +266,8 @@ mod tests {
         cc.yaw = 1.5;
         cc.pitch = -0.3;
         cc.vertical_velocity = -9.8;
+        cc.jump_buffer_timer = 0.05;
+        cc.coyote_time_timer = 0.04;
 
         let ron_str = ron::ser::to_string(&cc).unwrap();
         assert!(
@@ -237,6 +291,14 @@ mod tests {
             !ron_str.contains("vertical_velocity"),
             "vertical_velocity should be skipped"
         );
+        assert!(
+            !ron_str.contains("jump_buffer_timer"),
+            "jump_buffer_timer should be skipped"
+        );
+        assert!(
+            !ron_str.contains("coyote_time_timer"),
+            "coyote_time_timer should be skipped"
+        );
 
         // Deserialize and verify skipped fields are at defaults
         let cc2: CharacterController = ron::from_str(&ron_str).unwrap();
@@ -246,6 +308,29 @@ mod tests {
         assert_eq!(cc2.yaw, 0.0);
         assert_eq!(cc2.pitch, 0.0);
         assert_eq!(cc2.vertical_velocity, 0.0);
+        assert_eq!(cc2.jump_buffer_timer, 0.0);
+        assert_eq!(cc2.coyote_time_timer, 0.0);
+    }
+
+    #[test]
+    fn serde_defaults_new_jump_tuning_fields() {
+        let cc: CharacterController = ron::from_str("(move_speed: 4.0)").unwrap();
+        assert_eq!(cc.move_speed, 4.0);
+        assert_eq!(
+            cc.jump_buffer_seconds,
+            CharacterController::DEFAULT_JUMP_BUFFER_SECONDS
+        );
+        assert_eq!(
+            cc.coyote_time_seconds,
+            CharacterController::DEFAULT_COYOTE_TIME_SECONDS
+        );
+    }
+
+    #[test]
+    fn top_down_camera_mode_converts_to_game_camera_mode() {
+        let mode = CameraMode::TopDown;
+        let game_mode: GameCameraMode = mode.into();
+        assert_eq!(game_mode, GameCameraMode::TopDown);
     }
 
     #[test]

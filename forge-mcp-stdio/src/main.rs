@@ -228,7 +228,7 @@ fn run_stdio_loop(mut reader: impl BufRead, mut writer: impl Write, server: &For
             .unwrap_or(serde_json::json!({}));
 
         // Notifications (no "id" field) don't get a response.
-        let is_notification = !request.as_object().map_or(false, |o| o.contains_key("id"));
+        let is_notification = !request.as_object().is_some_and(|o| o.contains_key("id"));
 
         let response = match method {
             // ── MCP lifecycle ──

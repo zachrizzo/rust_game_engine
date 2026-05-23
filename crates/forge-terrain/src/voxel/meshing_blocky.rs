@@ -1,5 +1,5 @@
-use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color};
 use super::chunk::{ChunkMesh, VoxelChunk, VoxelVertex};
+use super::{Voxel, VoxelMaterial, chunk_voxel_base, material_color};
 
 struct Face {
     normal: [f32; 3],

@@ -11,21 +11,16 @@ use wgpu::util::DeviceExt;
 use crate::picking::aabb_from_points;
 
 /// Shadow filtering quality.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum ShadowQuality {
     /// No filtering — hard shadow edges.
     Hard,
     /// Basic Percentage Closer Filtering (4-sample).
+    #[default]
     PCF,
     /// Percentage Closer Soft Shadows — 16-sample Poisson disk with
     /// distance-based filter radius for contact-hardening effect.
     PCSS,
-}
-
-impl Default for ShadowQuality {
-    fn default() -> Self {
-        ShadowQuality::PCF
-    }
 }
 
 impl ShadowQuality {
@@ -101,11 +96,7 @@ impl ShadowUniforms {
     ///
     /// `cascade_vp` and `splits` are filled from the front; unused slots
     /// default to identity / 0.0.
-    pub fn from_config(
-        config: &ShadowConfig,
-        cascade_vp: &[Mat4],
-        splits: &[f32],
-    ) -> Self {
+    pub fn from_config(config: &ShadowConfig, cascade_vp: &[Mat4], splits: &[f32]) -> Self {
         let cascade_count = config.cascade_count.clamp(1, 4);
         let mut vp_arrays = [Mat4::IDENTITY.to_cols_array_2d(); 4];
         let mut split_values = [0.0_f32; 4];
@@ -220,7 +211,8 @@ impl CascadedShadowMap {
         // Initial uniform data.
         let initial_matrices = vec![Mat4::IDENTITY; cascade_count as usize];
         let initial_splits = vec![0.0; cascade_count as usize];
-        let shadow_uniforms = ShadowUniforms::from_config(config, &initial_matrices, &initial_splits);
+        let shadow_uniforms =
+            ShadowUniforms::from_config(config, &initial_matrices, &initial_splits);
 
         let shadow_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("csm_uniform_buffer"),
@@ -423,11 +415,7 @@ impl CascadedShadowMap {
             self.cascade_matrices[i] = matrix;
         }
 
-        let uniforms = ShadowUniforms::from_config(
-            &self.config,
-            &self.cascade_matrices,
-            &splits,
-        );
+        let uniforms = ShadowUniforms::from_config(&self.config, &self.cascade_matrices, &splits);
 
         queue.write_buffer(
             &self.shadow_uniform_buffer,

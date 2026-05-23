@@ -3,15 +3,15 @@
 use forge_ecs::{Entity, QueryState, World};
 use forge_math::Transform;
 use forge_physics::{
-    spawn_player_entity, CameraMode, CharacterController, Collider, ColliderShape, GameModeConfig,
-    PlayerClass, RigidBody, RigidBodyType, SpawnBehavior, SpawnPlayerOpts, SpawnPoint,
+    CameraMode, CharacterController, Collider, ColliderShape, GameModeConfig, PlayerClass,
+    RigidBody, RigidBodyType, SpawnBehavior, SpawnPlayerOpts, SpawnPoint, spawn_player_entity,
 };
 use forge_renderer::{Camera, DirectionalLight, MeshRenderer, PointLight, SpotLight};
 use forge_scene::spawner::EntityName;
 use forge_scripting::{Script, ScriptEngine};
 use forge_terrain::voxel::config::MeshingMode;
 use forge_terrain::{
-    VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings, VOXEL_WORLD_ENTITY_NAME,
+    VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelMaterial, VoxelMaterialId, VoxelWorldSettings,
 };
 use glam::{Quat, Vec3};
 
@@ -236,19 +236,10 @@ pub struct LogBuffer {
 }
 
 /// MCP-side serialized voxel world authoring state.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct VoxelWorldAuthoringState {
     pub settings: VoxelWorldSettings,
     pub regeneration_count: u64,
-}
-
-impl Default for VoxelWorldAuthoringState {
-    fn default() -> Self {
-        Self {
-            settings: VoxelWorldSettings::default(),
-            regeneration_count: 0,
-        }
-    }
 }
 
 impl LogBuffer {
@@ -318,42 +309,60 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
             pos,
             material,
             density,
-        } => execute_append_voxel_edit(
-            world,
-            VoxelEditOp::SetVoxel {
-                pos,
-                material,
-                density,
-            },
-        ),
+        } => {
+            if pos.iter().any(|c| c.abs() > MAX_COORD) {
+                EngineResponse::error(
+                    "invalid_region",
+                    format!(
+                        "SetVoxel pos {:?} out of bounds (|coord| must be <= {MAX_COORD})",
+                        pos
+                    ),
+                )
+            } else {
+                execute_append_voxel_edit(
+                    world,
+                    VoxelEditOp::SetVoxel {
+                        pos,
+                        material,
+                        density,
+                    },
+                )
+            }
+        }
         EngineCommand::FillRegion {
             min,
             max,
             material,
             density,
-        } => execute_append_voxel_edit(
-            world,
-            VoxelEditOp::FillRegion {
-                min,
-                max,
-                material,
-                density,
-            },
-        ),
+        } => match validate_fill_region(min, max) {
+            Ok(()) => execute_append_voxel_edit(
+                world,
+                VoxelEditOp::FillRegion {
+                    min,
+                    max,
+                    material,
+                    density,
+                },
+            ),
+            Err(err) => err,
+        },
         EngineCommand::SculptSphere {
             center,
             radius,
             material,
             density,
-        } => execute_append_voxel_edit(
-            world,
-            VoxelEditOp::SculptSphere {
-                center,
-                radius,
-                material,
-                density,
-            },
-        ),
+        } => match validate_sculpt_sphere(center, radius) {
+            Ok(()) => execute_append_voxel_edit(
+                world,
+                VoxelEditOp::SculptSphere {
+                    center,
+                    radius,
+                    material,
+                    density,
+                },
+            ),
+            Err(err) => err,
+        },
         EngineCommand::AddVoxelMaterial {
             name,
             color,
@@ -607,6 +616,9 @@ fn update_voxel_world_state(
 }
 
 fn execute_create_voxel_world(world: &mut World, settings: VoxelWorldSettings) -> EngineResponse {
+    if let Err(err) = validate_voxel_world_settings(&settings) {
+        return err;
+    }
     let state = VoxelWorldAuthoringState {
         settings,
         regeneration_count: 1,
@@ -624,6 +636,9 @@ fn execute_get_voxel_world(world: &mut World) -> EngineResponse {
 }
 
 fn execute_update_voxel_world(world: &mut World, settings: VoxelWorldSettings) -> EngineResponse {
+    if let Err(err) = validate_voxel_world_settings(&settings) {
+        return err;
+    }
     match update_voxel_world_state(world, |state| {
         state.settings = settings;
         state.regeneration_count += 1;
@@ -640,6 +655,125 @@ fn execute_regenerate_voxel_world(world: &mut World) -> EngineResponse {
         Ok(state) => response_with_voxel_state("voxel_world_regenerated", &state),
         Err(err) => err,
     }
+}
+
+/// Upper bound on voxel edits invoked from LLM tool calls.
+///
+/// Without this, a tool call like `FillRegion { min: [-1e6; 3], max: [1e6; 3] }`
+/// would allocate/iterate trillions of voxels on regeneration. The bound is
+/// generous enough for real edits (a 512³ block fills ~134M voxels) while
+/// preventing accidental or adversarial DoS of the host.
+const MAX_COORD: i32 = 100_000;
+const MAX_FILL_VOXELS: u64 = 128 * 1024 * 1024; // 128M
+const MAX_SCULPT_RADIUS: f32 = 4096.0;
+
+fn validate_fill_region(min: [i32; 3], max: [i32; 3]) -> Result<(), EngineResponse> {
+    for axis in 0..3 {
+        if min[axis] > max[axis] {
+            return Err(EngineResponse::error(
+                "invalid_region",
+                format!(
+                    "FillRegion min[{axis}]={} exceeds max[{axis}]={}",
+                    min[axis], max[axis]
+                ),
+            ));
+        }
+        if min[axis].abs() > MAX_COORD || max[axis].abs() > MAX_COORD {
+            return Err(EngineResponse::error(
+                "invalid_region",
+                format!(
+                    "FillRegion coordinate out of bounds (|coord| must be <= {MAX_COORD}); \
+                     got min={:?}, max={:?}",
+                    min, max
+                ),
+            ));
+        }
+    }
+    let extent = [
+        (max[0] - min[0]) as u64 + 1,
+        (max[1] - min[1]) as u64 + 1,
+        (max[2] - min[2]) as u64 + 1,
+    ];
+    let volume = extent[0]
+        .saturating_mul(extent[1])
+        .saturating_mul(extent[2]);
+    if volume > MAX_FILL_VOXELS {
+        return Err(EngineResponse::error(
+            "region_too_large",
+            format!("FillRegion volume {volume} voxels exceeds MAX_FILL_VOXELS={MAX_FILL_VOXELS}"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_sculpt_sphere(center: [f32; 3], radius: f32) -> Result<(), EngineResponse> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(EngineResponse::error(
+            "invalid_radius",
+            format!("SculptSphere radius must be finite and positive; got {radius}"),
+        ));
+    }
+    if radius > MAX_SCULPT_RADIUS {
+        return Err(EngineResponse::error(
+            "radius_too_large",
+            format!("SculptSphere radius {radius} exceeds MAX_SCULPT_RADIUS={MAX_SCULPT_RADIUS}"),
+        ));
+    }
+    for axis in 0..3 {
+        if !center[axis].is_finite() || center[axis].abs() > MAX_COORD as f32 {
+            return Err(EngineResponse::error(
+                "invalid_center",
+                format!(
+                    "SculptSphere center[{axis}]={} must be finite and |coord| <= {MAX_COORD}",
+                    center[axis]
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Guard against absurd voxel-world settings coming from LLM tool calls.
+///
+/// The tool interface deserializes arbitrary JSON into `VoxelWorldSettings`, so
+/// negative/huge values slip past type checking. Clamping here keeps the host
+/// alive if an LLM suggests `chunk_load_radius = 999999`.
+fn validate_voxel_world_settings(settings: &VoxelWorldSettings) -> Result<(), EngineResponse> {
+    const MAX_LOAD_RADIUS: u32 = 64;
+    if settings.chunk_load_radius > MAX_LOAD_RADIUS {
+        return Err(EngineResponse::error(
+            "radius_too_large",
+            format!(
+                "chunk_load_radius {} exceeds MAX_LOAD_RADIUS={MAX_LOAD_RADIUS}",
+                settings.chunk_load_radius
+            ),
+        ));
+    }
+    // Edits get validated individually via the validate_* helpers on the
+    // FillRegion / SculptSphere paths, but a freshly-submitted settings blob
+    // can carry a list of edits we never saw. Re-check each here.
+    for edit in &settings.edits {
+        match edit {
+            VoxelEditOp::FillRegion { min, max, .. } => {
+                validate_fill_region(*min, *max)?;
+            }
+            VoxelEditOp::SculptSphere { center, radius, .. } => {
+                validate_sculpt_sphere(*center, *radius)?;
+            }
+            VoxelEditOp::SetVoxel { pos, .. } => {
+                if pos.iter().any(|c| c.abs() > MAX_COORD) {
+                    return Err(EngineResponse::error(
+                        "invalid_region",
+                        format!(
+                            "SetVoxel pos {:?} out of bounds (|coord| must be <= {MAX_COORD})",
+                            pos
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute_append_voxel_edit(world: &mut World, edit: VoxelEditOp) -> EngineResponse {

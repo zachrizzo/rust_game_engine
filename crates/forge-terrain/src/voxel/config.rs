@@ -9,16 +9,11 @@ pub const CHUNK_WORLD_SPAN: f32 = 16.0;
 pub const MIN_CHUNK_RESOLUTION: usize = 2;
 
 /// Which meshing algorithm to use for voxel chunks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MeshingMode {
+    #[default]
     Blocky,
     MarchingCubes,
-}
-
-impl Default for MeshingMode {
-    fn default() -> Self {
-        Self::Blocky
-    }
 }
 
 /// Configuration for ore vein placement.
@@ -204,7 +199,12 @@ pub fn compute_effective_voxel_scale(voxel_scale: f32) -> f32 {
 
 /// Compute the number of vertical chunk layers needed to cover the terrain
 /// height plus headroom, given world-gen parameters and chunk world span.
-pub fn vertical_chunk_count(base_height: i32, height_amplitude: i32, sea_level: i32, chunk_world_span: f32) -> usize {
+pub fn vertical_chunk_count(
+    base_height: i32,
+    height_amplitude: i32,
+    sea_level: i32,
+    chunk_world_span: f32,
+) -> usize {
     let terrain_top = (base_height + height_amplitude).max(sea_level) as f32;
     let headroom = 14.0;
     ((terrain_top + headroom) / chunk_world_span)

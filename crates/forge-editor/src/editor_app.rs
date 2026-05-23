@@ -1,7 +1,7 @@
 //! EditorApp — main editor state with UE5-style fixed layout.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
@@ -17,7 +17,10 @@ use crate::panels::{
 use crate::play_mode::{PlayMode, PlayModeState};
 use crate::selection::SelectionState;
 
+use forge_atmosphere::fog::FogComponent;
+use forge_atmosphere::sky::{SkyComponent, TimeOfDay};
 use forge_ecs::World;
+use forge_input::InputMap;
 use forge_math::Transform;
 use forge_physics::{
     CharacterController, Collider, ColliderShape, GameModeConfig, RigidBody, RigidBodyType,
@@ -41,6 +44,42 @@ fn non_empty_string(s: &str) -> Option<String> {
     } else {
         Some(s.to_string())
     }
+}
+
+/// Pick a unique `.rhai` script name in `dir` — `new_script`, then
+/// `new_script_1`, `_2`, … up to `_99`.
+fn unique_script_name(dir: &Path) -> String {
+    let mut name = "new_script".to_string();
+    for i in 1..=99usize {
+        if !dir.join(format!("{}.rhai", name)).exists() {
+            return name;
+        }
+        name = format!("new_script_{}", i);
+    }
+    name
+}
+
+/// Copy fields from a content-drawer `MaterialEditEntry` into a
+/// `forge_terrain::VoxelMaterial`. Used when flushing dirty edits back to ECS.
+fn apply_edited_material(
+    edited: &crate::panels::content_drawer::MaterialEditEntry,
+    mat: &mut forge_terrain::VoxelMaterial,
+) {
+    mat.name = edited.name.clone();
+    mat.color = edited.color;
+    mat.roughness = edited.roughness;
+    mat.metallic = edited.metallic;
+    mat.hardness = edited.hardness;
+    mat.rarity = edited.rarity;
+    mat.emissive = edited.emissive;
+    mat.transparent = edited.transparent;
+    mat.texture_scale = edited.texture_scale;
+    mat.albedo_texture = non_empty_string(&edited.albedo_texture);
+    mat.normal_texture = non_empty_string(&edited.normal_texture);
+    mat.roughness_metallic_texture = non_empty_string(&edited.roughness_metallic_texture);
+    mat.detail_fade_start = edited.detail_fade_start;
+    mat.detail_fade_end = edited.detail_fade_end;
+    mat.id = forge_terrain::voxel::VoxelMaterialId(edited.id);
 }
 
 use crate::panels::helpers::{default_voxel_material, next_material_id};
@@ -114,6 +153,10 @@ pub struct EditorApp {
     pub editor_camera_pos: forge_math::Vec3,
     pub editor_camera_yaw: f32,
 
+    /// Wires viewport mouse input to the transform-gizmo math and pushes a
+    /// single TransformCommand on drag release. See `gizmo_controller.rs`.
+    pub gizmo_controller: crate::gizmo_controller::GizmoController,
+
     /// Active drag-and-drop placement from the Place Actors panel.
     pub placement_drag: Option<PlacementDrag>,
 
@@ -148,6 +191,7 @@ impl EditorApp {
             last_frame_time: std::time::Duration::ZERO,
             editor_camera_pos: forge_math::Vec3::ZERO,
             editor_camera_yaw: 0.0,
+            gizmo_controller: crate::gizmo_controller::GizmoController::new(),
             placement_drag: None,
             cursor_locked: false,
         };
@@ -311,7 +355,7 @@ impl EditorApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                use crate::panels::helpers::{menu_toggle_item, menu_dock_toggle_item};
+                use crate::panels::helpers::{menu_dock_toggle_item, menu_toggle_item};
 
                 menu_toggle_item(ui, "Output Log", &mut self.output_log.is_expanded);
                 menu_toggle_item(ui, "Content Drawer", &mut self.content_drawer.is_open);
@@ -363,6 +407,24 @@ impl EditorApp {
         self.settings_panel.game_mode = config.clone();
         self.viewport.show_crosshair = config.show_crosshair;
         Self::apply_game_mode_config(world, &config);
+        // Sync InputMap resource → settings panel snapshot
+        if let Some(map) = world.resource::<InputMap>() {
+            self.settings_panel.snapshot_input_map = map.clone();
+        }
+        // Sync atmosphere resources → environment panel
+        let fog = world.resource::<FogComponent>().cloned();
+        let sky = world.resource::<SkyComponent>().cloned();
+        let tod = world.resource::<TimeOfDay>().cloned();
+        if let (Some(fog), Some(sky), Some(tod)) = (fog, sky, tod) {
+            self.settings_panel.sync_from_atmosphere(&fog, &sky, &tod);
+        }
+        // Sync AmbientLight entity → ambient panel settings
+        let mut ambient_q = forge_ecs::QueryState::<&AmbientLight>::new(world);
+        let ambient_lights = ambient_q.collect(world);
+        if let Some(al) = ambient_lights.first() {
+            self.settings_panel.ambient_color = al.color;
+            self.settings_panel.ambient_intensity = al.intensity;
+        }
     }
 
     /// Persist landscape panel voxel settings back to ECS world. Returns the settings.
@@ -395,6 +457,39 @@ impl EditorApp {
         let game_mode = self.settings_panel.game_mode.clone();
         self.viewport.show_crosshair = game_mode.show_crosshair;
         Self::persist_game_mode_config(world, &game_mode);
+        // In play mode the live InputMap carries per-frame axis/action state
+        // rebuilt from InputState. Replacing it here would zero WASD movement
+        // after the input update but before the character controller runs.
+        if !self.play_mode.is_playing() {
+            let input_map = self.settings_panel.snapshot_input_map.clone();
+            world.insert_resource(input_map.clone());
+            self.save_input_map(&input_map);
+        }
+        // Persist environment panel settings → atmosphere resources
+        let fog_snap = world.resource::<FogComponent>().cloned();
+        let sky_snap = world.resource::<SkyComponent>().cloned();
+        let tod_snap = world.resource::<TimeOfDay>().cloned();
+        if let (Some(mut fog), Some(mut sky), Some(mut tod)) = (fog_snap, sky_snap, tod_snap) {
+            self.settings_panel
+                .apply_to_atmosphere(&mut fog, &mut sky, &mut tod);
+            world.insert_resource(fog);
+            world.insert_resource(sky);
+            world.insert_resource(tod);
+        }
+        // Persist ambient panel settings → AmbientLight entity
+        let new_ambient = AmbientLight {
+            color: self.settings_panel.ambient_color,
+            intensity: self.settings_panel.ambient_intensity,
+        };
+        let mut ambient_q = forge_ecs::QueryState::<(forge_ecs::Entity, &AmbientLight)>::new(world);
+        let ambient_entities: Vec<forge_ecs::Entity> = ambient_q
+            .collect(world)
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect();
+        for entity in ambient_entities {
+            world.insert(entity, new_ambient);
+        }
     }
 
     /// Mirror the game mode into both the live resource map and the voxel-world
@@ -404,6 +499,48 @@ impl EditorApp {
         world.insert(entity, config.clone());
         world.insert_resource(config.clone());
         Self::apply_game_mode_config(world, config);
+    }
+
+    // ── Input map persistence ─────────────────────────────────────────
+
+    /// Path to `input.ron` next to the current scene file, or None if no scene is open.
+    fn input_config_path(&self) -> Option<PathBuf> {
+        self.current_scene_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("input.ron"))
+    }
+
+    fn load_input_map_from_path(path: Option<&Path>) -> InputMap {
+        match path {
+            Some(path) if path.exists() => std::fs::read_to_string(path)
+                .ok()
+                .and_then(|s| ron::from_str::<InputMap>(&s).ok())
+                .unwrap_or_else(|| {
+                    tracing::warn!("Failed to parse {:?}, using default input bindings", path);
+                    forge_input::default_player_bindings()
+                }),
+            _ => forge_input::default_player_bindings(),
+        }
+    }
+
+    /// Load the project's InputMap from `input.ron`, falling back to the default bindings.
+    fn load_input_map(&self) -> InputMap {
+        Self::load_input_map_from_path(self.input_config_path().as_deref())
+    }
+
+    /// Save the current InputMap to `input.ron` next to the scene file.
+    fn save_input_map(&self, map: &InputMap) {
+        if let Some(path) = self.input_config_path() {
+            match ron::ser::to_string_pretty(map, ron::ser::PrettyConfig::default()) {
+                Ok(content) => {
+                    if let Err(e) = std::fs::write(&path, content) {
+                        tracing::error!("Failed to save input.ron: {}", e);
+                    }
+                }
+                Err(e) => tracing::error!("Failed to serialize InputMap: {}", e),
+            }
+        }
     }
 
     // ── Scene management ─────────────────────────────────────────────
@@ -432,11 +569,17 @@ impl EditorApp {
         let ambient_entity = world.spawn(EntityName("Ambient Light".to_string()));
         world.insert(ambient_entity, AmbientLight::default());
 
+        // Initialize atmosphere resources (fog, sky, time of day).
+        world.insert_resource(FogComponent::default());
+        world.insert_resource(SkyComponent::default());
+        world.insert_resource(TimeOfDay::default());
+
         let voxel_world = world.spawn(EntityName(VOXEL_WORLD_ENTITY_NAME.to_string()));
         world.insert(voxel_world, VoxelWorldSettings::default());
         let game_mode = GameModeConfig::default();
         world.insert(voxel_world, game_mode.clone());
         world.insert_resource(game_mode);
+        world.insert_resource(forge_input::default_player_bindings());
     }
 
     fn voxel_world_entity(world: &World) -> Option<forge_ecs::Entity> {
@@ -699,6 +842,26 @@ impl EditorApp {
                 e
             }
             EntityPreset::SpawnPoint => {
+                // Clear is_default on every existing SpawnPoint so the new one
+                // becomes THE default. Otherwise play-mode picks the first
+                // default it finds (usually the template/fallback one placed
+                // at origin) and the player ignores this placement entirely.
+                {
+                    let mut q =
+                        forge_ecs::QueryState::<(forge_ecs::Entity, &SpawnPoint)>::new(world);
+                    let existing: Vec<forge_ecs::Entity> = q
+                        .collect(world)
+                        .into_iter()
+                        .filter(|(_, sp)| sp.is_default)
+                        .map(|(e, _)| e)
+                        .collect();
+                    for ent in existing {
+                        if let Some(sp) = world.get_mut::<SpawnPoint>(ent) {
+                            sp.is_default = false;
+                        }
+                    }
+                }
+
                 let e = world.spawn(EntityName("Spawn Point".into()));
                 world.insert(
                     e,
@@ -920,14 +1083,7 @@ impl EditorApp {
             self.pending.open_scene_path = Some(path);
         }
         if let Some(dir) = self.content_drawer.new_script_dir.take() {
-            let mut name = "new_script".to_string();
-            for i in 1..=99usize {
-                let candidate = dir.join(format!("{}.rhai", name));
-                if !candidate.exists() {
-                    break;
-                }
-                name = format!("new_script_{}", i);
-            }
+            let name = unique_script_name(&dir);
             self.script_editor.new_script(&dir, &name);
             self.content_drawer.needs_refresh = true;
         }
@@ -977,26 +1133,13 @@ impl EditorApp {
                 }
 
                 for &idx in &dirty_indices {
-                    if let Some(edited) = self.content_drawer.edit_entries.get(idx) {
-                        if let Some(mat) = voxel_res.settings.materials.get_mut(idx) {
-                            mat.name = edited.name.clone();
-                            mat.color = edited.color;
-                            mat.roughness = edited.roughness;
-                            mat.metallic = edited.metallic;
-                            mat.hardness = edited.hardness;
-                            mat.rarity = edited.rarity;
-                            mat.emissive = edited.emissive;
-                            mat.transparent = edited.transparent;
-                            mat.texture_scale = edited.texture_scale;
-                            mat.albedo_texture = non_empty_string(&edited.albedo_texture);
-                            mat.normal_texture = non_empty_string(&edited.normal_texture);
-                            mat.roughness_metallic_texture =
-                                non_empty_string(&edited.roughness_metallic_texture);
-                            mat.detail_fade_start = edited.detail_fade_start;
-                            mat.detail_fade_end = edited.detail_fade_end;
-                            mat.id = forge_terrain::voxel::VoxelMaterialId(edited.id);
-                        }
-                    }
+                    let (Some(edited), Some(mat)) = (
+                        self.content_drawer.edit_entries.get(idx),
+                        voxel_res.settings.materials.get_mut(idx),
+                    ) else {
+                        continue;
+                    };
+                    apply_edited_material(edited, mat);
                 }
             }
             Self::persist_voxel_resource_to_entity(world);
@@ -1084,7 +1227,8 @@ impl EditorApp {
                 // Details (bottom portion)
                 ui.heading("Details");
                 ui.separator();
-                self.details.ui(ui, &self.selection, world);
+                self.details
+                    .ui(ui, &self.selection, world, &mut self.undo_stack);
             });
         self.layout.right_panel_width_frac = (right_panel.response.rect.width()
             / ctx.content_rect().width().max(1.0))
@@ -1095,10 +1239,7 @@ impl EditorApp {
 
         // ── Central panel (viewport) ──
         egui::CentralPanel::default()
-            .frame(
-                crate::theme::panel_frame(egui::Margin::same(0))
-                    .fill(crate::theme::BG_WINDOW),
-            )
+            .frame(crate::theme::panel_frame(egui::Margin::same(0)).fill(crate::theme::BG_WINDOW))
             .show(ctx, |ui| {
                 let viewport_rect = ui.max_rect();
                 self.viewport.viewport_rect = Some(viewport_rect);
@@ -1161,7 +1302,11 @@ impl EditorApp {
                 // Sync gizmo mode from toolbar to viewport
                 self.viewport.gizmo_mode = self.viewport_toolbar.gizmo_mode;
                 self.viewport.show_gizmos = self.viewport_toolbar.show_gizmos;
-                self.viewport.show_grid = self.viewport_toolbar.show_grid;
+                // The viewport's gizmo input handling lives in
+                // `forge-editor-bin`'s `update_viewport_interaction` (it owns
+                // the EditorCamera and ray construction); see also
+                // `crate::gizmo_controller` for an ECS-Camera-driven
+                // alternative used by tests and reusable hosts.
 
                 // Play mode crosshair
                 if self.viewport.is_playing && self.viewport.show_crosshair {
@@ -1233,15 +1378,11 @@ impl EditorApp {
                     ui.input(|i| {
                         for key in [egui::Key::W, egui::Key::E, egui::Key::R] {
                             if i.key_pressed(key) {
-                                if let Some(mode) =
-                                    crate::panels::helpers::gizmo_mode_for_key(key)
+                                if let Some(mode) = crate::panels::helpers::gizmo_mode_for_key(key)
                                 {
                                     self.viewport_toolbar.gizmo_mode = mode;
                                 }
                             }
-                        }
-                        if i.key_pressed(egui::Key::G) {
-                            self.viewport_toolbar.show_grid = !self.viewport_toolbar.show_grid;
                         }
                     });
                 }
@@ -1312,8 +1453,7 @@ impl EditorApp {
                     //   2. Fallback to editor camera position
 
                     let (player_start_pos, spawn_class_name) = {
-                        let mut sq =
-                            forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
+                        let mut sq = forge_ecs::QueryState::<(&SpawnPoint, &Transform)>::new(world);
                         let points: Vec<_> = sq.collect(world);
                         let chosen = points
                             .iter()
@@ -1360,10 +1500,8 @@ impl EditorApp {
                     // The player entity has an active Camera from spawn_player_entity().
                     // Deactivate all other cameras so only the player camera renders.
                     {
-                        let mut q = forge_ecs::QueryState::<(
-                            forge_ecs::Entity,
-                            &mut Camera,
-                        )>::new(world);
+                        let mut q =
+                            forge_ecs::QueryState::<(forge_ecs::Entity, &mut Camera)>::new(world);
                         q.for_each_mut(world, |(e, cam)| {
                             if e != player {
                                 cam.is_active = false;
@@ -1382,8 +1520,12 @@ impl EditorApp {
                     forge_renderer::reset_no_camera_warning();
 
                     // Insert input + camera resources.
+                    // Use the project's InputMap (already a world resource from load/sync),
+                    // falling back to defaults only if it hasn't been inserted yet.
                     world.insert_resource(forge_input::InputState::new());
-                    world.insert_resource(forge_input::default_player_bindings());
+                    if world.resource::<InputMap>().is_none() {
+                        world.insert_resource(self.load_input_map());
+                    }
                     world.insert_resource(forge_core::Time::new());
                     world.insert_resource(GameCameraState {
                         active: true,
@@ -1571,6 +1713,10 @@ impl EditorApp {
                         Ok(roots) => {
                             Self::ensure_voxel_world_entity(world);
                             world.remove_resource::<VoxelWorldResource>();
+                            let input_path = path.parent().map(|d| d.join("input.ron"));
+                            world.insert_resource(Self::load_input_map_from_path(
+                                input_path.as_deref(),
+                            ));
                             self.sync_panels_from_world(world);
                             let settings = self.landscape_panel.snapshot_settings();
                             Self::rebuild_voxel_world_resource(world, &settings);

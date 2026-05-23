@@ -21,6 +21,6 @@ pub use axis::InputAxis;
 pub use defaults::default_player_bindings;
 pub use gamepad::{GamepadAxis, GamepadButton};
 pub use keyboard::KeyCode;
-pub use map::InputMap;
+pub use map::{ActionBinding, AxisBinding, InputMap};
 pub use mouse::MouseButton;
 pub use state::{ButtonState, InputState};

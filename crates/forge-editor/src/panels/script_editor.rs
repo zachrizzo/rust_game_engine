@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::script_graph::{
     codegen, converter,
-    nodes::{Connection, NodeKind, ScriptGraph, HEADER_HEIGHT, PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT},
+    nodes::{Connection, HEADER_HEIGHT, NodeKind, PARAM_ROW_HEIGHT, PIN_ROW_HEIGHT, ScriptGraph},
 };
 use crate::theme;
 use crate::widgets::ui::{empty_state, tooltip_with_shortcut};
@@ -159,24 +159,18 @@ impl ScriptEditorPanel {
 
     /// Save the current source to disk.
     fn save(&mut self) {
-        if let Some(path) = &self.file_path {
-            match std::fs::write(path, &self.source) {
-                Ok(()) => {
-                    self.modified = false;
-                    self.push_output(CompileLineKind::Success, format!(
-                        "Saved {}",
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "file".into())
-                    ));
-                }
-                Err(err) => {
-                    self.push_output(
-                        CompileLineKind::Error,
-                        format!("Save failed: {}", err),
-                    );
-                }
+        let Some(path) = self.file_path.clone() else {
+            return;
+        };
+        match std::fs::write(&path, &self.source) {
+            Ok(()) => {
+                self.modified = false;
+                self.push_output(
+                    CompileLineKind::Success,
+                    format!("Saved {}", file_label(&path)),
+                );
             }
+            Err(err) => self.push_output(CompileLineKind::Error, format!("Save failed: {}", err)),
         }
     }
 
@@ -191,18 +185,10 @@ impl ScriptEditorPanel {
                 self.modified = false;
                 self.push_output(
                     CompileLineKind::Info,
-                    format!(
-                        "Reloaded {}",
-                        path.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "file".into())
-                    ),
+                    format!("Reloaded {}", file_label(&path)),
                 );
             }
-            Err(err) => self.push_output(
-                CompileLineKind::Error,
-                format!("Reload failed: {}", err),
-            ),
+            Err(err) => self.push_output(CompileLineKind::Error, format!("Reload failed: {}", err)),
         }
     }
 
@@ -211,32 +197,21 @@ impl ScriptEditorPanel {
         // The engine currently does not expose a synchronous Rhai compile
         // entry point to the editor; fall back to a simple brace-balance
         // sanity check so the button still gives user feedback.
-        let mut depth: i32 = 0;
-        for ch in self.source.chars() {
-            match ch {
-                '{' => depth += 1,
-                '}' => depth -= 1,
-                _ => {}
-            }
-            if depth < 0 {
-                self.push_output(
-                    CompileLineKind::Error,
-                    "Compile error: unmatched `}`".into(),
-                );
-                return;
-            }
-        }
-        if depth != 0 {
-            self.push_output(
-                CompileLineKind::Error,
-                format!("Compile error: {} unclosed `{{`", depth),
-            );
-        } else {
-            self.push_output(
+        let (kind, msg) = match brace_balance(&self.source) {
+            Ok(()) => (
                 CompileLineKind::Success,
                 "Compile OK (syntax balanced)".into(),
-            );
-        }
+            ),
+            Err(BraceError::UnmatchedClose) => (
+                CompileLineKind::Error,
+                "Compile error: unmatched `}`".into(),
+            ),
+            Err(BraceError::Unclosed(n)) => (
+                CompileLineKind::Error,
+                format!("Compile error: {} unclosed `{{`", n),
+            ),
+        };
+        self.push_output(kind, msg);
     }
 
     fn push_output(&mut self, kind: CompileLineKind, text: String) {
@@ -251,9 +226,8 @@ impl ScriptEditorPanel {
     pub fn tab_label(&self) -> String {
         let name = self
             .file_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .as_deref()
+            .map(file_label)
             .unwrap_or_else(|| "untitled.rhai".into());
         if self.modified {
             format!("{}*", name)
@@ -288,6 +262,7 @@ impl ScriptEditorPanel {
 
     /// Show in a separate native OS window via egui's immediate viewport API.
     fn show_as_viewport(&mut self, ctx: &egui::Context, label: &str) {
+        use crate::panels::helpers::ViewportResult;
         let result = crate::panels::helpers::show_in_viewport(
             ctx,
             "script_editor_viewport",
@@ -300,9 +275,9 @@ impl ScriptEditorPanel {
             },
         );
         match result {
-            1 => self.use_separate_window = false, // dock back to embedded
-            2 => self.is_open = false,              // fully close
-            _ => {}
+            ViewportResult::Dock => self.use_separate_window = false,
+            ViewportResult::Close => self.is_open = false,
+            ViewportResult::Open => {}
         }
     }
 
@@ -392,7 +367,9 @@ impl ScriptEditorPanel {
 
         ui.horizontal(|ui| {
             let label = self.tab_label();
-            if tab_chip(ui, &label, /* active = */ true, /* show_close = */ true) {
+            if tab_chip(
+                ui, &label, /* active = */ true, /* show_close = */ true,
+            ) {
                 // Close clicked on the active tab.
                 self.is_open = false;
             }
@@ -420,37 +397,20 @@ impl ScriptEditorPanel {
             ui.separator();
 
             // Action buttons — Save / Reload / Compile with shortcut tooltips.
-            let save_btn = egui::Button::new("\u{1F4BE} Save")
-                .corner_radius(theme::CORNER_ROUNDING)
-                .min_size(egui::vec2(72.0, 24.0));
-            if tooltip_with_shortcut(ui.add(save_btn), "Save", "Cmd+S").clicked() {
+            if action_button(ui, "\u{1F4BE} Save", 72.0, "Save", "Cmd+S") {
                 self.sync_source_from_graph();
                 self.save();
             }
-
-            let reload_btn = egui::Button::new("\u{21BB} Reload")
-                .corner_radius(theme::CORNER_ROUNDING)
-                .min_size(egui::vec2(76.0, 24.0));
-            if tooltip_with_shortcut(
-                ui.add(reload_btn),
+            if action_button(
+                ui,
+                "\u{21BB} Reload",
+                76.0,
                 "Reload from disk (discards edits)",
                 "Cmd+Shift+R",
-            )
-            .clicked()
-            {
+            ) {
                 self.reload();
             }
-
-            let compile_btn = egui::Button::new("\u{25B6} Compile")
-                .corner_radius(theme::CORNER_ROUNDING)
-                .min_size(egui::vec2(80.0, 24.0));
-            if tooltip_with_shortcut(
-                ui.add(compile_btn),
-                "Compile & validate",
-                "Cmd+B",
-            )
-            .clicked()
-            {
+            if action_button(ui, "\u{25B6} Compile", 80.0, "Compile & validate", "Cmd+B") {
                 self.sync_source_from_graph();
                 self.compile();
             }
@@ -680,10 +640,7 @@ impl ScriptEditorPanel {
                     .with(conn.from_node)
                     .with(conn.from_pin)
                     .with(conn.to_node);
-                let mid = egui::pos2(
-                    (from_pos.x + to_pos.x) * 0.5,
-                    (from_pos.y + to_pos.y) * 0.5,
-                );
+                let mid = egui::pos2((from_pos.x + to_pos.x) * 0.5, (from_pos.y + to_pos.y) * 0.5);
                 let wire_hit = egui::Rect::from_center_size(mid, egui::vec2(14.0, 14.0));
                 let wire_resp = ui.interact(wire_hit, wire_id, egui::Sense::click());
                 wire_resp.context_menu(|ui| {
@@ -849,7 +806,7 @@ impl ScriptEditorPanel {
                 // Complete a pending wire on output pin (if started from input).
                 if (pin_resp.clicked()
                     || pin_resp.hovered() && ui.input(|i| i.pointer.any_released()))
-                    && self.pending_wire.as_ref().map_or(false, |pw| pw.is_input)
+                    && self.pending_wire.as_ref().is_some_and(|pw| pw.is_input)
                 {
                     complete_wire_on = Some((node.id, i));
                 }
@@ -1019,18 +976,15 @@ fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool, show_close: bool) -> b
     // Reserve a rect for the whole chip so we can paint a consistent
     // background regardless of child spacing.
     let font = egui::FontId::proportional(theme::FONT_SMALL);
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        font.clone(),
-        theme::TEXT_PRIMARY,
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme::TEXT_PRIMARY);
     let text_w = galley.size().x;
     let close_w = if show_close { 14.0 } else { 0.0 };
     let chip_w = text_w + 16.0 + close_w;
     let chip_h = 22.0;
 
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(chip_w, chip_h), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(chip_w, chip_h), egui::Sense::click());
 
     // Background fill: accent when active, hover-tinted when hovered.
     let fill = if active {
@@ -1040,13 +994,15 @@ fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool, show_close: bool) -> b
     } else {
         egui::Color32::TRANSPARENT
     };
-    ui.painter()
-        .rect_filled(rect, theme::CORNER_ROUNDING, fill);
+    ui.painter().rect_filled(rect, theme::CORNER_ROUNDING, fill);
     // Thin underline for the active tab, keyed to the accent color.
     if active {
         let y = rect.bottom() - 1.5;
         ui.painter().line_segment(
-            [egui::pos2(rect.left() + 4.0, y), egui::pos2(rect.right() - 4.0, y)],
+            [
+                egui::pos2(rect.left() + 4.0, y),
+                egui::pos2(rect.right() - 4.0, y),
+            ],
             egui::Stroke::new(2.0, theme::ACCENT),
         );
     }
@@ -1095,6 +1051,21 @@ fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool, show_close: bool) -> b
     close_clicked
 }
 
+/// Render a labelled toolbar action button with a tooltip showing its shortcut.
+/// Returns `true` when clicked.
+fn action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    width: f32,
+    tooltip: &str,
+    shortcut: &str,
+) -> bool {
+    let btn = egui::Button::new(label)
+        .corner_radius(theme::CORNER_ROUNDING)
+        .min_size(egui::vec2(width, 24.0));
+    tooltip_with_shortcut(ui.add(btn), tooltip, shortcut).clicked()
+}
+
 /// Small toggle chip used for the Code / Graph view-mode row. Matches the
 /// file-tab rounded-corner styling so the strip reads as one coherent row.
 fn view_mode_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
@@ -1108,10 +1079,14 @@ fn view_mode_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     } else {
         theme::TEXT_SECONDARY
     };
-    let btn = egui::Button::new(egui::RichText::new(label).color(text_color).size(theme::FONT_SMALL))
-        .fill(fill)
-        .corner_radius(theme::CORNER_ROUNDING)
-        .min_size(egui::vec2(56.0, 22.0));
+    let btn = egui::Button::new(
+        egui::RichText::new(label)
+            .color(text_color)
+            .size(theme::FONT_SMALL),
+    )
+    .fill(fill)
+    .corner_radius(theme::CORNER_ROUNDING)
+    .min_size(egui::vec2(56.0, 22.0));
     ui.add(btn).clicked()
 }
 
@@ -1248,4 +1223,42 @@ fn draw_wire(painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, color: e
     }
 
     painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, color)));
+}
+
+// ── Misc helpers ──────────────────────────────────────────────────────────────
+
+/// Extract the file name component of `path` as an owned string, falling back
+/// to "file" when it's missing (e.g. a root path).
+fn file_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into())
+}
+
+/// Outcome of `brace_balance` — one of `Ok(())`, an early `}`, or unclosed `{`s.
+enum BraceError {
+    /// Encountered `}` with no matching `{` open.
+    UnmatchedClose,
+    /// Reached end of input with this many `{` still open.
+    Unclosed(i32),
+}
+
+/// Verify `{` / `}` balance — the editor's stand-in for a real Rhai compile.
+fn brace_balance(source: &str) -> Result<(), BraceError> {
+    let mut depth: i32 = 0;
+    for ch in source.chars() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => continue,
+        }
+        if depth < 0 {
+            return Err(BraceError::UnmatchedClose);
+        }
+    }
+    if depth == 0 {
+        Ok(())
+    } else {
+        Err(BraceError::Unclosed(depth))
+    }
 }

@@ -43,20 +43,7 @@ pub struct LightBufferData {
 
 impl Default for LightBufferData {
     fn default() -> Self {
-        Self {
-            header: LightBufferHeader {
-                directional_count: 0,
-                point_count: 0,
-                spot_count: 0,
-                total_count: 0,
-            },
-            lights: [GpuLight {
-                position_range: [0.0; 4],
-                direction_type: [0.0; 4],
-                color_intensity: [0.0; 4],
-                spot_params: [0.0; 4],
-            }; MAX_LIGHTS],
-        }
+        Zeroable::zeroed()
     }
 }
 

@@ -20,7 +20,7 @@ pub struct Player;
 impl Component for Player {}
 
 /// Options for customising the spawned player beyond what [`PlayerClass`] provides.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpawnPlayerOpts {
     /// Override the camera mode from the player class.
     pub camera_mode_override: Option<CameraMode>,
@@ -42,10 +42,7 @@ pub fn spawn_player_entity(
     player_class: &PlayerClass,
     opts: &SpawnPlayerOpts,
 ) -> Entity {
-    let controller = player_class.to_character_controller(
-        opts.yaw,
-        opts.camera_mode_override,
-    );
+    let controller = player_class.to_character_controller(opts.yaw, opts.camera_mode_override);
 
     // Treat `position` as where the player's feet should land. The capsule's
     // origin is its center, so offset up by (half_height + radius) — otherwise

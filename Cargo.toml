@@ -19,6 +19,8 @@ members = [
     "crates/forge-postprocess",
     "crates/forge-atmosphere",
     "crates/forge-physics",
+    "crates/forge-gameplay",
+    "crates/forge-navigation",
     "crates/forge-audio",
     "crates/forge-scripting",
     "crates/forge-network",
@@ -61,6 +63,8 @@ forge-raytracing = { path = "crates/forge-raytracing" }
 forge-postprocess = { path = "crates/forge-postprocess" }
 forge-atmosphere = { path = "crates/forge-atmosphere" }
 forge-physics = { path = "crates/forge-physics" }
+forge-gameplay = { path = "crates/forge-gameplay" }
+forge-navigation = { path = "crates/forge-navigation" }
 forge-audio = { path = "crates/forge-audio" }
 forge-scripting = { path = "crates/forge-scripting" }
 forge-network = { path = "crates/forge-network" }

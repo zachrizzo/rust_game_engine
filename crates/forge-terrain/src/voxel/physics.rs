@@ -3,8 +3,8 @@ use std::collections::{HashSet, VecDeque};
 
 use glam::IVec3;
 
-use super::{Voxel, VoxelMaterialId, world_to_chunk_local};
 use super::config::CHUNK_WORLD_SPAN;
+use super::{Voxel, VoxelMaterialId, world_to_chunk_local};
 
 // ── C1: Data types and configuration ──────────────────────────────────────────
 
@@ -182,7 +182,7 @@ impl VoxelPhysicsState {
         // Step 0: tick counter gating
         self.tick_counter = self.tick_counter.wrapping_add(1);
         let interval = config.tick_interval.max(1);
-        if self.tick_counter % interval != 0 {
+        if !self.tick_counter.is_multiple_of(interval) {
             return;
         }
 

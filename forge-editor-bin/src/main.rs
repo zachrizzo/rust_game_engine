@@ -17,13 +17,15 @@ use forge_math::Transform;
 use forge_physics::{CharacterController, GameModeConfig};
 use forge_renderer::{
     DirectionalLight, EditorCamera, GameCameraMode, GameCameraState, GizmoAxis, GizmoMode,
-    GizmoState, GpuLight, GridConfig, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer,
-    PointLight, SpotLight, build_material_data, extract_ambient_light, pick_entity,
+    GizmoState, GpuLight, LightBufferData, MAX_LIGHTS, MaterialDesc, MeshRenderer, PointLight,
+    SpotLight, build_material_data, extract_ambient_light, pick_entity,
 };
 use forge_scene::spawner::EntityName;
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -31,6 +33,21 @@ use winit::window::{Window, WindowAttributes, WindowId};
 // ---------------------------------------------------------------------------
 // Multi-viewport (multi-window) support
 // ---------------------------------------------------------------------------
+
+/// Shared recovery helper for the viewport mutex.
+///
+/// A poisoned mutex means another thread panicked while holding the lock.
+/// Silently recovering hides real bugs in tear-down / child-renderer paths;
+/// this logs `error!` so the occurrence is visible before we walk over
+/// potentially inconsistent state.
+#[cold]
+fn recover_viewport_poison<T>(err: std::sync::PoisonError<T>) -> T {
+    tracing::error!(
+        "viewport_shared mutex was poisoned; another thread panicked while holding it. \
+         Recovering inner state — GPU/child-window invariants may be violated."
+    );
+    err.into_inner()
+}
 
 // Thread-local storage for the ActiveEventLoop reference.  We set this at the
 // start of `window_event` / `about_to_wait` and clear it afterward so the
@@ -4238,11 +4255,13 @@ fn winit_to_forge_key(code: KeyCode) -> Option<forge_input::KeyCode> {
 
 #[derive(Clone, Copy)]
 struct ViewportOverlayState {
-    show_grid: bool,
     show_gizmos: bool,
     gizmo_mode: GizmoMode,
     highlighted_axis: Option<GizmoAxis>,
     is_dragging_gizmo: bool,
+    /// Rotates the gizmo axes — `Quat::IDENTITY` for world space; the selected
+    /// entity's rotation when the toolbar's local-space toggle is on.
+    gizmo_basis: glam::Quat,
 }
 
 struct ViewportInteractionState {
@@ -4250,7 +4269,6 @@ struct ViewportInteractionState {
     hovered_entity: Option<Entity>,
     drag_entity: Option<Entity>,
     drag_origin_transform: Option<Transform>,
-    rotation_drag_start: Option<glam::Vec3>,
     cursor_icon: egui::CursorIcon,
 }
 
@@ -4261,7 +4279,6 @@ impl Default for ViewportInteractionState {
             hovered_entity: None,
             drag_entity: None,
             drag_origin_transform: None,
-            rotation_drag_start: None,
             cursor_icon: egui::CursorIcon::Default,
         }
     }
@@ -4412,45 +4429,6 @@ fn ray_triangle_hit(
     if t > 1e-5 { Some(t) } else { None }
 }
 
-fn rotation_drag_vector(
-    ray: &forge_renderer::Ray,
-    transform: &Transform,
-    axis: GizmoAxis,
-) -> Option<glam::Vec3> {
-    let axis_dir = axis.direction();
-    let hit = intersect_ray_with_plane(ray, transform.translation, axis_dir)?;
-    let vector = hit - transform.translation;
-    let planar = vector - axis_dir * vector.dot(axis_dir);
-    if planar.length_squared() < 1e-6 {
-        return None;
-    }
-
-    Some(planar.normalize())
-}
-
-fn signed_angle_between(start: glam::Vec3, current: glam::Vec3, axis: glam::Vec3) -> f32 {
-    let dot = start.dot(current).clamp(-1.0, 1.0);
-    let unsigned = dot.acos();
-    let sign = start.cross(current).dot(axis).signum();
-    unsigned * if sign == 0.0 { 1.0 } else { sign }
-}
-
-fn set_axis_component(vec: &mut glam::Vec3, axis: GizmoAxis, value: f32) {
-    match axis {
-        GizmoAxis::X => vec.x = value,
-        GizmoAxis::Y => vec.y = value,
-        GizmoAxis::Z => vec.z = value,
-    }
-}
-
-fn get_axis_component(vec: glam::Vec3, axis: GizmoAxis) -> f32 {
-    match axis {
-        GizmoAxis::X => vec.x,
-        GizmoAxis::Y => vec.y,
-        GizmoAxis::Z => vec.z,
-    }
-}
-
 fn paint_viewport_overlays(
     ctx: &egui::Context,
     rect: Rect,
@@ -4463,10 +4441,6 @@ fn paint_viewport_overlays(
         .with_clip_rect(rect);
     let aspect = rect.width().max(1.0) / rect.height().max(1.0);
     let view_proj = cam.projection_matrix(aspect) * cam.view_matrix();
-
-    if overlay.show_grid {
-        paint_grid_overlay(&painter, rect, view_proj);
-    }
 
     let mode_text = if overlay.is_dragging_gizmo {
         format!(
@@ -4505,6 +4479,7 @@ fn paint_viewport_overlays(
                 overlay.gizmo_mode,
                 overlay.highlighted_axis,
                 overlay.is_dragging_gizmo,
+                overlay.gizmo_basis,
             );
         } else {
             painter.text(
@@ -4518,52 +4493,6 @@ fn paint_viewport_overlays(
     }
 }
 
-fn paint_grid_overlay(painter: &egui::Painter, rect: Rect, view_proj: glam::Mat4) {
-    let config = GridConfig::default();
-    let spacing = config.grid_size.max(0.25);
-    let half_extent = (config.fade_distance / spacing).round().clamp(8.0, 96.0) as i32;
-    let major_every = config.major_every.max(1.0).round() as i32;
-    let max_coord = half_extent as f32 * spacing;
-    let y = 0.001;
-
-    for i in -half_extent..=half_extent {
-        let coord = i as f32 * spacing;
-        let depth_color = if i == 0 {
-            Color32::from_rgba_premultiplied(70, 115, 210, 140)
-        } else if i % major_every == 0 {
-            Color32::from_rgba_premultiplied(120, 128, 140, 45)
-        } else {
-            Color32::from_rgba_premultiplied(90, 96, 108, 25)
-        };
-        let depth_stroke = if i == 0 { 2.0 } else { 1.0 };
-        paint_projected_segment(
-            painter,
-            rect,
-            view_proj,
-            glam::vec3(coord, y, -max_coord),
-            glam::vec3(coord, y, max_coord),
-            Stroke::new(depth_stroke, depth_color),
-        );
-
-        let width_color = if i == 0 {
-            Color32::from_rgba_premultiplied(195, 75, 75, 140)
-        } else if i % major_every == 0 {
-            Color32::from_rgba_premultiplied(120, 128, 140, 45)
-        } else {
-            Color32::from_rgba_premultiplied(90, 96, 108, 25)
-        };
-        let width_stroke = if i == 0 { 2.0 } else { 1.0 };
-        paint_projected_segment(
-            painter,
-            rect,
-            view_proj,
-            glam::vec3(-max_coord, y, coord),
-            glam::vec3(max_coord, y, coord),
-            Stroke::new(width_stroke, width_color),
-        );
-    }
-}
-
 fn paint_gizmo_overlay(
     painter: &egui::Painter,
     rect: Rect,
@@ -4573,6 +4502,7 @@ fn paint_gizmo_overlay(
     gizmo_mode: GizmoMode,
     highlighted_axis: Option<GizmoAxis>,
     is_dragging_gizmo: bool,
+    basis: glam::Quat,
 ) {
     let scale_factor = gizmo_scale_factor(cam, &transform);
     let mut gizmo = GizmoState::new();
@@ -4580,7 +4510,7 @@ fn paint_gizmo_overlay(
     gizmo.active_axis = highlighted_axis;
     gizmo.is_dragging = is_dragging_gizmo;
 
-    for line in gizmo.generate_lines(&transform, scale_factor) {
+    for line in gizmo.generate_lines(&transform, scale_factor, basis) {
         let color = color32_from_linear_rgba(line.color);
         paint_projected_segment(
             painter,
@@ -4601,7 +4531,8 @@ fn paint_gizmo_overlay(
     }
 
     for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
-        let tip = transform.translation + axis.direction() * scale_factor * 1.05;
+        let tip = transform.translation
+            + GizmoState::axis_world_direction(axis, basis) * scale_factor * 1.05;
         if let Some(pos) = project_to_viewport(rect, view_proj, tip) {
             let color = if highlighted_axis == Some(axis) {
                 Color32::from_rgb(255, 232, 128)
@@ -4713,6 +4644,118 @@ fn apply_forge_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+/// RTS-style input handler for the top-down play-mode camera.
+///
+/// Reads `InputState` and `Time` from the world, then mutates `GameCameraState.top_down`:
+/// - WASD pans the pivot on the XZ plane (yaw-relative)
+/// - Scroll wheel zooms (adjusts height)
+/// - Q / E rotate yaw
+/// - RMB horizontal drag also rotates yaw
+fn top_down_camera_input(world: &mut World) {
+    let is_top_down = world
+        .resource::<GameCameraState>()
+        .is_some_and(|s| s.active && s.mode == GameCameraMode::TopDown);
+    if !is_top_down {
+        return;
+    }
+
+    let dt = world
+        .resource::<forge_core::Time>()
+        .map(|t| t.delta_seconds())
+        .unwrap_or(1.0 / 60.0);
+
+    let inputs = world.resource::<forge_input::InputState>().map(|i| {
+        let w = i.key_pressed(forge_input::KeyCode::W);
+        let s = i.key_pressed(forge_input::KeyCode::S);
+        let a = i.key_pressed(forge_input::KeyCode::A);
+        let d = i.key_pressed(forge_input::KeyCode::D);
+        let q = i.key_pressed(forge_input::KeyCode::Q);
+        let e = i.key_pressed(forge_input::KeyCode::E);
+        let scroll_y = i.scroll_delta().1 as f32;
+        let rmb = i.mouse_pressed(forge_input::MouseButton::Right);
+        let (mdx, _mdy) = i.mouse_delta();
+        (w, s, a, d, q, e, scroll_y, rmb, mdx as f32)
+    });
+
+    let Some((w, s, a, d, q, e, scroll_y, rmb, mouse_dx)) = inputs else {
+        return;
+    };
+
+    if let Some(state) = world.resource_mut::<GameCameraState>() {
+        let td = &mut state.top_down;
+
+        // Pan: WASD moves pivot on XZ plane, forward/right relative to current yaw.
+        let speed = td.pan_speed * dt;
+        let (sin_y, cos_y) = td.yaw.sin_cos();
+        let fwd_x = sin_y;
+        let fwd_z = cos_y;
+        let right_x = cos_y;
+        let right_z = -sin_y;
+        if w {
+            td.pivot.x -= fwd_x * speed;
+            td.pivot.z -= fwd_z * speed;
+        }
+        if s {
+            td.pivot.x += fwd_x * speed;
+            td.pivot.z += fwd_z * speed;
+        }
+        if d {
+            td.pivot.x += right_x * speed;
+            td.pivot.z += right_z * speed;
+        }
+        if a {
+            td.pivot.x -= right_x * speed;
+            td.pivot.z -= right_z * speed;
+        }
+
+        // Zoom: scroll changes height within configured bounds.
+        if scroll_y.abs() > 0.001 {
+            let zoom_speed = td.pan_speed * 0.4;
+            td.height = (td.height - scroll_y * zoom_speed).clamp(td.zoom_min, td.zoom_max);
+        }
+
+        // Rotate yaw: Q/E keys (~85 °/sec) or RMB horizontal drag.
+        let rot_speed = std::f32::consts::PI * 0.9 * dt;
+        if q {
+            td.yaw -= rot_speed;
+        }
+        if e {
+            td.yaw += rot_speed;
+        }
+        if rmb && mouse_dx.abs() > 0.001 {
+            td.yaw += mouse_dx * 0.005;
+        }
+    }
+}
+
+fn update_play_input_map(world: &mut World) {
+    let mut map_taken = world
+        .resource_mut::<forge_input::InputMap>()
+        .map(|map| std::mem::replace(map, forge_input::InputMap::new()));
+    if let Some(mut map) = map_taken.take() {
+        if let Some(input) = world.resource::<forge_input::InputState>() {
+            map.update(input);
+        }
+        world.insert_resource(map);
+    }
+}
+
+fn update_player_intent_from_input(world: &mut World) {
+    forge_gameplay::init_interaction_system(world);
+    let interact_pressed = world
+        .resource::<forge_input::InputMap>()
+        .is_some_and(|map| map.action_just_pressed("Interact"));
+    if let Some(intent) = world.resource_mut::<forge_gameplay::PlayerIntent>() {
+        intent.interact_pressed = interact_pressed;
+    }
+}
+
+fn run_gameplay_interaction_systems(world: &mut World) {
+    forge_gameplay::interaction_target_system(world);
+    forge_gameplay::interaction_dispatch_system(world);
+    forge_gameplay::clear_player_intent_system(world);
+}
+
 struct App {
     win: Option<Arc<Window>>,
     gpu: Option<Gpu>,
@@ -4742,8 +4785,6 @@ struct App {
     viewport_shared: Arc<Mutex<ViewportSharedState>>,
     /// Whether the immediate viewport renderer has been registered.
     viewport_renderer_registered: bool,
-    /// Accumulator for fixed-timestep physics during play mode (seconds).
-    physics_accumulator: f32,
 }
 
 fn configure_editor_project_paths(editor: &mut EditorApp, project_root: &Path) {
@@ -4894,21 +4935,30 @@ impl App {
         let project_root = std::fs::canonicalize(&project_root).unwrap_or(project_root);
         configure_editor_project_paths(&mut ed, &project_root);
 
-        let (w, selected_entity) = match ForgeProject::load(&project_root) {
-            Ok(project) => match load_project_editor_world(&project) {
-                Ok((world, selected_entity, scene_path)) => {
-                    ed.current_scene_path = Some(scene_path);
-                    (world, selected_entity)
-                }
+        let manifest_exists = project_root.join("project.ron").is_file();
+        let (w, selected_entity) = if manifest_exists {
+            match ForgeProject::load(&project_root) {
+                Ok(project) => match load_project_editor_world(&project) {
+                    Ok((world, selected_entity, scene_path)) => {
+                        ed.current_scene_path = Some(scene_path);
+                        (world, selected_entity)
+                    }
+                    Err(error) => {
+                        tracing::warn!("{}", error);
+                        build_default_editor_world()
+                    }
+                },
                 Err(error) => {
-                    tracing::warn!("{}", error);
+                    tracing::warn!("Falling back to default editor world: {}", error);
                     build_default_editor_world()
                 }
-            },
-            Err(error) => {
-                tracing::warn!("Falling back to default editor world: {}", error);
-                build_default_editor_world()
             }
+        } else {
+            tracing::info!(
+                "No project.ron at {}; starting editor with default world",
+                project_root.display()
+            );
+            build_default_editor_world()
         };
 
         if let Some(entity) = selected_entity {
@@ -4961,7 +5011,6 @@ impl App {
                 window_to_viewport: HashMap::new(),
             })),
             viewport_renderer_registered: false,
-            physics_accumulator: 0.0,
         }
     }
 }
@@ -5043,7 +5092,7 @@ impl ApplicationHandler for App {
             let mut shared = self
                 .viewport_shared
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(recover_viewport_poison);
             shared.device = Some(dv);
             shared.queue = Some(qu);
             shared.instance = Some(inst);
@@ -5059,7 +5108,7 @@ impl ApplicationHandler for App {
 
                 // Ensure the child OS window + GPU surface exist.
                 {
-                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = shared.lock().unwrap_or_else(recover_viewport_poison);
                     if !state.ensure_child(viewport_id, &builder, ctx) {
                         // Could not create the window — fall back to embedded.
                         (viewport.viewport_ui_cb)(ctx);
@@ -5069,7 +5118,7 @@ impl ApplicationHandler for App {
 
                 // Take egui input for this child viewport's window.
                 let raw_input = {
-                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = shared.lock().unwrap_or_else(recover_viewport_poison);
                     let child = state.children.get_mut(&viewport_id).unwrap();
                     let mut info = egui::ViewportInfo::default();
                     egui_winit::update_viewport_info(&mut info, ctx, &child.window, true);
@@ -5085,7 +5134,7 @@ impl ApplicationHandler for App {
 
                 // Handle platform output (cursors, IME, clipboard, etc).
                 {
-                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = shared.lock().unwrap_or_else(recover_viewport_poison);
                     let child = state.children.get_mut(&viewport_id).unwrap();
                     child
                         .egui_state
@@ -5096,7 +5145,7 @@ impl ApplicationHandler for App {
                 let ppp = ctx.pixels_per_point();
                 let primitives = ctx.tessellate(full_output.shapes, ppp);
                 {
-                    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut state = shared.lock().unwrap_or_else(recover_viewport_poison);
                     state.paint_child_tessellated(
                         viewport_id,
                         &primitives,
@@ -5108,7 +5157,7 @@ impl ApplicationHandler for App {
                 // Process viewport commands (close, resize, etc).
                 for (vid, output) in &full_output.viewport_output {
                     if *vid == viewport_id {
-                        let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        let state = shared.lock().unwrap_or_else(recover_viewport_poison);
                         if let Some(child) = state.children.get(&viewport_id) {
                             let mut info = egui::ViewportInfo::default();
                             egui_winit::update_viewport_info(&mut info, ctx, &child.window, true);
@@ -5146,7 +5195,7 @@ impl ApplicationHandler for App {
             let shared = self
                 .viewport_shared
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(recover_viewport_poison);
             shared.window_to_viewport.contains_key(&wid)
         };
         if is_child_event {
@@ -5155,7 +5204,7 @@ impl ApplicationHandler for App {
                 let shared = self
                     .viewport_shared
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                    .unwrap_or_else(recover_viewport_poison);
                 *shared.window_to_viewport.get(&wid).unwrap()
             };
             match &ev {
@@ -5169,7 +5218,7 @@ impl ApplicationHandler for App {
                         let mut shared = self
                             .viewport_shared
                             .lock()
-                            .unwrap_or_else(|e| e.into_inner());
+                            .unwrap_or_else(recover_viewport_poison);
                         shared.remove_child(viewport_id);
                     }
                     // Request a main window repaint so the next frame runs promptly.
@@ -5184,7 +5233,7 @@ impl ApplicationHandler for App {
                         let mut shared = self
                             .viewport_shared
                             .lock()
-                            .unwrap_or_else(|e| e.into_inner());
+                            .unwrap_or_else(recover_viewport_poison);
                         let device = shared.device.clone();
                         if let Some(child) = shared.children.get_mut(&viewport_id) {
                             child.surface_config.width = size.width;
@@ -5210,7 +5259,7 @@ impl ApplicationHandler for App {
                 let mut shared = self
                     .viewport_shared
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                    .unwrap_or_else(recover_viewport_poison);
                 if let Some(child) = shared.children.get_mut(&viewport_id) {
                     let _ = child.egui_state.on_window_event(&child.window, &ev);
                 }
@@ -5371,7 +5420,7 @@ impl ApplicationHandler for App {
                     let mut shared = self
                         .viewport_shared
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                        .unwrap_or_else(recover_viewport_poison);
                     shared.children.clear();
                     shared.window_to_viewport.clear();
                 }
@@ -5447,7 +5496,28 @@ impl App {
         self.viewport_interaction.gizmo.end_drag();
         self.viewport_interaction.drag_entity = None;
         self.viewport_interaction.drag_origin_transform = None;
-        self.viewport_interaction.rotation_drag_start = None;
+    }
+
+    /// Compute the basis quaternion to apply to the gizmo axes for the
+    /// currently selected entity. World space when the toolbar toggle is off,
+    /// the entity's rotation when on.
+    fn current_gizmo_basis(&self, transform: &Transform) -> glam::Quat {
+        if self.ed.viewport_toolbar.local_space {
+            transform.rotation.normalize()
+        } else {
+            glam::Quat::IDENTITY
+        }
+    }
+
+    /// Translation snap step (world units) — `0.0` when snap is disabled.
+    /// Rotate / scale snap is deferred until the toolbar exposes them
+    /// independently; for now they always run unsnapped.
+    fn current_translate_snap_step(&self) -> f32 {
+        if self.ed.viewport_toolbar.snap_enabled {
+            self.ed.viewport_toolbar.snap_grid_size.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn begin_gizmo_drag(
@@ -5459,72 +5529,81 @@ impl App {
     ) {
         self.viewport_interaction.drag_entity = Some(entity);
         self.viewport_interaction.drag_origin_transform = Some(transform);
-        self.viewport_interaction.rotation_drag_start = None;
         self.viewport_interaction.gizmo.mode = self.ed.viewport.gizmo_mode;
 
-        match self.ed.viewport.gizmo_mode {
-            GizmoMode::Translate | GizmoMode::Scale => {
-                self.viewport_interaction
-                    .gizmo
-                    .begin_drag(axis, ray, &transform);
-            }
-            GizmoMode::Rotate => {
-                if let Some(start) = rotation_drag_vector(ray, &transform, axis) {
-                    self.viewport_interaction.gizmo.active_axis = Some(axis);
-                    self.viewport_interaction.gizmo.is_dragging = true;
-                    self.viewport_interaction.rotation_drag_start = Some(start);
-                }
-            }
-        }
+        let basis = self.current_gizmo_basis(&transform);
+        let snap_step = match self.ed.viewport.gizmo_mode {
+            GizmoMode::Translate => self.current_translate_snap_step(),
+            GizmoMode::Rotate | GizmoMode::Scale => 0.0,
+        };
+        self.viewport_interaction
+            .gizmo
+            .begin_drag(axis, ray, &transform, basis, snap_step);
     }
 
     fn apply_gizmo_drag(&mut self, ray: &forge_renderer::Ray) {
         let Some(entity) = self.viewport_interaction.drag_entity else {
             return;
         };
-        let Some(axis) = self.viewport_interaction.gizmo.active_axis else {
-            return;
-        };
         let Some(origin_transform) = self.viewport_interaction.drag_origin_transform else {
             return;
         };
-        let Some(transform) = self.world.get_mut::<Transform>(entity) else {
-            self.clear_gizmo_drag();
-            return;
-        };
-
-        match self.viewport_interaction.gizmo.mode {
+        // Compute the new transform against the snapshot — never against the
+        // live transform — so frame-to-frame snap quantization doesn't compound.
+        let new_transform = match self.viewport_interaction.gizmo.mode {
             GizmoMode::Translate => {
-                let delta = self.viewport_interaction.gizmo.compute_drag_delta(
-                    axis,
-                    ray,
-                    &origin_transform,
-                );
-                transform.translation = origin_transform.translation + delta;
-            }
-            GizmoMode::Scale => {
-                let delta = self.viewport_interaction.gizmo.compute_drag_delta(
-                    axis,
-                    ray,
-                    &origin_transform,
-                );
-                let axis_delta = delta.dot(axis.direction());
-                let current = get_axis_component(origin_transform.scale, axis);
-                let next = (current + axis_delta).max(0.05);
-                transform.scale = origin_transform.scale;
-                set_axis_component(&mut transform.scale, axis, next);
+                let delta = self
+                    .viewport_interaction
+                    .gizmo
+                    .compute_drag_delta(ray, &origin_transform);
+                Transform {
+                    translation: origin_transform.translation + delta,
+                    ..origin_transform
+                }
             }
             GizmoMode::Rotate => {
-                let Some(start) = self.viewport_interaction.rotation_drag_start else {
-                    return;
-                };
-                let Some(current) = rotation_drag_vector(ray, &origin_transform, axis) else {
-                    return;
-                };
-                let angle = signed_angle_between(start, current, axis.direction());
-                transform.rotation = glam::Quat::from_axis_angle(axis.direction(), angle)
-                    * origin_transform.rotation;
+                let angle = self
+                    .viewport_interaction
+                    .gizmo
+                    .compute_drag_angle(ray, &origin_transform);
+                if let Some(axis) = self.viewport_interaction.gizmo.active_axis {
+                    let basis = self.current_gizmo_basis(&origin_transform);
+                    let axis_dir = GizmoState::axis_world_direction(axis, basis);
+                    if axis_dir == glam::Vec3::ZERO {
+                        origin_transform
+                    } else {
+                        let q = glam::Quat::from_axis_angle(axis_dir, angle);
+                        Transform {
+                            rotation: (q * origin_transform.rotation).normalize(),
+                            ..origin_transform
+                        }
+                    }
+                } else {
+                    origin_transform
+                }
             }
+            GizmoMode::Scale => {
+                let factor = self
+                    .viewport_interaction
+                    .gizmo
+                    .compute_drag_scale(ray, &origin_transform);
+                // Clamp to a small positive minimum so a drag past the origin
+                // doesn't flip the entity inside-out.
+                let clamped = glam::Vec3::new(
+                    (origin_transform.scale.x * factor.x).max(0.05),
+                    (origin_transform.scale.y * factor.y).max(0.05),
+                    (origin_transform.scale.z * factor.z).max(0.05),
+                );
+                Transform {
+                    scale: clamped,
+                    ..origin_transform
+                }
+            }
+        };
+        if let Some(transform) = self.world.get_mut::<Transform>(entity) {
+            *transform = new_transform;
+        } else {
+            self.clear_gizmo_drag();
         }
     }
 
@@ -5602,7 +5681,13 @@ impl App {
             selected_transform.and_then(|(_, transform)| {
                 let mut gizmo = GizmoState::new();
                 gizmo.mode = self.ed.viewport.gizmo_mode;
-                gizmo.hit_test(&ray, &transform, gizmo_scale_factor(&self.cam, &transform))
+                let basis = self.current_gizmo_basis(&transform);
+                gizmo.hit_test(
+                    &ray,
+                    &transform,
+                    gizmo_scale_factor(&self.cam, &transform),
+                    basis,
+                )
             })
         } else {
             None
@@ -5645,6 +5730,8 @@ impl App {
         if self.win.is_none() || self.gpu.is_none() {
             return;
         }
+
+        self.world.update_events();
 
         // Compute delta time
         let now = std::time::Instant::now();
@@ -5697,19 +5784,15 @@ impl App {
                         dy: self.mouse_delta.1 as f64,
                     });
                 }
-            }
-            // Update InputMap from InputState — take the map out, update, put back.
-            // This avoids holding two resource borrows simultaneously.
-            let mut map_taken: Option<forge_input::InputMap> = None;
-            if let Some(map) = self.world.resource_mut::<forge_input::InputMap>() {
-                map_taken = Some(std::mem::replace(map, forge_input::InputMap::new()));
-            }
-            if let Some(mut map) = map_taken {
-                if let Some(input) = self.world.resource::<forge_input::InputState>() {
-                    map.update(input);
+                if self.scroll_delta.abs() > 0.0 {
+                    input.process_event(&forge_input::state::RawInputEvent::MouseScroll {
+                        dx: 0.0,
+                        dy: self.scroll_delta as f64,
+                    });
                 }
-                self.world.insert_resource(map);
             }
+            update_play_input_map(&mut self.world);
+            update_player_intent_from_input(&mut self.world);
         }
 
         // Reset per-frame input accumulators
@@ -5734,28 +5817,25 @@ impl App {
         // On play-start: register a Rapier trimesh collider for every meshed chunk.
         if now_playing && !was_playing {
             // Collect chunk mesh data (immutable borrow) before mutably borrowing PhysicsWorld.
-            let chunk_data: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> =
-                self.world
-                    .resource::<forge_editor::VoxelWorldResource>()
-                    .map(|vr| {
-                        vr.chunk_meshes
-                            .iter()
-                            .map(|(&pos, mesh)| {
-                                let verts: Vec<[f32; 3]> = mesh
-                                    .vertices
-                                    .iter()
-                                    .map(|v| v.position)
-                                    .collect();
-                                let idxs: Vec<[u32; 3]> = mesh
-                                    .indices
-                                    .chunks_exact(3)
-                                    .map(|t| [t[0], t[1], t[2]])
-                                    .collect();
-                                (pos, verts, idxs)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let chunk_data: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> = self
+                .world
+                .resource::<forge_editor::VoxelWorldResource>()
+                .map(|vr| {
+                    vr.chunk_meshes
+                        .iter()
+                        .map(|(&pos, mesh)| {
+                            let verts: Vec<[f32; 3]> =
+                                mesh.vertices.iter().map(|v| v.position).collect();
+                            let idxs: Vec<[u32; 3]> = mesh
+                                .indices
+                                .chunks_exact(3)
+                                .map(|t| [t[0], t[1], t[2]])
+                                .collect();
+                            (pos, verts, idxs)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
 
             if let Some(pw) = self.world.resource_mut::<forge_physics::PhysicsWorld>() {
                 for (pos, verts, idxs) in chunk_data {
@@ -5766,31 +5846,31 @@ impl App {
 
         // During play: refresh Rapier colliders for any chunks remeshed by voxel physics.
         if now_playing {
-            let dirty: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> =
-                self.world
-                    .resource_mut::<forge_editor::VoxelWorldResource>()
-                    .map(|vr| {
-                        let dirty_pos = std::mem::take(&mut vr.dirty_collider_chunks);
-                        dirty_pos
-                            .into_iter()
-                            .map(|pos| {
-                                let (verts, idxs) = if let Some(mesh) = vr.chunk_meshes.get(&pos) {
-                                    let v: Vec<[f32; 3]> =
-                                        mesh.vertices.iter().map(|v| v.position).collect();
-                                    let i: Vec<[u32; 3]> = mesh
-                                        .indices
-                                        .chunks_exact(3)
-                                        .map(|t| [t[0], t[1], t[2]])
-                                        .collect();
-                                    (v, i)
-                                } else {
-                                    (Vec::new(), Vec::new()) // empty = remove collider
-                                };
-                                (pos, verts, idxs)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let dirty: Vec<(glam::IVec3, Vec<[f32; 3]>, Vec<[u32; 3]>)> = self
+                .world
+                .resource_mut::<forge_editor::VoxelWorldResource>()
+                .map(|vr| {
+                    let dirty_pos = std::mem::take(&mut vr.dirty_collider_chunks);
+                    dirty_pos
+                        .into_iter()
+                        .map(|pos| {
+                            let (verts, idxs) = if let Some(mesh) = vr.chunk_meshes.get(&pos) {
+                                let v: Vec<[f32; 3]> =
+                                    mesh.vertices.iter().map(|v| v.position).collect();
+                                let i: Vec<[u32; 3]> = mesh
+                                    .indices
+                                    .chunks_exact(3)
+                                    .map(|t| [t[0], t[1], t[2]])
+                                    .collect();
+                                (v, i)
+                            } else {
+                                (Vec::new(), Vec::new()) // empty = remove collider
+                            };
+                            (pos, verts, idxs)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
 
             if !dirty.is_empty() {
                 if let Some(pw) = self.world.resource_mut::<forge_physics::PhysicsWorld>() {
@@ -5804,6 +5884,15 @@ impl App {
         // If play mode just started this frame, run the input update that was
         // skipped above (because is_playing was false before process_deferred).
         if now_playing && !was_playing {
+            forge_gameplay::init_interaction_system(&mut self.world);
+            if let Some(player) = self.ed.play_mode.player_entity {
+                self.world
+                    .insert_resource(forge_gameplay::InteractionActor::new(player));
+                if !self.world.has::<forge_gameplay::Interactor>(player) {
+                    self.world
+                        .insert(player, forge_gameplay::Interactor::default());
+                }
+            }
             if let Some(input) = self.world.resource_mut::<forge_input::InputState>() {
                 if self.cursor_locked {
                     input.process_event(&forge_input::state::RawInputEvent::MouseDelta {
@@ -5812,16 +5901,8 @@ impl App {
                     });
                 }
             }
-            let mut map_taken: Option<forge_input::InputMap> = None;
-            if let Some(map) = self.world.resource_mut::<forge_input::InputMap>() {
-                map_taken = Some(std::mem::replace(map, forge_input::InputMap::new()));
-            }
-            if let Some(mut map) = map_taken {
-                if let Some(input) = self.world.resource::<forge_input::InputState>() {
-                    map.update(input);
-                }
-                self.world.insert_resource(map);
-            }
+            update_play_input_map(&mut self.world);
+            update_player_intent_from_input(&mut self.world);
         }
         let lock_cursor_on_play = self
             .world
@@ -5850,6 +5931,13 @@ impl App {
                 self.cam.position = pos;
                 self.cam.yaw = yaw;
             }
+            self.world
+                .remove_resource::<forge_gameplay::InteractionActor>();
+            self.world.remove_resource::<forge_gameplay::PlayerIntent>();
+            self.world
+                .remove_resource::<forge_gameplay::InteractionTarget>();
+            self.world
+                .remove_resource::<forge_ecs::Events<forge_gameplay::InteractionEvent>>();
             // Exiting play mode: release cursor
             if let Some(w) = self.win.as_ref() {
                 let _ = w.set_cursor_grab(winit::window::CursorGrabMode::None);
@@ -5930,34 +6018,18 @@ impl App {
             }
         }
 
-        // Play mode: fixed-timestep physics ticks driven by an accumulator so
-        // frame hitches don't cause giant unstable steps.
-        const FIXED_DT: f32 = 1.0 / 60.0;
-        const MAX_SUBSTEPS: u32 = 5;
-
         if self.ed.play_mode.is_playing() {
             // Advance Time first so delta_seconds() is available (capped by forge-core).
             if let Some(time) = self.world.resource_mut::<forge_core::Time>() {
                 time.update();
             }
-            let frame_dt = self
-                .world
-                .resource::<forge_core::Time>()
-                .map(|t| t.delta_seconds())
-                .unwrap_or(0.0);
-            self.physics_accumulator += frame_dt;
 
-            // Clamp accumulator to avoid runaway on very large catchups.
-            self.physics_accumulator = self.physics_accumulator.min(FIXED_DT * MAX_SUBSTEPS as f32);
-
-            let mut steps_done = 0;
-            while self.physics_accumulator >= FIXED_DT && steps_done < MAX_SUBSTEPS {
-                forge_physics::character_controller_system(&mut self.world);
-                forge_physics::ground_detection_system(&mut self.world);
-                forge_physics::physics_update_system(&mut self.world);
-                self.physics_accumulator -= FIXED_DT;
-                steps_done += 1;
-            }
+            // character_controller_system now uses Rapier's KinematicCharacterController
+            // internally, and physics_update_system owns fixed-step accumulation.
+            // Keep one accumulator so substeps are neither skipped nor multiplied.
+            forge_physics::character_controller_system(&mut self.world);
+            forge_physics::physics_update_system(&mut self.world);
+            run_gameplay_interaction_systems(&mut self.world);
         } else {
             // In editor mode, still tick physics once per frame so voxel physics /
             // any passive systems stay alive — they don't need fixed-step behaviour.
@@ -5972,7 +6044,7 @@ impl App {
                     (
                         cc.yaw,
                         cc.pitch,
-                        cc.camera_mode.clone(),
+                        cc.camera_mode,
                         cc.eye_height,
                         cc.camera_distance,
                         cc.camera_height_offset,
@@ -5987,39 +6059,36 @@ impl App {
                         state.player_position = pos;
                         state.yaw = yaw;
                         state.pitch = pitch;
+                        let prev_mode = state.mode.clone();
                         state.mode = mode.into();
                         state.eye_height = eye_h;
                         state.distance = dist;
                         state.height_offset = height_off;
+                        // TopDown: only initialize pivot+height when first entering the mode.
+                        // After that, the RTS input system owns pivot/height/yaw — do not snap
+                        // them to the player position every frame.
+                        if state.mode == GameCameraMode::TopDown
+                            && prev_mode != GameCameraMode::TopDown
+                        {
+                            state.top_down.pivot = pos;
+                            // Start at a comfortable overhead height.
+                            state.top_down.height = 40.0;
+                            state.top_down.yaw = 0.0;
+                        }
                     }
                 }
             }
-            // Compute the editor camera position/orientation from the game camera state
-            // so the 3D renderer draws from the game camera's perspective.
+            // Apply RTS-style input to the top-down camera pivot/zoom/yaw.
+            top_down_camera_input(&mut self.world);
+            // Sync editor render-camera to the play-mode game camera. Uses
+            // the single shared placement helper so this code path can never
+            // disagree with `game_camera_system`.
             if let Some(state) = self.world.resource::<GameCameraState>() {
-                let eye = match state.mode {
-                    GameCameraMode::FirstPerson => {
-                        state.player_position + glam::Vec3::new(0.0, state.eye_height, 0.0)
-                    }
-                    GameCameraMode::ThirdPerson => {
-                        let target =
-                            state.player_position + glam::Vec3::new(0.0, state.height_offset, 0.0);
-                        let rot = glam::Quat::from_rotation_y(state.yaw)
-                            * glam::Quat::from_rotation_x(state.pitch);
-                        target + rot * glam::Vec3::new(0.0, 0.0, state.distance)
-                    }
-                };
-                self.cam.position = eye;
-                self.cam.yaw = state.yaw;
-                self.cam.pitch = state.pitch;
-                // Update focus so view_matrix (look_at_rh) works correctly.
-                let fwd = glam::Vec3::new(
-                    state.yaw.cos() * state.pitch.cos(),
-                    state.pitch.sin(),
-                    state.yaw.sin() * state.pitch.cos(),
-                )
-                .normalize();
-                self.cam.focus = eye + fwd;
+                let p = forge_renderer::compute_camera_placement(state);
+                self.cam.position = p.eye;
+                self.cam.focus = p.focus;
+                self.cam.yaw = p.yaw;
+                self.cam.pitch = p.pitch;
             }
         }
 
@@ -6059,7 +6128,7 @@ impl App {
                     .ed
                     .placement_drag
                     .as_ref()
-                    .map_or(false, |d| d.over_viewport);
+                    .is_some_and(|d| d.over_viewport);
                 if drag_over {
                     let hit_pos = self.ed.viewport.viewport_rect.and_then(|rect| {
                         let (cx, cy) = self.last_cursor_pos?;
@@ -6108,8 +6177,19 @@ impl App {
                     ctx.set_cursor_icon(self.viewport_interaction.cursor_icon);
                 }
 
+                let selected_transform = self
+                    .ed
+                    .selection
+                    .primary()
+                    .and_then(|entity| self.world.get::<Transform>(entity).copied());
+                let gizmo_basis = if self.ed.viewport_toolbar.local_space {
+                    selected_transform
+                        .map(|t| t.rotation.normalize())
+                        .unwrap_or(glam::Quat::IDENTITY)
+                } else {
+                    glam::Quat::IDENTITY
+                };
                 let overlay = ViewportOverlayState {
-                    show_grid: self.ed.viewport.show_grid,
                     show_gizmos: self.ed.viewport.show_gizmos,
                     gizmo_mode: if self.viewport_interaction.gizmo.is_dragging {
                         self.viewport_interaction.gizmo.mode
@@ -6118,12 +6198,8 @@ impl App {
                     },
                     highlighted_axis: self.viewport_interaction.gizmo.active_axis,
                     is_dragging_gizmo: self.viewport_interaction.gizmo.is_dragging,
+                    gizmo_basis,
                 };
-                let selected_transform = self
-                    .ed
-                    .selection
-                    .primary()
-                    .and_then(|entity| self.world.get::<Transform>(entity).copied());
                 paint_viewport_overlays(ctx, rect, &self.cam, overlay, selected_transform);
 
                 // Play-mode HUD: camera mode + controls hint
@@ -6134,14 +6210,12 @@ impl App {
                         .map(|s| match s.mode {
                             GameCameraMode::FirstPerson => "Camera: First Person",
                             GameCameraMode::ThirdPerson => "Camera: Third Person",
+                            GameCameraMode::TopDown => "Camera: Top Down",
                         })
                         .unwrap_or("Camera: Unknown");
 
                     let hud_painter = ctx
-                        .layer_painter(LayerId::new(
-                            Order::Foreground,
-                            Id::new("play_hud_overlay"),
-                        ))
+                        .layer_painter(LayerId::new(Order::Foreground, Id::new("play_hud_overlay")))
                         .with_clip_rect(rect);
 
                     let bg = Color32::from_black_alpha(140);
@@ -6286,7 +6360,7 @@ impl App {
             let mut shared = self
                 .viewport_shared
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(recover_viewport_poison);
             let active_ids: HashSet<ViewportId> = fo.viewport_output.keys().cloned().collect();
             let stale: Vec<ViewportId> = shared
                 .children

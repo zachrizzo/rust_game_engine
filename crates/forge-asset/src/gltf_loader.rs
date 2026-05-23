@@ -7,43 +7,45 @@ pub fn load_gltf(path: &std::path::Path) -> ForgeResult<Mesh> {
     let (document, buffers, _) =
         gltf::import(path).map_err(|e| ForgeError::asset_load_failed(&path_str, e))?;
 
-    for mesh in document.meshes() {
-        for primitive in mesh.primitives() {
-            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    // Load the first primitive of the first mesh found. Multi-mesh glTF files
+    // are not currently supported by the engine.
+    let primitive = document
+        .meshes()
+        .flat_map(|m| m.primitives())
+        .next()
+        .ok_or_else(|| ForgeError::asset_load_failed(&path_str, NoMeshesFound))?;
 
-            let positions: Vec<[f32; 3]> = reader
-                .read_positions()
-                .ok_or_else(|| ForgeError::asset_load_failed(&path_str, MissingPositionData))?
-                .collect();
-            let normals: Vec<[f32; 3]> = reader
-                .read_normals()
-                .map(|n| n.collect())
-                .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
-            let tex_coords: Vec<[f32; 2]> = reader
-                .read_tex_coords(0)
-                .map(|t| t.into_f32().collect())
-                .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
 
-            let vertices: Vec<Vertex> = positions
-                .iter()
-                .enumerate()
-                .map(|(i, pos)| Vertex {
-                    position: *pos,
-                    normal: normals[i],
-                    uv: tex_coords[i],
-                })
-                .collect();
+    let positions: Vec<[f32; 3]> = reader
+        .read_positions()
+        .ok_or_else(|| ForgeError::asset_load_failed(&path_str, MissingPositionData))?
+        .collect();
+    let normals: Vec<[f32; 3]> = reader
+        .read_normals()
+        .map(|n| n.collect())
+        .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; positions.len()]);
+    let tex_coords: Vec<[f32; 2]> = reader
+        .read_tex_coords(0)
+        .map(|t| t.into_f32().collect())
+        .unwrap_or_else(|| vec![[0.0, 0.0]; positions.len()]);
 
-            let indices: Vec<u32> = reader
-                .read_indices()
-                .map(|idx| idx.into_u32().collect())
-                .unwrap_or_else(|| (0..vertices.len() as u32).collect());
+    let vertices: Vec<Vertex> = positions
+        .iter()
+        .enumerate()
+        .map(|(i, pos)| Vertex {
+            position: *pos,
+            normal: normals[i],
+            uv: tex_coords[i],
+        })
+        .collect();
 
-            return Ok(Mesh { vertices, indices });
-        }
-    }
+    let indices: Vec<u32> = reader
+        .read_indices()
+        .map(|idx| idx.into_u32().collect())
+        .unwrap_or_else(|| (0..vertices.len() as u32).collect());
 
-    Err(ForgeError::asset_load_failed(&path_str, NoMeshesFound))
+    Ok(Mesh { vertices, indices })
 }
 
 /// Sentinel error for missing position data in a glTF primitive.

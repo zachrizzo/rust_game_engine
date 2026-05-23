@@ -277,12 +277,16 @@ struct BloomParams {
     texel_size_y: f32,
 }
 
-/// Default bloom threshold and intensity used by extract, blur, and composite.
+// Bloom pass is scaffolded but not yet wired into render_frame; keep the
+// defaults and helper available for when it is enabled.
+#[allow(dead_code)]
 const BLOOM_THRESHOLD: f32 = 0.8;
+#[allow(dead_code)]
 const BLOOM_INTENSITY: f32 = 0.3;
 
 impl BloomParams {
     /// Create bloom params with default threshold/intensity and the given texel offsets.
+    #[allow(dead_code)]
     fn with_texel_size(texel_size_x: f32, texel_size_y: f32) -> Self {
         Self {
             threshold: BLOOM_THRESHOLD,
@@ -319,22 +323,34 @@ impl HdrRenderTarget {
         let h = height.max(1);
 
         let (color_tex, color_view) = gpu_util::create_texture_2d(
-            device, "hdr_color", w, h,
+            device,
+            "hdr_color",
+            w,
+            h,
             wgpu::TextureFormat::Rgba16Float,
             gpu_util::ATTACHMENT_USAGE.union(wgpu::TextureUsages::COPY_SRC),
         );
         let (depth_tex, depth_view) = gpu_util::create_texture_2d(
-            device, "hdr_depth", w, h,
+            device,
+            "hdr_depth",
+            w,
+            h,
             wgpu::TextureFormat::Depth32Float,
             gpu_util::ATTACHMENT_USAGE,
         );
         let (normal_roughness_tex, normal_roughness_view) = gpu_util::create_texture_2d(
-            device, "gbuf_normal_roughness", w, h,
+            device,
+            "gbuf_normal_roughness",
+            w,
+            h,
             wgpu::TextureFormat::Rgba16Float,
             gpu_util::ATTACHMENT_USAGE,
         );
         let (motion_tex, motion_view) = gpu_util::create_texture_2d(
-            device, "gbuf_motion_vectors", w, h,
+            device,
+            "gbuf_motion_vectors",
+            w,
+            h,
             wgpu::TextureFormat::Rg16Float,
             gpu_util::ATTACHMENT_USAGE,
         );
@@ -551,12 +567,20 @@ impl TaaPass {
         let w = width.max(1);
         let h = height.max(1);
         let (ht, hv) = gpu_util::create_texture_2d(
-            device, "taa_history", w, h,
-            wgpu::TextureFormat::Rgba16Float, Self::TAA_RT_USAGE,
+            device,
+            "taa_history",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
+            Self::TAA_RT_USAGE,
         );
         let (ot, ov) = gpu_util::create_texture_2d(
-            device, "taa_output", w, h,
-            wgpu::TextureFormat::Rgba16Float, Self::TAA_RT_USAGE,
+            device,
+            "taa_output",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
+            Self::TAA_RT_USAGE,
         );
         (ht, hv, ot, ov)
     }
@@ -583,6 +607,10 @@ impl TaaPass {
 // ---------------------------------------------------------------------------
 
 /// GPU resources for the bloom post-process (extract + blur + composite).
+///
+/// Currently instantiated and resized but not yet invoked from `render_frame`;
+/// fields hold GPU resources for when the bloom pass is enabled.
+#[allow(dead_code)]
 struct BloomPass {
     extract_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
@@ -619,8 +647,7 @@ impl BloomPass {
             source: wgpu::ShaderSource::Wgsl(BLOOM_COMPOSITE_SRC.into()),
         });
 
-        let bloom_bgl =
-            gpu_util::create_texture_sampler_uniform_bgl(device, "bloom_bgl", true);
+        let bloom_bgl = gpu_util::create_texture_sampler_uniform_bgl(device, "bloom_bgl", true);
 
         let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom_composite_bgl"),
@@ -666,13 +693,31 @@ impl BloomPass {
 
         let bloom_fmt = wgpu::TextureFormat::Bgra8UnormSrgb;
         let extract_pipeline = gpu_util::create_fullscreen_pipeline(
-            device, "bloom_extract", &bloom_shader, "vs", "fs_extract", bloom_fmt, &[&bloom_bgl],
+            device,
+            "bloom_extract",
+            &bloom_shader,
+            "vs",
+            "fs_extract",
+            bloom_fmt,
+            &[&bloom_bgl],
         );
         let blur_pipeline = gpu_util::create_fullscreen_pipeline(
-            device, "bloom_blur", &bloom_shader, "vs", "fs_blur", bloom_fmt, &[&bloom_bgl],
+            device,
+            "bloom_blur",
+            &bloom_shader,
+            "vs",
+            "fs_blur",
+            bloom_fmt,
+            &[&bloom_bgl],
         );
         let composite_pipeline = gpu_util::create_fullscreen_pipeline(
-            device, "bloom_composite", &composite_shader, "vs", "fs_composite", output_format, &[&composite_bgl],
+            device,
+            "bloom_composite",
+            &composite_shader,
+            "vs",
+            "fs_composite",
+            output_format,
+            &[&composite_bgl],
         );
 
         let sampler = gpu_util::create_linear_sampler(device, "bloom_sampler");
@@ -720,16 +765,27 @@ impl BloomPass {
         let bw = (width / 2).max(1);
         let bh = (height / 2).max(1);
         let (ta, va) = gpu_util::create_texture_2d(
-            device, "bloom_a", bw, bh,
-            wgpu::TextureFormat::Bgra8UnormSrgb, gpu_util::ATTACHMENT_USAGE,
+            device,
+            "bloom_a",
+            bw,
+            bh,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu_util::ATTACHMENT_USAGE,
         );
         let (tb, vb) = gpu_util::create_texture_2d(
-            device, "bloom_b", bw, bh,
-            wgpu::TextureFormat::Bgra8UnormSrgb, gpu_util::ATTACHMENT_USAGE,
+            device,
+            "bloom_b",
+            bw,
+            bh,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            gpu_util::ATTACHMENT_USAGE,
         );
 
         let (scene_copy_tex, scene_copy_view) = gpu_util::create_texture_2d(
-            device, "scene_copy", width.max(1), height.max(1),
+            device,
+            "scene_copy",
+            width.max(1),
+            height.max(1),
             output_format,
             wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST),
         );
@@ -1105,7 +1161,11 @@ impl HiZPass {
 
             let label = format!("hiz_downsample_mip{mip}");
             gpu_util::dispatch_compute(
-                encoder, &label, &self.downsample_pipeline, &bg, (wg_x, wg_y, 1),
+                encoder,
+                &label,
+                &self.downsample_pipeline,
+                &bg,
+                (wg_x, wg_y, 1),
             );
 
             input_w = output_w;
@@ -1195,8 +1255,7 @@ impl SsrPass {
             source: wgpu::ShaderSource::Wgsl(SSR_COMPUTE_SRC.into()),
         });
 
-        let compute_bgl =
-            gpu_util::create_screen_trace_compute_bgl(device, "ssr_compute_bgl");
+        let compute_bgl = gpu_util::create_screen_trace_compute_bgl(device, "ssr_compute_bgl");
 
         let compute_pipeline = gpu_util::create_compute_pipeline(
             device,
@@ -1275,7 +1334,11 @@ impl SsrPass {
         );
 
         let (output_tex, output_view) = gpu_util::create_storage_texture_2d(
-            device, "ssr_output", w, h, wgpu::TextureFormat::Rgba16Float,
+            device,
+            "ssr_output",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
         );
 
         let sampler = gpu_util::create_linear_sampler(device, "ssr_sampler");
@@ -1379,8 +1442,7 @@ impl SsgiPass {
             source: wgpu::ShaderSource::Wgsl(SSGI_COMPUTE_SRC.into()),
         });
 
-        let compute_bgl =
-            gpu_util::create_screen_trace_compute_bgl(device, "ssgi_compute_bgl");
+        let compute_bgl = gpu_util::create_screen_trace_compute_bgl(device, "ssgi_compute_bgl");
 
         let compute_pipeline = gpu_util::create_compute_pipeline(
             device,
@@ -1396,8 +1458,7 @@ impl SsgiPass {
             source: wgpu::ShaderSource::Wgsl(SSGI_COMPOSITE_SRC.into()),
         });
 
-        let composite_bgl =
-            gpu_util::create_texture_sampler_bgl(device, "ssgi_composite_bgl");
+        let composite_bgl = gpu_util::create_texture_sampler_bgl(device, "ssgi_composite_bgl");
 
         let composite_pipeline = gpu_util::create_fullscreen_pipeline_with_blend(
             device,
@@ -1427,7 +1488,11 @@ impl SsgiPass {
         );
 
         let (output_tex, output_view) = gpu_util::create_storage_texture_2d(
-            device, "ssgi_output", w, h, wgpu::TextureFormat::Rgba16Float,
+            device,
+            "ssgi_output",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
         );
 
         let sampler = gpu_util::create_linear_sampler(device, "ssgi_sampler");
@@ -1620,7 +1685,11 @@ impl SdfTracePass {
         );
 
         let (output_tex, output_view) = gpu_util::create_storage_texture_2d(
-            device, "sdf_trace_output", w, h, wgpu::TextureFormat::Rgba16Float,
+            device,
+            "sdf_trace_output",
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
         );
 
         let sampler = gpu_util::create_linear_sampler(device, "sdf_trace_sampler");
@@ -1852,7 +1921,7 @@ impl FrameRenderer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         output_view: &wgpu::TextureView,
-        output_texture: &wgpu::Texture,
+        _output_texture: &wgpu::Texture,
         world: &World,
     ) {
         // ---------------------------------------------------------------
@@ -2166,11 +2235,14 @@ impl FrameRenderer {
                 &self.ssr.sampler,
             );
 
-            let (wg_x, wg_y) = gpu_util::compute_workgroups_2d(
-                self.hdr_rt.width, self.hdr_rt.height,
-            );
+            let (wg_x, wg_y) =
+                gpu_util::compute_workgroups_2d(self.hdr_rt.width, self.hdr_rt.height);
             gpu_util::dispatch_compute(
-                encoder, "ssr_trace", &self.ssr.compute_pipeline, &ssr_bg, (wg_x, wg_y, 1),
+                encoder,
+                "ssr_trace",
+                &self.ssr.compute_pipeline,
+                &ssr_bg,
+                (wg_x, wg_y, 1),
             );
         }
 
@@ -2237,11 +2309,14 @@ impl FrameRenderer {
                 &self.ssgi.sampler,
             );
 
-            let (wg_x, wg_y) = gpu_util::compute_workgroups_2d(
-                self.hdr_rt.width, self.hdr_rt.height,
-            );
+            let (wg_x, wg_y) =
+                gpu_util::compute_workgroups_2d(self.hdr_rt.width, self.hdr_rt.height);
             gpu_util::dispatch_compute(
-                encoder, "ssgi_trace", &self.ssgi.compute_pipeline, &ssgi_bg, (wg_x, wg_y, 1),
+                encoder,
+                "ssgi_trace",
+                &self.ssgi.compute_pipeline,
+                &ssgi_bg,
+                (wg_x, wg_y, 1),
             );
         }
 

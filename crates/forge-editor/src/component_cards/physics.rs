@@ -1,19 +1,14 @@
 //! RigidBody + Collider component cards (both removable).
 
 use crate::component_cards::{
-    card_frame, checkbox_row, drag_value_row, enum_combo_row, half_height_radius_rows, vec3_row,
-    RANGE_POSITIVE, RANGE_POSITIVE_NONZERO,
+    RANGE_POSITIVE, RANGE_POSITIVE_NONZERO, card_frame, checkbox_row, drag_value_row,
+    enum_combo_row, half_height_radius_rows, vec3_row,
 };
 use crate::theme::COMP_PHYSICS;
 use forge_ecs::{Entity, World};
 use forge_physics::{Collider, ColliderShape, RigidBody, RigidBodyType};
 
-const BODY_TYPE_VARIANTS: &[&str] = &[
-    "Dynamic",
-    "Fixed",
-    "KinematicPosition",
-    "KinematicVelocity",
-];
+const BODY_TYPE_VARIANTS: &[&str] = &["Dynamic", "Fixed", "KinematicPosition", "KinematicVelocity"];
 
 const COLLIDER_SHAPE_VARIANTS: &[&str] = &["Ball", "Box", "Capsule", "Cylinder"];
 
@@ -86,7 +81,6 @@ pub fn rigid_body_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) 
     if result.changed {
         if let Some(rb) = world.get_mut::<RigidBody>(entity) {
             rb.body_type = match body_type_idx {
-                0 => RigidBodyType::Dynamic,
                 1 => RigidBodyType::Fixed,
                 2 => RigidBodyType::KinematicPositionBased,
                 3 => RigidBodyType::KinematicVelocityBased,
@@ -195,14 +189,7 @@ pub fn collider_card_ui(ui: &mut egui::Ui, world: &mut World, entity: Entity) {
                 _ => {}
             }
 
-            changed |= drag_value_row(
-                ui,
-                "Friction",
-                &mut friction,
-                0.01,
-                RANGE_POSITIVE,
-                None,
-            );
+            changed |= drag_value_row(ui, "Friction", &mut friction, 0.01, RANGE_POSITIVE, None);
             changed |= drag_value_row(
                 ui,
                 "Restitution",

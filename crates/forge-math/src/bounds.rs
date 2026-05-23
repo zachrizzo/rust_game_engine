@@ -58,10 +58,7 @@ impl Aabb {
             Vec3::new(self.max.x, self.max.y, self.max.z),
         ];
 
-        let world_corners: Vec<Vec3> = corners
-            .iter()
-            .map(|c| model.transform_point3(*c))
-            .collect();
+        let world_corners: Vec<Vec3> = corners.iter().map(|c| model.transform_point3(*c)).collect();
 
         Self::from_points(&world_corners)
     }

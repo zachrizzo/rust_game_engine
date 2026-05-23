@@ -41,24 +41,14 @@ pub trait FilterTab: PartialEq + Copy {
 ///
 /// `current` is updated in-place when the user clicks a tab. Returns `true`
 /// if the active tab changed this frame.
-pub fn filter_tabs<T: FilterTab>(
-    ui: &mut egui::Ui,
-    options: &[T],
-    current: &mut T,
-) -> bool {
+pub fn filter_tabs<T: FilterTab>(ui: &mut egui::Ui, options: &[T], current: &mut T) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         for option in options {
-            let is_active = *current == *option;
-            let text_color = if is_active {
-                theme::TEXT_PRIMARY
+            let (text_color, bg) = if *current == *option {
+                (theme::TEXT_PRIMARY, theme::ACCENT)
             } else {
-                theme::TEXT_SECONDARY
-            };
-            let bg = if is_active {
-                theme::ACCENT
-            } else {
-                egui::Color32::TRANSPARENT
+                (theme::TEXT_SECONDARY, egui::Color32::TRANSPARENT)
             };
             let btn = egui::Button::new(
                 egui::RichText::new(option.label())
@@ -150,11 +140,7 @@ pub fn matches_search(text: &str, filter_lower: &str) -> bool {
 /// settings_panel and landscape_panel.
 ///
 /// Returns `true` when the slider value changed.
-pub fn labeled_slider_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    slider: egui::Slider<'_>,
-) -> bool {
+pub fn labeled_slider_row(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
@@ -171,11 +157,7 @@ pub fn labeled_slider_row(
 /// in landscape_panel and settings_panel.
 ///
 /// Returns `true` when the value changed.
-pub fn labeled_drag_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    drag: egui::DragValue<'_>,
-) -> bool {
+pub fn labeled_drag_row(ui: &mut egui::Ui, label: &str, drag: egui::DragValue<'_>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
@@ -191,9 +173,7 @@ pub fn labeled_drag_row(
 /// Create a `CollapsingHeader` with the standard Forge theme: white
 /// `TEXT_PRIMARY` label text.  The returned header still needs `.show()`.
 pub fn themed_collapsing_header(label: &str) -> egui::CollapsingHeader {
-    egui::CollapsingHeader::new(
-        egui::RichText::new(label).color(theme::TEXT_PRIMARY),
-    )
+    egui::CollapsingHeader::new(egui::RichText::new(label).color(theme::TEXT_PRIMARY))
 }
 
 // ---------------------------------------------------------------------------
@@ -255,9 +235,9 @@ pub fn range_drag_row(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        let (left, right) = values.split_at_mut(1);
-        let mut dv_min = egui::DragValue::new(&mut left[0]).speed(speed).prefix("min: ");
-        let mut dv_max = egui::DragValue::new(&mut right[0]).speed(speed).prefix("max: ");
+        let [min_val, max_val] = values;
+        let mut dv_min = egui::DragValue::new(min_val).speed(speed).prefix("min: ");
+        let mut dv_max = egui::DragValue::new(max_val).speed(speed).prefix("max: ");
         if let Some(s) = suffix {
             dv_min = dv_min.suffix(s);
             dv_max = dv_max.suffix(s);
@@ -345,13 +325,13 @@ pub fn labeled_color_row(ui: &mut egui::Ui, label: &str, color: &mut [f32; 3]) -
 ///
 /// Returns `true` if an item was removed.
 pub fn apply_deferred_delete<T>(list: &mut Vec<T>, delete_index: Option<usize>) -> bool {
-    if let Some(idx) = delete_index {
-        if idx < list.len() {
+    match delete_index {
+        Some(idx) if idx < list.len() => {
             list.remove(idx);
-            return true;
+            true
         }
+        _ => false,
     }
-    false
 }
 
 // ---------------------------------------------------------------------------
@@ -370,26 +350,19 @@ pub fn active_toggle_button(
     min_size: egui::Vec2,
     tooltip: Option<&str>,
 ) -> bool {
-    let text_color = if active {
-        theme::TEXT_PRIMARY
+    let (text_color, fill) = if active {
+        (theme::TEXT_PRIMARY, theme::ACCENT)
     } else {
-        theme::TEXT_SECONDARY
-    };
-    let fill = if active {
-        theme::ACCENT
-    } else {
-        egui::Color32::TRANSPARENT
+        (theme::TEXT_SECONDARY, egui::Color32::TRANSPARENT)
     };
     let btn = egui::Button::new(egui::RichText::new(label).color(text_color))
         .fill(fill)
         .corner_radius(theme::CORNER_RADIUS)
         .min_size(min_size);
-    let resp = ui.add(btn);
-    let resp = if let Some(tip) = tooltip {
-        resp.on_hover_text(tip)
-    } else {
-        resp
-    };
+    let mut resp = ui.add(btn);
+    if let Some(tip) = tooltip {
+        resp = resp.on_hover_text(tip);
+    }
     resp.clicked()
 }
 
@@ -464,17 +437,25 @@ pub fn default_voxel_material(id: u16) -> forge_terrain::VoxelMaterial {
 // Separate-viewport wrapper  (Round 3, DRY fix #6)
 // ---------------------------------------------------------------------------
 
+/// Outcome of a [`show_in_viewport`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportResult {
+    /// Viewport is still open; nothing to do.
+    Open,
+    /// User clicked the "Dock into Editor" button — switch back to embedded.
+    Dock,
+    /// User closed the viewport (OS close button or in-panel Close button).
+    Close,
+}
+
 /// Show a panel in a separate OS viewport (egui immediate viewport).
 ///
 /// Handles the boilerplate shared by `OutputLog::show_as_viewport` and
 /// `ScriptEditorPanel::show_as_viewport`:
 /// - create a viewport with the given title, size, and min size
 /// - check for close-requested
-/// - render a "Dock into Editor" button at the top
+/// - render "Dock into Editor" and "Close" buttons at the top
 /// - call `content_fn` with the remaining UI area
-///
-/// Returns `true` if the user closed or docked the viewport (so the caller
-/// should set `use_separate_window = false`).
 pub fn show_in_viewport(
     ctx: &egui::Context,
     viewport_hash: &str,
@@ -483,18 +464,17 @@ pub fn show_in_viewport(
     min_size: egui::Vec2,
     dock_tooltip: &str,
     mut content_fn: impl FnMut(&mut egui::Ui),
-) -> u8 {
+) -> ViewportResult {
     let viewport_id = egui::ViewportId::from_hash_of(viewport_hash);
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(size)
         .with_min_inner_size(min_size);
 
-    // 0 = open, 1 = dock (back to embedded), 2 = close (fully closed)
-    let mut result: u8 = 0;
+    let mut result = ViewportResult::Open;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         if ctx.input(|i| i.viewport().close_requested()) {
-            result = 2; // OS close button → fully close
+            result = ViewportResult::Close;
             return;
         }
 
@@ -503,7 +483,7 @@ pub fn show_in_viewport(
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if dock_button(ui, dock_tooltip) {
-                        result = 1; // dock button → switch to embedded
+                        result = ViewportResult::Dock;
                     }
                     ui.separator();
                     if ui
@@ -514,7 +494,7 @@ pub fn show_in_viewport(
                         )
                         .clicked()
                     {
-                        result = 2; // close button → fully close
+                        result = ViewportResult::Close;
                     }
                 });
                 ui.separator();
@@ -669,9 +649,7 @@ pub fn editable_list_section<T>(
                         });
                 });
             }
-            if apply_deferred_delete(items, delete_index) {
-                changed = true;
-            }
+            changed |= apply_deferred_delete(items, delete_index);
             if ui.button(add_label).clicked() {
                 items.push(make_default());
                 changed = true;

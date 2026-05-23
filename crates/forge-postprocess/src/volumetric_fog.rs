@@ -12,9 +12,8 @@
 //! - Optional half-resolution rendering for performance
 
 use crate::common::{
-    PostProcessEffect, Quality, QualityPreset, ValidateConfig,
-    clamp_f32, clamp_u32, postprocess_config,
-    DEFAULT_ENABLED, DEFAULT_HALF_RES, DEFAULT_MAX_DISTANCE,
+    DEFAULT_ENABLED, DEFAULT_HALF_RES, DEFAULT_MAX_DISTANCE, PostProcessEffect, Quality,
+    QualityPreset, ValidateConfig, clamp_f32, clamp_u32, postprocess_config,
 };
 
 postprocess_config! {
@@ -228,7 +227,8 @@ mod tests {
             max_distance: 0.0,
             fog_color: [-1.0, 2.0, 0.5],
             ..VolumetricFogConfig::default()
-        }.validated();
+        }
+        .validated();
         assert_eq!(cfg.density, 0.0);
         assert_eq!(cfg.phase_g, 1.0);
         assert_eq!(cfg.step_count, 1);

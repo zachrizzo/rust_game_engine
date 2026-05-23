@@ -192,7 +192,8 @@ impl EditorCamera {
             let forward = self.forward();
             let zoom_delta = forward * scroll * self.speed * ZOOM_SPEED_FACTOR;
             self.position += zoom_delta;
-            self.distance = (self.distance - scroll * self.speed * ZOOM_SPEED_FACTOR).max(MIN_ORBIT_DISTANCE);
+            self.distance =
+                (self.distance - scroll * self.speed * ZOOM_SPEED_FACTOR).max(MIN_ORBIT_DISTANCE);
             self.focus = self.position + forward * self.distance;
             changed = true;
         }

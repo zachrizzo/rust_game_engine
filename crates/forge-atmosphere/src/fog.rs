@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::common::{blend_color, clamp_non_negative, clamp_unit, exp_decay, Color3};
+use crate::common::{Color3, blend_color, clamp_non_negative, clamp_unit, exp_decay};
 
 /// Configuration for distance/height fog.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,17 +42,13 @@ impl FogConfig {
         }
 
         let dist = distance - self.start_distance;
-        // DRY Fix #3: Use shared `exp_decay` instead of inline `(-x * k).exp()`.
-        // Exponential distance fog: 1.0 - e^(-dist * density)
+        // Exponential distance fog: 1 - e^(-dist * density), denser near ground.
         let distance_factor = 1.0 - exp_decay(dist, self.density);
-        // Height-based falloff: fog is denser near ground
         let height_factor = exp_decay(height.max(0.0), self.height_falloff);
 
         clamp_unit(distance_factor * height_factor)
     }
 
-    // DRY Fix #6: `apply_fog` method so every consumer does not have to
-    // manually write `lerp_color(&fragment, &fog.color, fog.fog_factor(...))`.
     /// Apply fog to a fragment color, blending toward `self.color` by the
     /// computed fog factor.
     ///
@@ -62,7 +58,6 @@ impl FogConfig {
         blend_color(fragment_color, &self.color, factor)
     }
 
-    // DRY Fix #8 (fog portion): Validate/clamp fields to valid ranges.
     /// Clamp all fields to valid ranges in-place.
     pub fn validate(&mut self) {
         self.color = crate::common::clamp_color(&self.color);
@@ -72,8 +67,6 @@ impl FogConfig {
     }
 }
 
-// DRY Fix #10: Use the atmosphere_component macro instead of hand-written
-// Component + Default + new() boilerplate.
 crate::atmosphere_component! {
     /// ECS component for fog applied to a scene/camera.
     pub struct FogComponent {
@@ -160,7 +153,6 @@ mod tests {
         );
     }
 
-    // DRY Fix #6 test: apply_fog
     #[test]
     fn apply_fog_blends_toward_fog_color() {
         let fog = FogConfig {
@@ -186,7 +178,6 @@ mod tests {
         assert_eq!(result, fragment);
     }
 
-    // DRY Fix #8 test: validate
     #[test]
     fn fog_config_validate_clamps_negatives() {
         let mut cfg = FogConfig {
@@ -203,7 +194,6 @@ mod tests {
         assert_eq!(cfg.height_falloff, 0.0);
     }
 
-    // DRY Fix #10 test: FogComponent via macro
     #[test]
     fn fog_component_default_matches_fog_config_default() {
         let comp = FogComponent::default();

@@ -112,12 +112,10 @@ fn asset_type_from_path(path: &Path) -> AssetType {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .as_deref()
     {
-        Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("tga") | Some("hdr") => {
-            AssetType::Texture
-        }
-        Some("glb") | Some("gltf") | Some("obj") | Some("fbx") => AssetType::Mesh,
+        Some("png" | "jpg" | "jpeg" | "bmp" | "tga" | "hdr") => AssetType::Texture,
+        Some("glb" | "gltf" | "obj" | "fbx") => AssetType::Mesh,
         Some("rhai") => AssetType::Script,
-        Some("ogg") | Some("wav") | Some("mp3") | Some("flac") => AssetType::Sound,
+        Some("ogg" | "wav" | "mp3" | "flac") => AssetType::Sound,
         Some("ron") => AssetType::Scene,
         _ => AssetType::Unknown,
     }
@@ -692,11 +690,8 @@ impl ContentDrawer {
             .fill(BG_CARD)
             .corner_radius(crate::theme::CORNER_RADIUS);
             let folder_resp = ui.add(folder_btn);
-            let folder_resp = ui_helpers::tooltip_with_shortcut(
-                folder_resp,
-                "Create a new folder here",
-                "",
-            );
+            let folder_resp =
+                ui_helpers::tooltip_with_shortcut(folder_resp, "Create a new folder here", "");
             if folder_resp.clicked() {
                 self.creating_folder = true;
                 self.new_folder_name = "NewFolder".to_string();
@@ -944,10 +939,13 @@ impl ContentDrawer {
                 // The last crumb is the current folder — show it in the
                 // primary color so the user's location stands out.
                 let is_last = i + 1 == crumb_count;
-                let color = if is_last { TEXT_PRIMARY } else { TEXT_SECONDARY };
-                let crumb =
-                    egui::Label::new(egui::RichText::new(label).size(11.0).color(color))
-                        .sense(egui::Sense::click());
+                let color = if is_last {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_SECONDARY
+                };
+                let crumb = egui::Label::new(egui::RichText::new(label).size(11.0).color(color))
+                    .sense(egui::Sense::click());
                 if ui.add(crumb).clicked() {
                     navigate_to = Some(path.clone());
                 }
@@ -1156,11 +1154,18 @@ impl ContentDrawer {
                             let open_label = Self::open_action_label(entry);
                             response.context_menu(|ui| {
                                 Self::asset_context_menu(
-                                    ui, &entry_path, entry_asset_type, entry_is_directory,
-                                    open_label, entry_i,
-                                    &mut navigate_to, &mut open_asset,
-                                    &mut open_script_external, &mut start_rename,
-                                    &mut duplicate_path, &mut delete_path,
+                                    ui,
+                                    &entry_path,
+                                    entry_asset_type,
+                                    entry_is_directory,
+                                    open_label,
+                                    entry_i,
+                                    &mut navigate_to,
+                                    &mut open_asset,
+                                    &mut open_script_external,
+                                    &mut start_rename,
+                                    &mut duplicate_path,
+                                    &mut delete_path,
                                 );
                             });
 
@@ -1179,8 +1184,15 @@ impl ContentDrawer {
 
         // Deferred state mutations.
         self.apply_deferred_file_actions(
-            select_path, navigate_to, start_rename, commit_rename, cancel_rename,
-            open_asset, open_script_external, duplicate_path, delete_path,
+            select_path,
+            navigate_to,
+            start_rename,
+            commit_rename,
+            cancel_rename,
+            open_asset,
+            open_script_external,
+            duplicate_path,
+            delete_path,
         );
     }
 
@@ -1217,8 +1229,8 @@ impl ContentDrawer {
                 }
 
                 let any_visible = self.entries.iter().any(|e| {
-                    let name_ok = filter_lower.is_empty()
-                        || e.name.to_lowercase().contains(&filter_lower);
+                    let name_ok =
+                        filter_lower.is_empty() || e.name.to_lowercase().contains(&filter_lower);
                     let type_ok = e.is_directory || type_filter.matches_asset_type(e.asset_type);
                     name_ok && type_ok
                 });
@@ -1319,11 +1331,18 @@ impl ContentDrawer {
 
                     resp.context_menu(|ui| {
                         Self::asset_context_menu(
-                            ui, &entry_path, entry_asset_type, entry_is_directory,
-                            open_label, i,
-                            &mut navigate_to, &mut open_asset,
-                            &mut open_script_external, &mut start_rename,
-                            &mut duplicate_path, &mut delete_path,
+                            ui,
+                            &entry_path,
+                            entry_asset_type,
+                            entry_is_directory,
+                            open_label,
+                            i,
+                            &mut navigate_to,
+                            &mut open_asset,
+                            &mut open_script_external,
+                            &mut start_rename,
+                            &mut duplicate_path,
+                            &mut delete_path,
                         );
                     });
                 }
@@ -1336,8 +1355,15 @@ impl ContentDrawer {
 
         // Deferred state mutations.
         self.apply_deferred_file_actions(
-            select_path, navigate_to, start_rename, commit_rename, cancel_rename,
-            open_asset, open_script_external, duplicate_path, delete_path,
+            select_path,
+            navigate_to,
+            start_rename,
+            commit_rename,
+            cancel_rename,
+            open_asset,
+            open_script_external,
+            duplicate_path,
+            delete_path,
         );
     }
 
@@ -1366,11 +1392,8 @@ impl ContentDrawer {
     ) {
         ui.set_min_width(160.0);
         let open_resp = ui.button(open_label);
-        let open_resp = ui_helpers::tooltip_with_shortcut(
-            open_resp,
-            "Open the selected asset",
-            "Double-click",
-        );
+        let open_resp =
+            ui_helpers::tooltip_with_shortcut(open_resp, "Open the selected asset", "Double-click");
         if open_resp.clicked() {
             if entry_is_directory {
                 *navigate_to = Some(entry_path.to_path_buf());
@@ -1387,8 +1410,7 @@ impl ContentDrawer {
             ui.separator();
         }
         let rename_resp = ui.button("Rename");
-        let rename_resp =
-            ui_helpers::tooltip_with_shortcut(rename_resp, "Rename this asset", "F2");
+        let rename_resp = ui_helpers::tooltip_with_shortcut(rename_resp, "Rename this asset", "F2");
         if rename_resp.clicked() {
             *start_rename = Some(entry_index);
             ui.close();

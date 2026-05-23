@@ -85,34 +85,24 @@ impl<T: Default> Default for PropertyValue<T> {
 }
 
 /// Blend mode for materials.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum BlendMode {
+    #[default]
     Opaque,
     AlphaTest,
     Translucent,
     Additive,
 }
 
-impl Default for BlendMode {
-    fn default() -> Self {
-        Self::Opaque
-    }
-}
-
 /// Material domain — determines which rendering pass this material belongs to.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum MaterialDomain {
+    #[default]
     Surface,
     PostProcess,
     Decal,
     UI,
     Particle,
-}
-
-impl Default for MaterialDomain {
-    fn default() -> Self {
-        Self::Surface
-    }
 }
 
 /// PBR material properties.

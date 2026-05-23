@@ -25,9 +25,11 @@ pub struct QueryState<Q: WorldQuery, F: QueryFilter = ()> {
 impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
     /// Returns true if the archetype matches both the query fetch and the filter.
     #[inline]
-    fn archetype_matches(archetype: &crate::storage::archetype::Archetype, components: &crate::component::Components) -> bool {
-        Q::matches_archetype(archetype, components)
-            && F::matches_archetype(archetype, components)
+    fn archetype_matches(
+        archetype: &crate::storage::archetype::Archetype,
+        components: &crate::component::Components,
+    ) -> bool {
+        Q::matches_archetype(archetype, components) && F::matches_archetype(archetype, components)
     }
 
     /// Creates a new QueryState, scanning all existing archetypes.
@@ -125,9 +127,7 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
             if !matches {
                 continue;
             }
-            let item = unsafe {
-                Q::fetch(table_ptr, entity, row, fetch_state, last_run, this_run)
-            };
+            let item = unsafe { Q::fetch(table_ptr, entity, row, fetch_state, last_run, this_run) };
             func(item);
         }
     }
@@ -151,8 +151,13 @@ impl<Q: WorldQuery, F: QueryFilter> QueryState<Q, F> {
             // for the duration of this call.
             unsafe {
                 Self::fetch_archetype_rows(
-                    table_ptr, &entities, &self.fetch_state,
-                    components_ptr, last_run, this_run, &mut func,
+                    table_ptr,
+                    &entities,
+                    &self.fetch_state,
+                    components_ptr,
+                    last_run,
+                    this_run,
+                    &mut func,
                 );
             }
         }
@@ -175,8 +180,13 @@ impl<Q: ReadOnlyWorldQuery, F: QueryFilter> QueryState<Q, F> {
             // for the duration. Q is ReadOnlyWorldQuery so no mutation occurs.
             unsafe {
                 Self::fetch_archetype_rows(
-                    table_ptr, archetype.entities(), &self.fetch_state,
-                    components_ptr, last_run, this_run, &mut func,
+                    table_ptr,
+                    archetype.entities(),
+                    &self.fetch_state,
+                    components_ptr,
+                    last_run,
+                    this_run,
+                    &mut func,
                 );
             }
         }
@@ -198,11 +208,7 @@ impl<Q: ReadOnlyWorldQuery, F: QueryFilter> QueryState<Q, F> {
 
     /// Gets a single matching item. Returns None if zero or more than one match.
     pub fn get_single<'w>(&mut self, world: &'w World) -> Option<Q::Item<'w>> {
-        let items = self.collect(world);
-        if items.len() == 1 {
-            items.into_iter().next()
-        } else {
-            None
-        }
+        let mut items = self.collect(world);
+        (items.len() == 1).then(|| items.pop().unwrap())
     }
 }

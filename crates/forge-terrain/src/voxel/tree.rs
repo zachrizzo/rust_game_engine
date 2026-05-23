@@ -17,19 +17,14 @@ use crate::noise::lcg_step;
 // ---------------------------------------------------------------------------
 
 /// Tree species presets.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum TreeSpecies {
+    #[default]
     Oak,
     Pine,
     Birch,
     Willow,
     Custom,
-}
-
-impl Default for TreeSpecies {
-    fn default() -> Self {
-        Self::Oak
-    }
 }
 
 /// Full configuration for procedural tree generation.

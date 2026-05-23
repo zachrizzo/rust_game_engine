@@ -687,10 +687,7 @@ pub fn dispatch_compute(
 ///
 /// This is the layout used by SSGI composite and similar 2-entry composite
 /// passes.
-pub fn create_texture_sampler_bgl(
-    device: &wgpu::Device,
-    label: &str,
-) -> wgpu::BindGroupLayout {
+pub fn create_texture_sampler_bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
         entries: &[

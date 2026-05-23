@@ -10,8 +10,8 @@ fn ivec3_to_array(value: IVec3) -> [i32; 3] {
     [value.x, value.y, value.z]
 }
 
-use super::normalize_vec3_or;
 use super::clamp01;
+use super::normalize_vec3_or;
 
 /// One dense terrain sample derived from voxel density data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -30,11 +30,9 @@ pub fn from_source(source: &str) -> ScriptGraph {
                 in_fn = true;
                 brace_depth = 0;
                 node_x = 280.0;
-                // FIX 2: Use shared helper for brace-depth counting.
                 update_brace_depth(&mut brace_depth, line);
             }
         } else {
-            // FIX 2: Use shared helper for brace-depth counting.
             update_brace_depth(&mut brace_depth, line);
 
             if brace_depth == 0 {
@@ -47,26 +45,25 @@ pub fn from_source(source: &str) -> ScriptGraph {
 
             // Try to detect a known API call on this line.
             if let Some((kind, params)) = detect_api_call(line) {
-                let id = graph.add_node(kind.clone(), egui::pos2(node_x, fn_y_offset));
+                let id = graph.add_node(kind, egui::pos2(node_x, fn_y_offset));
 
-                // Set literal params if parsed.
+                // Set literal params if parsed: overwrite existing slots, then append.
                 if let Some(node) = graph.nodes.last_mut() {
-                    for (i, p) in params.iter().enumerate() {
-                        if i < node.params.len() {
-                            node.params[i] = p.clone();
-                        } else {
-                            node.params.push(p.clone());
+                    for (i, p) in params.into_iter().enumerate() {
+                        match node.params.get_mut(i) {
+                            Some(slot) => *slot = p,
+                            None => node.params.push(p),
                         }
                     }
                 }
 
-                // Wire exec chain.
+                // Wire exec chain (pin 0 is always exec-in/out).
                 if let Some(prev) = last_exec {
                     graph.add_connection(Connection {
                         from_node: prev,
-                        from_pin: 0, // exec-out is always pin 0
+                        from_pin: 0,
                         to_node: id,
-                        to_pin: 0, // exec-in is always pin 0
+                        to_pin: 0,
                     });
                 }
                 last_exec = Some(id);
@@ -91,19 +88,12 @@ fn detect_fn_def(line: &str) -> Option<NodeKind> {
     }
 }
 
-// FIX 2: The brace-depth counting logic (add opens, subtract closes) was
-// copy-pasted twice in the main loop.  Extracted into a single helper.
-
 /// Update `depth` by counting `{` and `}` on the given line.
 fn update_brace_depth(depth: &mut usize, line: &str) {
     let opens = line.chars().filter(|&c| c == '{').count();
     let closes = line.chars().filter(|&c| c == '}').count();
     *depth = (*depth + opens).saturating_sub(closes);
 }
-
-// FIX 3: The 12 chained `if expr.contains("fn_name(")` blocks each followed
-// the same pattern: check for the function name, optionally extract a string
-// arg, then return `(NodeKind, params)`.  Replaced with a table-driven lookup.
 
 /// A single entry in the API-call detection table.
 struct ApiPattern {
@@ -119,17 +109,72 @@ struct ApiPattern {
 
 /// Table of known API calls and the node kinds they map to.
 const API_PATTERNS: &[ApiPattern] = &[
-    ApiPattern { needle: "get_translation(", kind: NodeKind::GetTranslation, extract_string: false, default_param: "" },
-    ApiPattern { needle: "get_rotation(",    kind: NodeKind::GetRotation,    extract_string: false, default_param: "" },
-    ApiPattern { needle: "is_key_pressed(",  kind: NodeKind::IsKeyPressed,   extract_string: true,  default_param: "" },
-    ApiPattern { needle: "delta_time(",      kind: NodeKind::DeltaTime,      extract_string: false, default_param: "" },
-    ApiPattern { needle: "set_translation(", kind: NodeKind::SetTranslation, extract_string: false, default_param: "" },
-    ApiPattern { needle: "set_rotation(",    kind: NodeKind::SetRotation,    extract_string: false, default_param: "" },
-    ApiPattern { needle: "apply_impulse(",   kind: NodeKind::ApplyImpulse,   extract_string: false, default_param: "" },
-    ApiPattern { needle: "apply_force(",     kind: NodeKind::ApplyForce,     extract_string: false, default_param: "" },
-    ApiPattern { needle: "spawn_entity(",    kind: NodeKind::SpawnEntity,    extract_string: true,  default_param: "entity" },
-    ApiPattern { needle: "despawn_entity(",  kind: NodeKind::DespawnEntity,  extract_string: false, default_param: "" },
-    ApiPattern { needle: "log(",             kind: NodeKind::Log,            extract_string: true,  default_param: "" },
+    ApiPattern {
+        needle: "get_translation(",
+        kind: NodeKind::GetTranslation,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "get_rotation(",
+        kind: NodeKind::GetRotation,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "is_key_pressed(",
+        kind: NodeKind::IsKeyPressed,
+        extract_string: true,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "delta_time(",
+        kind: NodeKind::DeltaTime,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "set_translation(",
+        kind: NodeKind::SetTranslation,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "set_rotation(",
+        kind: NodeKind::SetRotation,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "apply_impulse(",
+        kind: NodeKind::ApplyImpulse,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "apply_force(",
+        kind: NodeKind::ApplyForce,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "spawn_entity(",
+        kind: NodeKind::SpawnEntity,
+        extract_string: true,
+        default_param: "entity",
+    },
+    ApiPattern {
+        needle: "despawn_entity(",
+        kind: NodeKind::DespawnEntity,
+        extract_string: false,
+        default_param: "",
+    },
+    ApiPattern {
+        needle: "log(",
+        kind: NodeKind::Log,
+        extract_string: true,
+        default_param: "",
+    },
 ];
 
 /// Detects a known API call on a single (trimmed) line.
@@ -138,13 +183,10 @@ fn detect_api_call(line: &str) -> Option<(NodeKind, Vec<String>)> {
     // Strip variable assignment prefix: "let x = call(...)" → "call(...)"
     let expr = strip_assignment(line);
 
-    // FIX 3: Table-driven matching replaces the 12 duplicated if-blocks.
     for pat in API_PATTERNS {
         if expr.contains(pat.needle) {
             let params = if pat.extract_string {
-                // Extract the function name (needle without the trailing `(`)
-                let fn_name = &pat.needle[..pat.needle.len() - 1];
-                let extracted = extract_string_arg(expr, fn_name)
+                let extracted = extract_string_arg_after(expr, pat.needle)
                     .unwrap_or_else(|| pat.default_param.to_string());
                 vec![extracted]
             } else {
@@ -159,7 +201,6 @@ fn detect_api_call(line: &str) -> Option<(NodeKind, Vec<String>)> {
         return Some((NodeKind::Branch, vec![]));
     }
 
-    // FIX 10: Use `MathOp::detect()` instead of duplicated inline operator checks.
     if let Some(op) = MathOp::detect(expr) {
         return Some((NodeKind::Math(op), vec![]));
     }
@@ -185,19 +226,14 @@ fn strip_assignment(line: &str) -> &str {
     line
 }
 
-/// Extract the first string literal argument from a call like `log("hello")`.
-fn extract_string_arg(expr: &str, fn_name: &str) -> Option<String> {
-    let call = format!("{}(", fn_name);
-    let start = expr.find(&call)? + call.len();
-    let rest = &expr[start..];
-    // Find first quoted string.
-    if let Some(q_start) = rest.find('"') {
-        let inner = &rest[q_start + 1..];
-        if let Some(q_end) = inner.find('"') {
-            return Some(inner[..q_end].to_string());
-        }
-    }
-    None
+/// Extract the first string literal argument that appears after `needle`
+/// (typically a function name with its opening paren, e.g. `log(`).
+fn extract_string_arg_after(expr: &str, needle: &str) -> Option<String> {
+    let after = &expr[expr.find(needle)? + needle.len()..];
+    let q_start = after.find('"')? + 1;
+    let inner = &after[q_start..];
+    let q_end = inner.find('"')?;
+    Some(inner[..q_end].to_string())
 }
 
 #[cfg(test)]

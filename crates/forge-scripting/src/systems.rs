@@ -5,16 +5,25 @@ use std::path::Path;
 use forge_ecs::World;
 use forge_input::InputState;
 use forge_math::Transform;
+use forge_physics::{ExternalForce, ExternalImpulse};
+use forge_scene::EntityName;
 use glam::{Quat, Vec3};
 use tracing;
 
-use crate::api::{lock_or_recover, ScriptCommand, ScriptWorldSnapshot};
+use crate::api::{ScriptCommand, ScriptWorldSnapshot, lock_or_recover};
 use crate::components::{Script, ScriptState};
 use crate::engine::ScriptEngine;
 
 /// Marker resource that gates script execution.
 /// Insert this into the World to enable scripting (e.g., during play mode).
 pub struct ScriptingActive;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptCallStatus {
+    Ran,
+    Missing,
+    Failed,
+}
 
 fn entity_to_script_id(entity: forge_ecs::Entity) -> i64 {
     entity.to_bits() as i64
@@ -86,34 +95,47 @@ fn call_script_fn(
     entity: forge_ecs::Entity,
     fn_name: &str,
     args: impl rhai::FuncArgs + Clone,
-) {
+) -> ScriptCallStatus {
     let (ast, mut scope) = {
         let state = match world.get_mut::<ScriptState>(entity) {
             Some(s) => s,
-            None => return,
+            None => return ScriptCallStatus::Missing,
         };
         let ast = match state.ast.as_ref() {
             Some(a) => a.clone(),
-            None => return,
+            None => return ScriptCallStatus::Missing,
         };
         let scope = std::mem::take(&mut state.scope);
         (ast, scope)
     };
 
+    let mut status = ScriptCallStatus::Failed;
     if let Some(engine) = world.resource::<ScriptEngine>() {
         let result: Result<(), Box<rhai::EvalAltResult>> =
             engine.call_fn(&mut scope, &ast, fn_name, args);
-        if let Err(e) = &result {
-            let err_str = format!("{}", e);
-            if !err_str.contains("Function not found") {
-                tracing::error!(?entity, "Script {} error: {}", fn_name, e);
+        status = match result {
+            Ok(()) => ScriptCallStatus::Ran,
+            Err(e) => {
+                let is_missing_hook = matches!(
+                    &*e,
+                    rhai::EvalAltResult::ErrorFunctionNotFound(signature, position)
+                        if position.is_none() && signature == fn_name
+                );
+                if is_missing_hook {
+                    ScriptCallStatus::Missing
+                } else {
+                    tracing::error!(?entity, "Script {} error: {}", fn_name, e);
+                    ScriptCallStatus::Failed
+                }
             }
-        }
+        };
     }
 
     if let Some(state) = world.get_mut::<ScriptState>(entity) {
         state.scope = scope;
     }
+
+    status
 }
 
 // ---------------------------------------------------------------------------
@@ -126,26 +148,24 @@ fn call_script_fn(
 ///
 /// Logs and returns gracefully on missing engine or compilation errors.
 fn compile_script_for_entity(world: &mut World, entity: forge_ecs::Entity, path: &str) {
-    let ast = {
-        let engine = match world.resource::<ScriptEngine>() {
-            Some(e) => e,
-            None => {
-                tracing::warn!("ScriptEngine resource not found");
-                return;
-            }
-        };
+    let engine = match world.resource::<ScriptEngine>() {
+        Some(e) => e,
+        None => {
+            tracing::warn!("ScriptEngine resource not found");
+            return;
+        }
+    };
 
-        match engine.compile_file(Path::new(path)) {
-            Ok(ast) => Some(ast),
-            Err(e) => {
-                tracing::error!(path, "Failed to compile script: {}", e);
-                None
-            }
+    let ast = match engine.compile_file(Path::new(path)) {
+        Ok(ast) => ast,
+        Err(e) => {
+            tracing::error!(path, "Failed to compile script: {}", e);
+            return;
         }
     };
 
     let mut state = ScriptState::new();
-    state.ast = ast;
+    state.ast = Some(ast);
     world.insert(entity, state);
 }
 
@@ -210,8 +230,9 @@ pub fn script_update_system(world: &mut World, dt: f64) {
             if state.ast.is_some() {
                 if !state.initialized {
                     to_init.push(entity);
+                } else {
+                    to_update.push(entity);
                 }
-                to_update.push(entity);
             }
         });
     }
@@ -219,9 +240,19 @@ pub fn script_update_system(world: &mut World, dt: f64) {
     // Call on_init for scripts that need initialization.
     for entity in to_init {
         let entity_id = entity_to_script_id(entity);
-        call_script_fn(world, entity, "on_init", (entity_id,));
-        if let Some(state) = world.get_mut::<ScriptState>(entity) {
-            state.initialized = true;
+        match call_script_fn(world, entity, "on_init", (entity_id,)) {
+            ScriptCallStatus::Ran | ScriptCallStatus::Missing => {
+                if let Some(state) = world.get_mut::<ScriptState>(entity) {
+                    state.initialized = true;
+                }
+                to_update.push(entity);
+            }
+            ScriptCallStatus::Failed => {
+                tracing::warn!(
+                    ?entity,
+                    "Script on_init failed; leaving script uninitialized for retry"
+                );
+            }
         }
     }
 
@@ -270,25 +301,44 @@ pub fn apply_script_commands(world: &mut World, commands: &[ScriptCommand]) {
                 }
             }
             ScriptCommand::ApplyImpulse { entity_id, x, y, z } => {
-                tracing::debug!(
-                    entity_id,
-                    x,
-                    y,
-                    z,
-                    "Script requested apply_impulse (requires physics integration)"
-                );
+                let entity = entity_from_script_id(*entity_id);
+                if !world.is_alive(entity) {
+                    continue;
+                }
+                let impulse = vec3_from_f64(*x, *y, *z);
+                if let Some(external) = world.get_mut::<ExternalImpulse>(entity) {
+                    external.impulse += impulse;
+                } else {
+                    world.insert(
+                        entity,
+                        ExternalImpulse {
+                            impulse,
+                            torque_impulse: Vec3::ZERO,
+                        },
+                    );
+                }
             }
             ScriptCommand::ApplyForce { entity_id, x, y, z } => {
-                tracing::debug!(
-                    entity_id,
-                    x,
-                    y,
-                    z,
-                    "Script requested apply_force (requires physics integration)"
-                );
+                let entity = entity_from_script_id(*entity_id);
+                if !world.is_alive(entity) {
+                    continue;
+                }
+                let force = vec3_from_f64(*x, *y, *z);
+                if let Some(external) = world.get_mut::<ExternalForce>(entity) {
+                    external.force += force;
+                } else {
+                    world.insert(
+                        entity,
+                        ExternalForce {
+                            force,
+                            torque: Vec3::ZERO,
+                        },
+                    );
+                }
             }
             ScriptCommand::SpawnEntity { name } => {
-                tracing::debug!(name, "Script requested spawn_entity");
+                let entity = world.spawn((EntityName(name.clone()), Transform::default()));
+                tracing::debug!(?entity, name, "Script spawned entity");
             }
             ScriptCommand::DespawnEntity { entity_id } => {
                 let entity = entity_from_script_id(*entity_id);
@@ -578,5 +628,149 @@ fn on_update(entity_id, dt) {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_compile_failures_retry_until_the_script_is_fixed() {
+        let mut world = test_world();
+
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_retry",
+            "retry.rhai",
+            r#"
+fn on_update(entity_id, dt) {
+    let broken =
+}
+"#,
+        );
+
+        let entity = world.spawn((
+            Script {
+                path: script_path.to_string_lossy().to_string(),
+            },
+            Transform::default(),
+        ));
+
+        script_update_system(&mut world, 0.016);
+        assert!(
+            !world.has::<ScriptState>(entity),
+            "A failed compile should not leave behind a dead ScriptState"
+        );
+
+        std::fs::write(
+            &script_path,
+            r#"
+fn on_update(entity_id, dt) {
+    set_translation(entity_id, 7.0, 8.0, 9.0);
+}
+"#,
+        )
+        .unwrap();
+
+        script_update_system(&mut world, 0.016);
+        assert!(world.has::<ScriptState>(entity));
+        let t = world.get::<Transform>(entity).unwrap();
+        assert_vec3_approx(
+            t.translation,
+            Vec3::new(7.0, 8.0, 9.0),
+            1e-3,
+            "retry compile",
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_init_failure_does_not_initialize_or_update() {
+        let mut world = test_world();
+
+        let (dir, script_path) = write_test_script(
+            "forge_script_test_init_failure",
+            "init_failure.rhai",
+            r#"
+fn on_init(entity_id) {
+    missing_function();
+}
+
+fn on_update(entity_id, dt) {
+    set_translation(entity_id, 9.0, 9.0, 9.0);
+}
+"#,
+        );
+
+        let entity = world.spawn((
+            Script {
+                path: script_path.to_string_lossy().to_string(),
+            },
+            Transform::default(),
+        ));
+
+        script_update_system(&mut world, 0.016);
+
+        let state = world.get::<ScriptState>(entity).unwrap();
+        assert!(
+            !state.initialized,
+            "failed on_init should leave the script uninitialized for retry"
+        );
+        let t = world.get::<Transform>(entity).unwrap();
+        assert_vec3_approx(
+            t.translation,
+            Vec3::ZERO,
+            1e-5,
+            "on_update should not run after a failed init",
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_script_commands_bridge_to_physics_components() {
+        let mut world = test_world();
+        let entity = world.spawn(Transform::default());
+
+        apply_script_commands(
+            &mut world,
+            &[
+                ScriptCommand::ApplyImpulse {
+                    entity_id: entity_to_script_id(entity),
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                ScriptCommand::ApplyForce {
+                    entity_id: entity_to_script_id(entity),
+                    x: 4.0,
+                    y: 5.0,
+                    z: 6.0,
+                },
+            ],
+        );
+
+        let impulse = world.get::<ExternalImpulse>(entity).unwrap();
+        assert_vec3_approx(
+            impulse.impulse,
+            Vec3::new(1.0, 2.0, 3.0),
+            1e-5,
+            "script impulse",
+        );
+        let force = world.get::<ExternalForce>(entity).unwrap();
+        assert_vec3_approx(force.force, Vec3::new(4.0, 5.0, 6.0), 1e-5, "script force");
+    }
+
+    #[test]
+    fn apply_script_commands_spawn_named_entities() {
+        let mut world = test_world();
+
+        apply_script_commands(
+            &mut world,
+            &[ScriptCommand::SpawnEntity {
+                name: "Spawned".to_string(),
+            }],
+        );
+
+        let mut query = forge_ecs::QueryState::<(&EntityName, &Transform)>::new(&world);
+        let spawned = query.collect(&world);
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].0.0, "Spawned");
     }
 }

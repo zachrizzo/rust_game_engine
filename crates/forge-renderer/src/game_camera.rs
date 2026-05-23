@@ -32,6 +32,50 @@ pub const DEFAULT_CAMERA_HEIGHT_OFFSET: f32 = 1.5;
 pub enum GameCameraMode {
     FirstPerson,
     ThirdPerson,
+    /// Top-down / RTS-style camera orbiting a world-space pivot point.
+    ///
+    /// Unlike FirstPerson/ThirdPerson — which are driven off the player
+    /// character's position — TopDown owns its own pivot and does not depend
+    /// on a character controller. A separate input system (not included here,
+    /// since it needs `forge-input`) drives the pivot via WASD / edge-pan,
+    /// the zoom via mouse wheel, and the yaw via Q/E.
+    TopDown,
+}
+
+/// Top-down camera parameters. Stored alongside the first/third-person fields
+/// in [`GameCameraState`] so a single resource describes all modes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TopDownParams {
+    /// World-space focus point the camera looks at.
+    pub pivot: glam::Vec3,
+    /// Camera altitude above the pivot (world units).
+    pub height: f32,
+    /// Downward pitch in radians. `-PI/2` is straight down; `-PI/4` gives a 45° tilt.
+    pub pitch: f32,
+    /// Yaw around the world Y axis (radians).
+    pub yaw: f32,
+    /// Ground-plane pan speed (world-units/sec) applied by the input system.
+    pub pan_speed: f32,
+    /// Min / max camera altitude, enforced by the zoom handler.
+    pub zoom_min: f32,
+    pub zoom_max: f32,
+    /// Whether edge-of-screen pan is enabled.
+    pub edge_pan: bool,
+}
+
+impl Default for TopDownParams {
+    fn default() -> Self {
+        Self {
+            pivot: glam::Vec3::ZERO,
+            height: 40.0,
+            pitch: -std::f32::consts::FRAC_PI_4,
+            yaw: 0.0,
+            pan_speed: 20.0,
+            zoom_min: 8.0,
+            zoom_max: 120.0,
+            edge_pan: true,
+        }
+    }
 }
 
 /// Intermediate state written by the character system, read by the camera system.
@@ -46,6 +90,9 @@ pub struct GameCameraState {
     pub eye_height: f32,
     pub distance: f32,
     pub height_offset: f32,
+    /// Top-down mode parameters. Ignored when `mode` is First/ThirdPerson.
+    #[serde(default)]
+    pub top_down: TopDownParams,
 }
 
 impl Default for GameCameraState {
@@ -59,6 +106,7 @@ impl Default for GameCameraState {
             eye_height: DEFAULT_EYE_HEIGHT,
             distance: DEFAULT_CAMERA_DISTANCE,
             height_offset: DEFAULT_CAMERA_HEIGHT_OFFSET,
+            top_down: TopDownParams::default(),
         }
     }
 }
@@ -68,6 +116,60 @@ impl Default for GameCameraState {
 fn set_look_rotation(transform: &mut Transform, look_dir: glam::Vec3) {
     if look_dir.length_squared() > 0.0 {
         transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, look_dir);
+    }
+}
+
+/// Resolved camera placement derived from a [`GameCameraState`].
+///
+/// First-person, third-person, and top-down all reduce to the same shape:
+/// pick a pivot, place the eye at `pivot - forward * distance`, and look at
+/// the pivot. This struct is the single source of truth used by both the
+/// game-camera ECS system and the editor's render-camera sync.
+pub struct CameraPlacement {
+    pub eye: glam::Vec3,
+    pub focus: glam::Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Compute the camera eye/focus/yaw/pitch for the given game-camera state.
+///
+/// All three modes share the same math — the only differences are which
+/// pivot point and which (yaw, pitch, distance) feed into it:
+/// - **FirstPerson**: pivot = player + eye_height·Y; distance = 0
+/// - **ThirdPerson**: pivot = player + height_offset·Y; distance = camera_distance
+/// - **TopDown**: pivot = top_down.pivot; distance = top_down.height; uses its own yaw/pitch
+pub fn compute_camera_placement(state: &GameCameraState) -> CameraPlacement {
+    let (pivot, yaw, pitch, distance) = match state.mode {
+        GameCameraMode::FirstPerson => (
+            state.player_position + glam::Vec3::Y * state.eye_height,
+            state.yaw,
+            state.pitch,
+            0.0,
+        ),
+        GameCameraMode::ThirdPerson => (
+            state.player_position + glam::Vec3::Y * state.height_offset,
+            state.yaw,
+            state.pitch,
+            state.distance,
+        ),
+        GameCameraMode::TopDown => (
+            state.top_down.pivot,
+            state.top_down.yaw,
+            state.top_down.pitch,
+            state.top_down.height,
+        ),
+    };
+
+    let fwd = crate::camera::forward_from_yaw_pitch(yaw, pitch);
+    let eye = pivot - fwd * distance;
+    // First-person degenerate case: if eye == pivot, look one unit ahead.
+    let focus = if distance > 1e-4 { pivot } else { eye + fwd };
+    CameraPlacement {
+        eye,
+        focus,
+        yaw,
+        pitch,
     }
 }
 
@@ -95,7 +197,9 @@ pub fn game_camera_system(world: &mut World) {
         return;
     }
 
-    // Find the active camera entity and update its transform.
+    let placement = compute_camera_placement(&state);
+    let look_dir = (placement.focus - placement.eye).normalize_or_zero();
+
     let mut query = QueryState::<(&mut Transform, &Camera)>::new(world);
     let mut found = false;
     query.for_each_mut(world, |(transform, camera)| {
@@ -103,24 +207,8 @@ pub fn game_camera_system(world: &mut World) {
             return;
         }
         found = true;
-
-        match state.mode {
-            GameCameraMode::FirstPerson => {
-                let eye_offset = glam::Vec3::new(0.0, state.eye_height, 0.0);
-                transform.translation = state.player_position + eye_offset;
-                let look_dir = crate::camera::forward_from_yaw_pitch(state.yaw, state.pitch);
-                set_look_rotation(transform, look_dir);
-            }
-            GameCameraMode::ThirdPerson => {
-                let target = state.player_position + glam::Vec3::new(0.0, state.height_offset, 0.0);
-                let cam_rotation = glam::Quat::from_rotation_y(state.yaw)
-                    * glam::Quat::from_rotation_x(state.pitch);
-                let back = cam_rotation * glam::Vec3::new(0.0, 0.0, state.distance);
-                transform.translation = target + back;
-                let look_dir = (target - transform.translation).normalize();
-                set_look_rotation(transform, look_dir);
-            }
-        }
+        transform.translation = placement.eye;
+        set_look_rotation(transform, look_dir);
     });
 
     if !found && !WARNED_NO_ACTIVE_CAMERA.swap(true, Ordering::Relaxed) {
@@ -135,10 +223,7 @@ mod tests {
 
     /// Create an active `GameCameraState` for tests, positioned at the given
     /// location with the specified mode. All other fields use sensible defaults.
-    fn active_camera_state(
-        mode: GameCameraMode,
-        player_position: glam::Vec3,
-    ) -> GameCameraState {
+    fn active_camera_state(mode: GameCameraMode, player_position: glam::Vec3) -> GameCameraState {
         GameCameraState {
             active: true,
             mode,
@@ -211,9 +296,41 @@ mod tests {
 
         game_camera_system(&mut world);
 
+        // At yaw=0 / pitch=0 the character faces +X, so the camera should sit
+        // `distance` units in the -X direction from the player and elevated by
+        // `height_offset` along Y.
         let transform = world.get::<Transform>(entity).unwrap();
-        assert!((transform.translation.z - DEFAULT_CAMERA_DISTANCE).abs() < 1e-4);
+        assert!((transform.translation.x + DEFAULT_CAMERA_DISTANCE).abs() < 1e-4);
         assert!((transform.translation.y - DEFAULT_CAMERA_HEIGHT_OFFSET).abs() < 1e-4);
+        assert!(transform.translation.z.abs() < 1e-4);
+    }
+
+    #[test]
+    fn top_down_sits_above_pivot() {
+        let mut world = World::new();
+        let entity = spawn_active_camera(&mut world);
+
+        let pivot = glam::Vec3::new(10.0, 0.0, 5.0);
+        let state = GameCameraState {
+            active: true,
+            mode: GameCameraMode::TopDown,
+            top_down: TopDownParams {
+                pivot,
+                height: 40.0,
+                pitch: -std::f32::consts::FRAC_PI_2, // straight down
+                yaw: 0.0,
+                ..TopDownParams::default()
+            },
+            ..Default::default()
+        };
+        world.insert_resource(state);
+        game_camera_system(&mut world);
+
+        let transform = world.get::<Transform>(entity).unwrap();
+        // Straight-down look: camera should be 40 units above pivot, same XZ.
+        assert!((transform.translation.y - (pivot.y + 40.0)).abs() < 1e-3);
+        assert!((transform.translation.x - pivot.x).abs() < 1e-3);
+        assert!((transform.translation.z - pivot.z).abs() < 1e-3);
     }
 
     #[test]

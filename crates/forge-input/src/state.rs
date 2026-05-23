@@ -74,6 +74,12 @@ pub struct InputState {
     keys_changed: FxHashSet<KeyCode>,
     mouse_changed: FxHashSet<MouseButton>,
     gamepad_changed: FxHashSet<GamepadButton>,
+
+    /// Set by UI systems when the current frame's input was handled by a HUD
+    /// widget (e.g. a resource bar or minimap) and should NOT be interpreted
+    /// as game input (no right-click-to-move, no box-select). Cleared by
+    /// [`InputState::begin_frame`] so each frame starts fresh.
+    viewport_consumed: bool,
 }
 
 impl InputState {
@@ -89,6 +95,7 @@ impl InputState {
             keys_changed: FxHashSet::default(),
             mouse_changed: FxHashSet::default(),
             gamepad_changed: FxHashSet::default(),
+            viewport_consumed: false,
         }
     }
 
@@ -102,6 +109,50 @@ impl InputState {
         Self::advance_button_states(&mut self.gamepad_buttons, &mut self.gamepad_changed);
         self.mouse_delta = (0.0, 0.0);
         self.scroll_delta = (0.0, 0.0);
+        self.viewport_consumed = false;
+    }
+
+    /// Mark this frame's input as consumed by the HUD / editor UI.
+    ///
+    /// Game-level systems (box-select, right-click-to-move, camera pan)
+    /// should check [`InputState::viewport_consumed`] before acting. Cleared
+    /// each frame by [`InputState::begin_frame`].
+    pub fn consume_viewport(&mut self) {
+        self.viewport_consumed = true;
+    }
+
+    /// Whether a UI widget claimed input this frame. See [`consume_viewport`].
+    pub fn viewport_consumed(&self) -> bool {
+        self.viewport_consumed
+    }
+
+    /// Transition every currently-pressed key/button to `JustReleased`.
+    ///
+    /// Call this when the window loses focus, so keys the user was holding
+    /// don't get stuck in `Pressed` state after they alt-tab away and release.
+    /// Pending deltas are also zeroed — we no longer own input events while
+    /// unfocused and whatever arrives after refocus should start from rest.
+    pub fn release_all(&mut self) {
+        Self::release_all_held(&mut self.keys, &mut self.keys_changed);
+        Self::release_all_held(&mut self.mouse_buttons, &mut self.mouse_changed);
+        Self::release_all_held(&mut self.gamepad_buttons, &mut self.gamepad_changed);
+
+        self.mouse_delta = (0.0, 0.0);
+        self.scroll_delta = (0.0, 0.0);
+    }
+
+    /// Transition every pressed entry in `states` to `JustReleased`.
+    fn release_all_held<T>(states: &mut FxHashMap<T, ButtonState>, changed: &mut FxHashSet<T>)
+    where
+        T: Copy + Eq + Hash,
+    {
+        let held: Vec<T> = states
+            .iter()
+            .filter_map(|(k, s)| s.is_pressed().then_some(*k))
+            .collect();
+        for button in held {
+            Self::release_button(states, changed, button);
+        }
     }
 
     /// Process a single raw input event.
@@ -319,6 +370,16 @@ mod tests {
 
         input.begin_frame();
         assert_eq!(input.mouse_delta(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn test_viewport_consumed_resets_each_frame() {
+        let mut input = InputState::new();
+        assert!(!input.viewport_consumed());
+        input.consume_viewport();
+        assert!(input.viewport_consumed());
+        input.begin_frame();
+        assert!(!input.viewport_consumed());
     }
 
     #[test]

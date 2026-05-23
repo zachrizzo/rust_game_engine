@@ -6,9 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Top-level editing mode displayed in the left-hand mode bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum EditorMode {
     /// Default mode – select, move, rotate, and scale entities.
+    #[default]
     Select,
     /// Landscape sculpting and painting tools.
     Landscape,
@@ -16,12 +17,6 @@ pub enum EditorMode {
     Place,
     /// Engine and project settings.
     Settings,
-}
-
-impl Default for EditorMode {
-    fn default() -> Self {
-        Self::Select
-    }
 }
 
 impl EditorMode {

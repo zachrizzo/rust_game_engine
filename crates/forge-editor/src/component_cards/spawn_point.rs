@@ -13,9 +13,8 @@ pub fn spawn_point_card_ui(
     entity: Entity,
     player_classes: &[String],
 ) {
-    let mut sp = match world.get::<SpawnPoint>(entity).cloned() {
-        Some(sp) => sp,
-        None => return,
+    let Some(mut sp) = world.get::<SpawnPoint>(entity).cloned() else {
+        return;
     };
 
     let mut changed = false;
@@ -68,10 +67,7 @@ pub fn spawn_point_card_ui(
             if class_is_invalid {
                 forge_ui::hint(
                     ui,
-                    &format!(
-                        "Warning: player class '{}' not found",
-                        sp.player_class
-                    ),
+                    &format!("Warning: player class '{}' not found", sp.player_class),
                 );
             }
 

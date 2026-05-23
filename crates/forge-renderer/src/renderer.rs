@@ -6,29 +6,19 @@ use serde::{Deserialize, Serialize};
 use crate::shadows::ShadowConfig;
 
 /// Opaque pipeline mode for the shared renderer.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum RendererPipelineMode {
     Forward,
+    #[default]
     HybridDeferred,
 }
 
-impl Default for RendererPipelineMode {
-    fn default() -> Self {
-        Self::HybridDeferred
-    }
-}
-
 /// HDR render target format for the shared renderer.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum RendererHdrFormat {
+    #[default]
     Rgba16Float,
     Rgba32Float,
-}
-
-impl Default for RendererHdrFormat {
-    fn default() -> Self {
-        Self::Rgba16Float
-    }
 }
 
 impl RendererHdrFormat {
@@ -42,38 +32,29 @@ impl RendererHdrFormat {
 }
 
 /// High-level lighting quality tiers.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum LightingQuality {
     Low,
     Medium,
+    #[default]
     High,
     Cinematic,
 }
 
-impl Default for LightingQuality {
-    fn default() -> Self {
-        Self::High
-    }
-}
-
 /// Tracing lane selection for GI and reflections.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum TracingBackend {
     ScreenOnly,
     Software,
+    #[default]
     Hybrid,
     Hardware,
 }
 
-impl Default for TracingBackend {
-    fn default() -> Self {
-        Self::Hybrid
-    }
-}
-
 /// Renderer-owned debug views for deferred and tracing inspection.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum RendererDebugView {
+    #[default]
     None,
     GBufferAlbedo,
     GBufferNormal,
@@ -85,12 +66,6 @@ pub enum RendererDebugView {
     RadianceCache,
     ReflectionConfidence,
     TraceSource,
-}
-
-impl Default for RendererDebugView {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 /// Shared renderer diffuse GI settings.

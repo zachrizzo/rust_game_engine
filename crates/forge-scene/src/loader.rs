@@ -70,6 +70,23 @@ mod tests {
     }
 
     #[test]
+    fn test_load_scene_defaults_empty_lists() {
+        let scene = load_scene_from_str(
+            r#"Scene(
+                entities: [
+                    (name: "Empty"),
+                ],
+            )"#,
+        )
+        .unwrap();
+
+        assert_eq!(scene.entities.len(), 1);
+        assert_eq!(scene.entities[0].name, "Empty");
+        assert!(scene.entities[0].components.is_empty());
+        assert!(scene.entities[0].children.is_empty());
+    }
+
+    #[test]
     fn test_roundtrip_scene() {
         let scene = Scene::with_entities(vec![EntityDescriptor::new("Camera").with_component(
             ComponentDescriptor::new(
