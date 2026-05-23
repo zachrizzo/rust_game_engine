@@ -90,12 +90,17 @@ pub fn parse_key_code(s: &str) -> Option<KeyCode> {
         // Modifiers
         "ShiftLeft" | "shift_left" => Some(KeyCode::ShiftLeft),
         "ShiftRight" | "shift_right" => Some(KeyCode::ShiftRight),
+        // Bare modifier aliases → Left variant
+        "Shift" | "shift" => Some(KeyCode::ShiftLeft),
         "ControlLeft" | "control_left" | "CtrlLeft" => Some(KeyCode::ControlLeft),
         "ControlRight" | "control_right" | "CtrlRight" => Some(KeyCode::ControlRight),
+        "Ctrl" | "ctrl" | "Control" | "control" => Some(KeyCode::ControlLeft),
         "AltLeft" | "alt_left" => Some(KeyCode::AltLeft),
         "AltRight" | "alt_right" => Some(KeyCode::AltRight),
+        "Alt" | "alt" => Some(KeyCode::AltLeft),
         "SuperLeft" | "super_left" => Some(KeyCode::SuperLeft),
         "SuperRight" | "super_right" => Some(KeyCode::SuperRight),
+        "Super" | "super" | "Meta" | "meta" | "Cmd" | "cmd" => Some(KeyCode::SuperLeft),
         // Navigation
         "Up" | "ArrowUp" | "up" => Some(KeyCode::Up),
         "Down" | "ArrowDown" | "down" => Some(KeyCode::Down),
@@ -109,7 +114,8 @@ pub fn parse_key_code(s: &str) -> Option<KeyCode> {
         "Delete" | "delete" => Some(KeyCode::Delete),
         // Whitespace / editing
         "Space" | "space" => Some(KeyCode::Space),
-        "Enter" | "enter" | "Return" | "NumpadEnter" => Some(KeyCode::Enter),
+        "NumpadEnter" | "numpad_enter" => Some(KeyCode::NumpadEnter),
+        "Enter" | "enter" | "Return" => Some(KeyCode::Enter),
         "Backspace" | "backspace" => Some(KeyCode::Backspace),
         "Tab" | "tab" => Some(KeyCode::Tab),
         "Escape" | "escape" | "Esc" | "esc" => Some(KeyCode::Escape),
@@ -399,6 +405,24 @@ mod tests {
     #[test]
     fn parse_key_code_returns_none_for_unknown() {
         assert_eq!(parse_key_code("NotAKey"), None);
+    }
+
+    #[test]
+    fn parse_bare_modifiers() {
+        assert_eq!(parse_key_code("Shift"), Some(KeyCode::ShiftLeft));
+        assert_eq!(parse_key_code("Ctrl"), Some(KeyCode::ControlLeft));
+        assert_eq!(parse_key_code("Alt"), Some(KeyCode::AltLeft));
+        assert_eq!(parse_key_code("Super"), Some(KeyCode::SuperLeft));
+        assert_eq!(parse_key_code("Meta"), Some(KeyCode::SuperLeft));
+        assert_eq!(parse_key_code("Cmd"), Some(KeyCode::SuperLeft));
+    }
+
+    #[test]
+    fn parse_numpad_enter() {
+        assert_eq!(parse_key_code("NumpadEnter"), Some(KeyCode::NumpadEnter));
+        // Regular Enter still works
+        assert_eq!(parse_key_code("Enter"), Some(KeyCode::Enter));
+        assert_eq!(parse_key_code("Return"), Some(KeyCode::Enter));
     }
 
     #[test]

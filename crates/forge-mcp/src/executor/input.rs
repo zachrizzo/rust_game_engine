@@ -18,20 +18,27 @@ use crate::bridge::{EngineResponse, InjectInputParams};
 pub fn execute_inject_input(world: &mut World, params: InjectInputParams) -> EngineResponse {
     let mut replay = InputReplay::default();
 
+    // Read the current frame from any existing queue so that subsequent inject
+    // calls offset their frame numbers correctly (D-frame fix).
+    let base_frame = world
+        .resource::<InputReplayQueue>()
+        .map(|q| q.current_frame)
+        .unwrap_or(0);
+
     // --- Inline key events ---
     for key_evt in &params.keys {
         match key_evt.state.as_str() {
             "Down" => {
-                // Frame 0: key down.
+                // Key down at base_frame so it fires on the next tick.
                 replay.frames.push(InputFrame {
-                    frame: 0,
+                    frame: base_frame,
                     keys_down: vec![key_evt.code.clone()],
                     ..Default::default()
                 });
                 if key_evt.hold_frames > 0 {
-                    // Auto-generate the matching key-up at frame `hold_frames`.
+                    // Auto-generate the matching key-up offset by hold_frames.
                     replay.frames.push(InputFrame {
-                        frame: key_evt.hold_frames,
+                        frame: base_frame + key_evt.hold_frames,
                         keys_up: vec![key_evt.code.clone()],
                         ..Default::default()
                     });
@@ -39,7 +46,7 @@ pub fn execute_inject_input(world: &mut World, params: InjectInputParams) -> Eng
             }
             "Up" => {
                 replay.frames.push(InputFrame {
-                    frame: 0,
+                    frame: base_frame,
                     keys_up: vec![key_evt.code.clone()],
                     ..Default::default()
                 });
@@ -59,7 +66,7 @@ pub fn execute_inject_input(world: &mut World, params: InjectInputParams) -> Eng
     // --- Inline mouse events ---
     for mouse_evt in &params.mouse {
         replay.frames.push(InputFrame {
-            frame: mouse_evt.frame,
+            frame: base_frame + mouse_evt.frame,
             mouse_dx: mouse_evt.dx,
             mouse_dy: mouse_evt.dy,
             ..Default::default()
@@ -68,14 +75,21 @@ pub fn execute_inject_input(world: &mut World, params: InjectInputParams) -> Eng
 
     // --- Optional file-based replay ---
     if let Some(ref path) = params.replay_path {
+        // Distinguish "file missing" from "parse error" (D-error-codes fix).
+        if !std::path::Path::new(path).exists() {
+            return EngineResponse::error(
+                "replay_not_found",
+                format!("Replay file not found: '{path}'"),
+            );
+        }
         match InputReplay::load(path) {
             Ok(file_replay) => {
                 replay.frames.extend(file_replay.frames);
             }
             Err(e) => {
                 return EngineResponse::error(
-                    "replay_load_failed",
-                    format!("Failed to load replay file '{path}': {e}"),
+                    "replay_parse_error",
+                    format!("Failed to parse replay file '{path}': {e}"),
                 );
             }
         }
@@ -190,5 +204,74 @@ mod tests {
         let queue = world.resource::<InputReplayQueue>().unwrap();
         // 2 frames from first call (Down + auto-Up), 2 from second.
         assert_eq!(queue.replay.frames.len(), 4);
+    }
+
+    #[test]
+    fn frame_offset_in_second_inject_call() {
+        let mut world = World::new();
+
+        // Pre-insert a queue with current_frame = 60 to simulate a game that
+        // has already been running for 60 frames.
+        world.insert_resource(InputReplayQueue {
+            replay: InputReplay::default(),
+            current_frame: 60,
+        });
+
+        // Inject "press W for 30 frames".
+        let params = InjectInputParams {
+            keys: vec![make_key_event("W", "Down", 30)],
+            mouse: vec![],
+            replay_path: None,
+        };
+        let resp = execute_inject_input(&mut world, params);
+        assert!(resp.is_success());
+
+        let queue = world.resource::<InputReplayQueue>().unwrap();
+        assert_eq!(queue.replay.frames.len(), 2);
+        // Down event should be at frame 60, not frame 0.
+        assert_eq!(queue.replay.frames[0].frame, 60);
+        assert_eq!(queue.replay.frames[0].keys_down, vec!["W".to_string()]);
+        // Up event should be at frame 60 + 30 = 90.
+        assert_eq!(queue.replay.frames[1].frame, 90);
+        assert_eq!(queue.replay.frames[1].keys_up, vec!["W".to_string()]);
+    }
+
+    #[test]
+    fn replay_path_missing_vs_parse_error() {
+        use std::io::Write;
+
+        let mut world1 = World::new();
+        // Nonexistent path → replay_not_found
+        let params_missing = InjectInputParams {
+            keys: vec![],
+            mouse: vec![],
+            replay_path: Some("/tmp/forge_test_nonexistent_replay_12345.ron".to_string()),
+        };
+        let resp = execute_inject_input(&mut world1, params_missing);
+        assert!(!resp.is_success());
+        match &resp {
+            EngineResponse::Error { code, .. } => assert_eq!(code, "replay_not_found"),
+            _ => panic!("Expected error response"),
+        }
+
+        // Bad RON content → replay_parse_error
+        let bad_path = format!("/tmp/forge_bad_replay_{}.ron", std::process::id());
+        {
+            let mut f = std::fs::File::create(&bad_path).unwrap();
+            write!(f, "this is not valid RON {{{{").unwrap();
+        }
+        let mut world2 = World::new();
+        let params_bad = InjectInputParams {
+            keys: vec![],
+            mouse: vec![],
+            replay_path: Some(bad_path.clone()),
+        };
+        let resp2 = execute_inject_input(&mut world2, params_bad);
+        assert!(!resp2.is_success());
+        match &resp2 {
+            EngineResponse::Error { code, .. } => assert_eq!(code, "replay_parse_error"),
+            _ => panic!("Expected error response"),
+        }
+        let _ = std::fs::remove_file(&bad_path);
     }
 }

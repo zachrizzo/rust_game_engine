@@ -99,14 +99,19 @@ impl McpTool for InjectInputTool {
                         .and_then(|s| s.as_str())
                         .ok_or("Key event missing 'state'")?
                         .to_string();
+                    // Validate state at parse time (D-validate-state fix).
+                    if state != "Down" && state != "Up" {
+                        return Err(format!(
+                            "invalid state '{state}' — must be 'Down' or 'Up'"
+                        ));
+                    }
                     let hold_frames = v
                         .get("hold_frames")
                         .and_then(|h| h.as_u64())
                         .unwrap_or(0) as u32;
                     Ok(KeyEvent { code, state, hold_frames })
                 })
-                .collect::<Result<Vec<_>, &'static str>>()
-                .map_err(|e| e.to_string())?,
+                .collect::<Result<Vec<_>, String>>()?,
             None => vec![],
         };
 
@@ -217,5 +222,35 @@ mod tests {
         let schema = tool.input_schema();
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"].is_object());
+    }
+
+    #[test]
+    fn build_command_rejects_bad_state() {
+        let tool = InjectInputTool;
+        let input = serde_json::json!({
+            "keys": [{ "code": "KeyW", "state": "Foo", "hold_frames": 10 }]
+        });
+        let result = tool.build_command(input);
+        assert!(result.is_err());
+        let msg = result.unwrap_err();
+        assert!(
+            msg.contains("Foo"),
+            "Error message should contain the bad state value, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn build_command_accepts_valid_states() {
+        let tool = InjectInputTool;
+        // "Down" is valid
+        let input_down = serde_json::json!({
+            "keys": [{ "code": "KeyW", "state": "Down" }]
+        });
+        assert!(tool.build_command(input_down).is_ok());
+        // "Up" is valid
+        let input_up = serde_json::json!({
+            "keys": [{ "code": "KeyW", "state": "Up" }]
+        });
+        assert!(tool.build_command(input_up).is_ok());
     }
 }
