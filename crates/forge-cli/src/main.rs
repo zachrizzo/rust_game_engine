@@ -74,6 +74,15 @@ enum Commands {
         #[command(subcommand)]
         command: AssetCommands,
     },
+
+    /// Play a scene file directly (no project required)
+    Play {
+        /// Path to the .scene.ron file to play
+        scene: PathBuf,
+        /// Run without a window (headless loop)
+        #[arg(long)]
+        headless: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -143,6 +152,7 @@ fn main() -> Result<()> {
             AssetCommands::List { path } => cmd_asset_list(&path)?,
             AssetCommands::Watch { path } => cmd_asset_watch(&path)?,
         },
+        Some(Commands::Play { scene, headless }) => cmd_play(&scene, headless)?,
         None => {
             println!("Forge Engine v{}", env!("CARGO_PKG_VERSION"));
             println!("An AI-first Rust game engine.");
@@ -841,6 +851,79 @@ fn cmd_asset_watch(path: &Path) -> Result<()> {
             println!("  [{:?}] {}", event.kind, event.path.display());
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+// ── forge play ──
+
+fn cmd_play(scene: &Path, headless: bool) -> Result<()> {
+    let abs_path = scene
+        .canonicalize()
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(scene));
+
+    if !scene.exists() {
+        eprintln!("Scene not found: {}", abs_path.display());
+        eprintln!("Hint: run `forge new <project>` to scaffold a project");
+        std::process::exit(1);
+    }
+
+    println!("Playing scene: {}", abs_path.display());
+
+    let mut app = forge_app::App::new();
+
+    // Add the render plugin (registers mesh upload + render systems).
+    app.add_plugin(forge_renderer::RenderPlugin);
+
+    // Insert a window descriptor resource.
+    app.insert_resource(forge_window::WindowDescriptor::new().with_title("Forge Engine"));
+
+    // Insert physics resources.
+    app.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
+    app.insert_resource(forge_physics::PhysicsActive);
+
+    // Insert scripting resources.
+    app.insert_resource(forge_scripting::ScriptEngine::new());
+    app.insert_resource(forge_scripting::ScriptingActive);
+
+    // Insert input state.
+    app.insert_resource(forge_input::InputState::new());
+
+    // Register the physics update system.
+    app.add_system(forge_physics::physics_update_system);
+
+    // Register the scripting update system.
+    app.add_system(|world: &mut forge_app::World| {
+        let dt = world
+            .resource::<forge_core::Time>()
+            .map(|t| t.delta_seconds() as f64)
+            .unwrap_or(1.0 / 60.0);
+        forge_scripting::systems::script_update_system(world, dt);
+    });
+
+    // ESC-to-quit system.
+    app.add_system(|world: &mut forge_app::World| {
+        let esc_pressed = world
+            .resource::<forge_input::InputState>()
+            .map(|input| input.key_just_pressed(forge_input::KeyCode::Escape))
+            .unwrap_or(false);
+        if esc_pressed {
+            world.insert_resource(forge_app::app::AppExit);
+        }
+    });
+
+    // Load and spawn the scene.
+    let scene_data = forge_scene::load_scene(&abs_path).context("Failed to load scene")?;
+    println!("Scene loaded: {} entities", scene_data.entities.len());
+
+    let spawner = forge_scene::SceneSpawner::new();
+    spawner
+        .spawn_scene(app.world_mut(), &scene_data)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    if headless {
+        app.run_with(forge_app::DefaultRunner);
+    } else {
+        app.run_with(forge_window::WinitRunner);
     }
 }
 
