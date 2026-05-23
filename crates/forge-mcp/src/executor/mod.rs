@@ -489,7 +489,7 @@ pub(super) fn update_voxel_world_state(
 /// Execute an `EngineCommand` against the given `World`, returning an
 /// `EngineResponse`.
 pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse {
-    use assets::execute_list_assets;
+    use assets::{execute_list_assets, execute_screenshot};
     use component::{
         execute_add_component, execute_list_component_types, execute_remove_component,
         execute_set_component,
@@ -552,14 +552,11 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::ListAssets { asset_type } => execute_list_assets(asset_type),
         EngineCommand::Play => execute_play(world),
         EngineCommand::Stop => execute_stop(world),
-        EngineCommand::Screenshot { output_path } => {
-            // Placeholder — real implementation needs GPU readback.
-            EngineResponse::success(serde_json::json!({
-                "status": "placeholder",
-                "message": "Screenshot capture requires GPU readback (not yet implemented)",
-                "output_path": output_path,
-            }))
-        }
+        EngineCommand::Screenshot {
+            width,
+            height,
+            path,
+        } => execute_screenshot(world, width, height, path),
         EngineCommand::GetLogs { count } => execute_get_logs(world, count),
         EngineCommand::RunRhai { code } => execute_run_rhai(world, &code),
         EngineCommand::CreateVoxelWorld { settings } => execute_create_voxel_world(world, settings),

@@ -22,6 +22,7 @@ pub mod picking;
 pub mod plugin;
 pub mod render_system;
 pub mod renderer;
+pub mod screenshot;
 pub mod scene_history;
 pub mod shadows;
 #[cfg(test)]
@@ -66,6 +67,7 @@ pub use offscreen::{
 pub use picking::{aabb_from_points, pick_entity};
 pub use plugin::RenderPlugin;
 pub use render_system::RenderPipelineState;
+pub use screenshot::{ScreenshotError, TargetSize, capture_frame_to_png, encode_rgba_to_png_bytes};
 pub use renderer::{
     GlobalIlluminationConfig, LightingQuality, ReflectionConfig, RenderConfig, Renderer,
     RendererDebugView, RendererHdrFormat, RendererPipelineMode, RendererSettings, TracingBackend,

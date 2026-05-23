@@ -17,6 +17,7 @@ glam = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 bytemuck = { workspace = true }
+thiserror = { workspace = true }
 image = { workspace = true }
 gltf = { workspace = true }
 

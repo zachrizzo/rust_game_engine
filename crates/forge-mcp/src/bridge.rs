@@ -47,7 +47,13 @@ pub enum EngineCommand {
     Play,
     Stop,
     Screenshot {
-        output_path: String,
+        /// Optional pixel width for the thumbnail (default: 256).
+        width: Option<u32>,
+        /// Optional pixel height for the thumbnail (default: 144).
+        height: Option<u32>,
+        /// If `Some`, save PNG to this path and return `{ saved, size_bytes }`.
+        /// If `None`, return the PNG as a base64-encoded string.
+        path: Option<String>,
     },
     GetLogs {
         count: usize,
