@@ -47,3 +47,62 @@ define_single_str_tool!(
     "Component type to search for: Transform, Camera, MeshRenderer, DirectionalLight, PointLight, SpotLight, RigidBody, Collider, CharacterController, Script",
     |component: String| Ok(EngineCommand::FindEntitiesByType { component })
 );
+
+pub struct ValidateSceneTool;
+impl crate::tools::McpTool for ValidateSceneTool {
+    fn name(&self) -> &str {
+        "forge_validate_scene"
+    }
+    fn description(&self) -> &str {
+        "Lint a .scene.ron file (or the live world if path is omitted). Checks for: \
+         missing mesh assets (MeshRenderer pointing at non-existent file), \
+         duplicate entity names, and dangling material references. \
+         Returns { ok: bool, issues: [{severity, entity, message}] }."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path to a .scene.ron file. Omit to validate the live world."
+                }
+            }
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let path = optional_str(&input, "path");
+        Ok(EngineCommand::ValidateScene { path })
+    }
+}
+
+#[cfg(test)]
+mod fixb_scene_tests {
+    use super::*;
+    use crate::bridge::EngineCommand;
+    use crate::tools::McpTool;
+
+    #[test]
+    fn validate_scene_with_path() {
+        let cmd = ValidateSceneTool
+            .build_command(serde_json::json!({ "path": "scenes/main.scene.ron" }))
+            .unwrap();
+        match cmd {
+            EngineCommand::ValidateScene { path } => {
+                assert_eq!(path.as_deref(), Some("scenes/main.scene.ron"));
+            }
+            _ => panic!("expected ValidateScene"),
+        }
+    }
+
+    #[test]
+    fn validate_scene_without_path() {
+        let cmd = ValidateSceneTool
+            .build_command(serde_json::json!({}))
+            .unwrap();
+        match cmd {
+            EngineCommand::ValidateScene { path } => assert!(path.is_none()),
+            _ => panic!("expected ValidateScene"),
+        }
+    }
+}

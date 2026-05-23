@@ -30,7 +30,7 @@ use forge_gameplay::{
     selection::Selectable,
 };
 use forge_input::{InputState, KeyCode};
-use forge_math::Transform;
+use forge_math::{Quat, Transform, Vec3};
 use forge_navigation::{NavAgent, WalkGrid};
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
@@ -38,7 +38,6 @@ use forge_renderer::{
     game_camera::TopDownParams,
 };
 use forge_window::{WindowDescriptor, WindowMode, WinitRunner};
-use glam::{Quat, Vec3};
 use tracing::info;
 
 fn main() {
@@ -271,7 +270,7 @@ fn setup_world(world: &mut World) {
         Transform {
             translation: Vec3::ZERO,
             rotation: Quat::from_euler(
-                glam::EulerRot::XYZ,
+                forge_math::EulerRot::XYZ,
                 -std::f32::consts::FRAC_PI_4,
                 std::f32::consts::FRAC_PI_4,
                 0.0,

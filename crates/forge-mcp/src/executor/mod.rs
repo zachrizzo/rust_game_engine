@@ -13,6 +13,7 @@ pub mod hud;
 pub mod input;
 pub mod logs;
 pub mod material;
+pub mod observe;
 pub mod playmode;
 pub mod renderer;
 pub mod scene;
@@ -799,6 +800,22 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
 
         // ── Input Replay (W5) ──
         EngineCommand::InjectInput(params) => input::execute_inject_input(world, params),
+
+        // ── Frame-control / AI dev loop (FIX-B) ──
+        EngineCommand::StepFrames { frames } => {
+            playmode::execute_step(world, frames)
+        }
+        EngineCommand::PauseSim => playmode::execute_pause(world),
+        EngineCommand::ResumeSim => playmode::execute_resume(world),
+        EngineCommand::SetTimeScale { scale } => {
+            playmode::execute_set_time_scale(world, scale)
+        }
+        EngineCommand::GetEvents { since_tick } => {
+            observe::execute_get_events(world, since_tick)
+        }
+        EngineCommand::ValidateScene { path } => {
+            scene::execute_validate_scene(world, path.as_deref())
+        }
     }
 }
 

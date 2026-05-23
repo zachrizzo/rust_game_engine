@@ -45,6 +45,12 @@ impl Default for TimeScale {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FixedDt(pub Option<f32>);
 
+/// Stepping request — consumed by `App::update`. Each frame, if `0 > 0`,
+/// decrements and continues; otherwise normal. Used by `forge_step` MCP tool
+/// to advance the engine N frames deterministically from outside.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AppStepRequest(pub u32);
+
 #[cfg(test)]
 mod tests {
     use super::*;

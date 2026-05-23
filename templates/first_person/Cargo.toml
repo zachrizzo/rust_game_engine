@@ -22,6 +22,5 @@ forge-ecs      = { path = "../../crates/forge-ecs" }
 forge-math     = { path = "../../crates/forge-math" }
 forge-core     = { path = "../../crates/forge-core" }
 forge-audio    = { path = "../../crates/forge-audio" }
-glam           = "0.27"
 tracing        = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
