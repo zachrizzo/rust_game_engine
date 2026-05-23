@@ -15,6 +15,7 @@
 pub mod assets;
 pub mod component;
 pub mod entity;
+pub mod hud;
 pub mod logs;
 pub mod material;
 pub mod playmode;
@@ -474,6 +475,8 @@ fn experimental_tools() -> Vec<Box<dyn McpTool>> {
 pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     let mut tools = stable_tools();
     tools.extend(experimental_tools());
+    // HUD tool
+    tools.push(Box::new(hud::SetHudTool));
     tools
 }
 

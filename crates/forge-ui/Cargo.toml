@@ -2,9 +2,12 @@
 name = "forge-ui"
 version.workspace = true
 edition.workspace = true
+
 [dependencies]
 forge-core = { workspace = true }
 forge-ecs = { workspace = true }
 forge-math = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+egui = { workspace = true }
+rhai = { workspace = true }

@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod component;
 pub mod entity;
+pub mod hud;
 pub mod logs;
 pub mod material;
 pub mod playmode;
@@ -771,6 +772,9 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::FindEntitiesByType { component } => {
             execute_find_entities_by_type(world, &component)
         }
+
+        // ── HUD ──
+        EngineCommand::SetHud { elements } => hud::execute_set_hud(world, elements),
     }
 }
 
