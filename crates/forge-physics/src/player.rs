@@ -2,6 +2,7 @@
 
 use forge_ecs::{Component, Entity, World};
 use forge_math::Transform;
+use forge_observe::system::PlayerMarker;
 use forge_renderer::{Camera, MeshRenderer};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,9 @@ pub fn spawn_player_entity(
 
     let components = (
         Player,
+        // PlayerMarker allows the forge-observe system to locate this entity in the ECS
+        // without needing a forge-physics ↔ forge-observe circular dependency.
+        PlayerMarker,
         Transform::from_translation(center_pos),
         controller,
         player_class.to_rigid_body(),

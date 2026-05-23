@@ -7,6 +7,7 @@ pub mod character_controller;
 pub mod character_systems;
 pub mod components;
 pub mod game_mode;
+pub mod observe_bridge;
 pub mod physics_world;
 pub mod player;
 pub mod plugin;
@@ -17,6 +18,7 @@ pub mod systems;
 pub(crate) mod test_utils;
 
 pub use character_controller::{CameraMode, CharacterController};
+pub use observe_bridge::{camera_obs_bridge_system, character_obs_bridge_system};
 pub use character_systems::ground_detection_system;
 // character_controller_system has moved to forge_gameplay::controllers::fps
 pub use components::{
