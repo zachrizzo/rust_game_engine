@@ -31,6 +31,7 @@ members = [
     "crates/forge-demo",
     "forge-editor-bin",
     "forge-mcp-stdio",
+    "crates/forge-observe",
 ]
 resolver = "2"
 exclude = ["examples/hello_cube"]
@@ -72,6 +73,7 @@ forge-ui = { path = "crates/forge-ui" }
 forge-editor = { path = "crates/forge-editor" }
 forge-mcp = { path = "crates/forge-mcp" }
 forge-cli = { path = "crates/forge-cli" }
+forge-observe = { path = "crates/forge-observe" }
 
 # Rendering
 wgpu = "27"
