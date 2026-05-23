@@ -12,6 +12,7 @@ forge-app = { workspace = true }
 forge-window = { workspace = true }
 forge-renderer = { workspace = true }
 forge-physics = { workspace = true }
+forge-gameplay = { workspace = true }
 forge-input = { workspace = true }
 forge-ecs = { workspace = true }
 forge-math = { workspace = true }

@@ -1,0 +1,175 @@
+//! Play mode tools: play/stop, enter/exit play mode, game mode config,
+//! character spawning and properties, spawn points.
+
+use crate::bridge::EngineCommand;
+use crate::tools::{
+    define_name_vec3_tool, define_no_param_tool, f32_array3_schema, optional_bool, optional_str,
+    require_f32_array3, require_json_value, require_str,
+};
+
+// ── No-param play mode tools ──
+
+define_no_param_tool!(
+    PlayTool,
+    "forge_play",
+    "Start playing/running the game.",
+    EngineCommand::Play
+);
+
+define_no_param_tool!(
+    StopTool,
+    "forge_stop",
+    "Stop the running game.",
+    EngineCommand::Stop
+);
+
+define_no_param_tool!(
+    EnterPlayModeTool,
+    "forge_enter_play_mode",
+    "Enter play mode: activate physics, scripting, and character controllers.",
+    EngineCommand::EnterPlayMode
+);
+
+define_no_param_tool!(
+    ExitPlayModeTool,
+    "forge_exit_play_mode",
+    "Exit play mode: deactivate physics, scripting, and character controllers.",
+    EngineCommand::ExitPlayMode
+);
+
+define_no_param_tool!(
+    GetGameModeTool,
+    "forge_get_game_mode",
+    "Return the current GameModeConfig as JSON, including gravity, camera mode, spawn behavior, and player movement settings.",
+    EngineCommand::GetGameMode
+);
+
+// ── Player / character tools ──
+
+define_name_vec3_tool!(
+    TeleportPlayerTool,
+    "forge_teleport_player",
+    "Teleport a player entity to a new position.",
+    "position",
+    "Target position [x, y, z]",
+    TeleportPlayer,
+    position
+);
+
+pub struct SpawnPlayerTool;
+impl crate::tools::McpTool for SpawnPlayerTool {
+    fn name(&self) -> &str {
+        "forge_spawn_player"
+    }
+    fn description(&self) -> &str {
+        "Spawn a playable character entity with CharacterController, RigidBody, Capsule Collider, and Camera at a position."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "position": f32_array3_schema("Spawn position [x, y, z]"),
+                "name": { "type": "string", "description": "Entity name (default: 'Player')" },
+                "camera_mode": { "type": "string", "description": "Camera mode: 'first_person' or 'third_person' (default: first_person)" }
+            },
+            "required": ["position"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let position = require_f32_array3(&input, "position")?;
+        let name = optional_str(&input, "name");
+        let camera_mode = optional_str(&input, "camera_mode");
+        Ok(EngineCommand::SpawnPlayer {
+            position,
+            name,
+            camera_mode,
+        })
+    }
+}
+
+pub struct SetCharacterPropertyTool;
+impl crate::tools::McpTool for SetCharacterPropertyTool {
+    fn name(&self) -> &str {
+        "forge_set_character_property"
+    }
+    fn description(&self) -> &str {
+        "Update a CharacterController field by entity name. Properties: move_speed, sprint_multiplier, crouch_multiplier, jump_force, air_control, mouse_sensitivity, camera_mode, camera_distance, camera_height_offset."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Entity name" },
+                "property": { "type": "string", "description": "CharacterController field name" },
+                "value": { "description": "New value for the property (number, string, or bool)" }
+            },
+            "required": ["name", "property", "value"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let name = require_str(&input, "name")?;
+        let property = require_str(&input, "property")?;
+        let value = require_json_value(&input, "value")?;
+        Ok(EngineCommand::SetCharacterProperty {
+            name,
+            property,
+            value,
+        })
+    }
+}
+
+pub struct SetGameModeTool;
+impl crate::tools::McpTool for SetGameModeTool {
+    fn name(&self) -> &str {
+        "forge_set_game_mode"
+    }
+    fn description(&self) -> &str {
+        "Set a GameModeConfig property. Properties: gravity ([x,y,z]), default_camera_mode (first_person|third_person), spawn_behavior (at_editor_camera|at_spawn_point|at_origin), cursor_lock_on_play (bool), show_crosshair (bool), player_move_speed (number), player_jump_force (number), player_sprint_multiplier (number)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "property": { "type": "string", "description": "GameModeConfig field name" },
+                "value": { "description": "New value for the property (number, string, bool, or array)" }
+            },
+            "required": ["property", "value"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let property = require_str(&input, "property")?;
+        let value = require_json_value(&input, "value")?;
+        Ok(EngineCommand::SetGameMode { property, value })
+    }
+}
+
+pub struct AddSpawnPointTool;
+impl crate::tools::McpTool for AddSpawnPointTool {
+    fn name(&self) -> &str {
+        "forge_add_spawn_point"
+    }
+    fn description(&self) -> &str {
+        "Create a Spawn Point entity at a position with a label. Used by SpawnBehavior::AtSpawnPoint to determine where players spawn."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "position": f32_array3_schema("Spawn point position [x, y, z]"),
+                "label": { "type": "string", "description": "Human-readable label for the spawn point" },
+                "is_default": { "type": "boolean", "description": "Whether this is the default spawn point (default: true)" }
+            },
+            "required": ["position", "label"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let position = require_f32_array3(&input, "position")?;
+        let label = require_str(&input, "label")?;
+        let is_default = optional_bool(&input, "is_default").unwrap_or(true);
+        Ok(EngineCommand::AddSpawnPoint {
+            position,
+            label,
+            is_default,
+        })
+    }
+}

@@ -6027,7 +6027,7 @@ impl App {
             // character_controller_system now uses Rapier's KinematicCharacterController
             // internally, and physics_update_system owns fixed-step accumulation.
             // Keep one accumulator so substeps are neither skipped nor multiplied.
-            forge_physics::character_controller_system(&mut self.world);
+            forge_gameplay::controllers::fps::character_controller_system(&mut self.world);
             forge_physics::physics_update_system(&mut self.world);
             run_gameplay_interaction_systems(&mut self.world);
         } else {

@@ -23,10 +23,11 @@ use forge_audio::AudioPlugin;
 use forge_ecs::{QueryState, World, stage_label};
 use forge_input::{InputMap, InputState, KeyCode, default_player_bindings};
 use forge_math::Transform;
+use forge_gameplay::controllers::fps::character_controller_system;
 use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, PhysicsActive, PhysicsPlugin,
-    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, character_controller_system,
-    ground_detection_system, physics_update_system, spawn_player_entity,
+    PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, ground_detection_system,
+    physics_update_system, spawn_player_entity,
 };
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
