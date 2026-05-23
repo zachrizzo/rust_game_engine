@@ -14,7 +14,7 @@ use crate::panels::{
     ContentDrawer, DetailsPanel, EntityPreset, LandscapePanel, ModeBarPanel, OutlinerPanel,
     OutputLog, PlacementPanel, SettingsPanel, ViewportPanel, ViewportToolbar,
 };
-use crate::play_mode::{PlayMode, PlayModeState};
+use crate::play_mode::{EditorPlayState, PlayMode};
 use crate::selection::SelectionState;
 
 use forge_atmosphere::fog::FogComponent;
@@ -147,7 +147,7 @@ pub struct EditorApp {
     pub undo_stack: UndoStack,
     pub pending: PendingActions,
     pub current_scene_path: Option<PathBuf>,
-    pub play_mode: PlayModeState,
+    pub play_mode: EditorPlayState,
     pub spawner: SceneSpawner,
     pub last_frame_time: std::time::Duration,
     pub editor_camera_pos: forge_math::Vec3,
@@ -186,7 +186,7 @@ impl EditorApp {
             undo_stack: UndoStack::new(),
             pending: PendingActions::default(),
             current_scene_path: None,
-            play_mode: PlayModeState::new(),
+            play_mode: EditorPlayState::new(),
             spawner: SceneSpawner::new(),
             last_frame_time: std::time::Duration::ZERO,
             editor_camera_pos: forge_math::Vec3::ZERO,
@@ -1002,7 +1002,7 @@ impl EditorApp {
 
         // Sync state from world to panels
         self.sync_panels_from_world(world);
-        self.viewport.sync_play_state(self.play_mode.mode);
+        self.viewport.sync_play_state(self.play_mode.mode());
 
         // ── Menu bar (top) ──
         egui::TopBottomPanel::top("editor_menu_bar").show(ctx, |ui| {
@@ -1020,7 +1020,7 @@ impl EditorApp {
                 crate::panels::status_bar::status_bar_ui(
                     ui,
                     self.mode_bar.active_mode,
-                    self.play_mode.mode,
+                    self.play_mode.mode(),
                     fps,
                     ft * 1000.0,
                     world.entity_count(),
@@ -1287,7 +1287,7 @@ impl EditorApp {
                     drag.over_viewport = self.viewport.is_hovered;
                 }
 
-                let play_mode = self.play_mode.mode;
+                let play_mode = self.play_mode.mode();
                 let actions = self.viewport_toolbar.ui(ui, viewport_rect, play_mode);
 
                 if !self.cursor_locked {
@@ -1435,9 +1435,9 @@ impl EditorApp {
                     self.editor_camera_pos,
                     self.editor_camera_yaw,
                 );
-                self.viewport.sync_play_state(self.play_mode.mode);
-                tracing::info!("Play mode state: {:?}", self.play_mode.mode);
-                if self.play_mode.mode == PlayMode::Playing {
+                self.viewport.sync_play_state(self.play_mode.mode());
+                tracing::info!("Play mode state: {:?}", self.play_mode.mode());
+                if self.play_mode.mode() == PlayMode::Playing {
                     let game_config = Self::ensure_game_mode_config(world);
                     Self::apply_game_mode_config(world, &game_config);
                     if !world.has_resource::<forge_scripting::ScriptEngine>() {
@@ -1542,7 +1542,7 @@ impl EditorApp {
                 }
             } else {
                 self.play_mode.exit_play(world, &self.spawner);
-                self.viewport.sync_play_state(self.play_mode.mode);
+                self.viewport.sync_play_state(self.play_mode.mode());
                 self.selection.clear();
                 // Remove the static ground plane and all voxel trimesh colliders.
                 if let Some(pw) = world.resource_mut::<forge_physics::PhysicsWorld>() {
@@ -1563,13 +1563,13 @@ impl EditorApp {
         if self.viewport.pause_requested {
             self.viewport.pause_requested = false;
             self.play_mode.toggle_pause();
-            self.viewport.sync_play_state(self.play_mode.mode);
-            if self.play_mode.mode == PlayMode::Paused {
+            self.viewport.sync_play_state(self.play_mode.mode());
+            if self.play_mode.mode() == PlayMode::Paused {
                 world.remove_resource::<forge_physics::PhysicsActive>();
-            } else if self.play_mode.mode == PlayMode::Playing {
+            } else if self.play_mode.mode() == PlayMode::Playing {
                 world.insert_resource(forge_physics::PhysicsActive);
             }
-            tracing::info!("Play mode: {:?}", self.play_mode.mode);
+            tracing::info!("Play mode: {:?}", self.play_mode.mode());
         }
 
         if self.pending.new_scene {
@@ -1963,11 +1963,11 @@ mod tests {
 
         editor.viewport.play_requested = Some(true);
         editor.process_deferred(&mut world);
-        assert_eq!(editor.play_mode.mode, PlayMode::Playing);
+        assert_eq!(editor.play_mode.mode(), PlayMode::Playing);
 
         editor.viewport.play_requested = Some(false);
         editor.process_deferred(&mut world);
-        assert_eq!(editor.play_mode.mode, PlayMode::Editing);
+        assert_eq!(editor.play_mode.mode(), PlayMode::Editing);
 
         let config = world
             .resource::<GameModeConfig>()

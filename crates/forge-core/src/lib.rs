@@ -4,12 +4,14 @@ pub mod error;
 pub mod id;
 pub mod name;
 pub mod project;
+pub mod sim;
 pub mod time;
 
 pub use error::{ForgeError, ForgeResult};
 pub use id::{Handle, HandleId};
 pub use name::Name;
 pub use project::{ForgeProject, ProjectConfig};
+pub use sim::{FixedDt, PlayMode, PlayModeState, SimulationTick, TimeScale};
 pub use time::Time;
 
 // Re-export commonly used external types

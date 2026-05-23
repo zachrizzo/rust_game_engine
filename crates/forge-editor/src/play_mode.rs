@@ -1,18 +1,15 @@
 //! Play/stop mode for the editor — snapshot and restore world state.
+//!
+//! Core mode types (`PlayMode`, `PlayModeState`) now live in `forge_core::sim`
+//! and are re-exported here for backwards compatibility. Editor-specific state
+//! (player entity, camera entity, editor-cam snapshot) lives in `EditorPlayState`.
 
-/// The current mode of the editor play state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayMode {
-    Editing,
-    Playing,
-    Paused,
-}
+pub use forge_core::sim::{PlayMode, PlayModeState};
 
-/// Manages play/stop mode by snapshotting the world as RON on enter
-/// and restoring it on exit.
-pub struct PlayModeState {
-    pub mode: PlayMode,
-    saved_scene_ron: Option<String>,
+/// Editor-specific play state that wraps the core `PlayModeState` and adds
+/// fields that only make sense inside the editor binary.
+pub struct EditorPlayState {
+    pub core: PlayModeState,
     /// Entity spawned as the player character during play mode.
     pub player_entity: Option<forge_ecs::Entity>,
     /// Camera entity used during play mode.
@@ -23,15 +20,19 @@ pub struct PlayModeState {
     pending_editor_cam: Option<(glam::Vec3, f32)>,
 }
 
-impl PlayModeState {
+impl EditorPlayState {
     pub fn new() -> Self {
         Self {
-            mode: PlayMode::Editing,
-            saved_scene_ron: None,
+            core: PlayModeState::default(),
             player_entity: None,
             camera_entity: None,
             pending_editor_cam: None,
         }
+    }
+
+    /// Convenience accessor for the current mode.
+    pub fn mode(&self) -> PlayMode {
+        self.core.mode
     }
 
     /// Enter play mode: snapshot the world as RON, then switch to Playing.
@@ -49,7 +50,7 @@ impl PlayModeState {
         editor_cam_pos: glam::Vec3,
         editor_cam_yaw: f32,
     ) {
-        if self.mode != PlayMode::Editing {
+        if self.core.mode != PlayMode::Editing {
             return;
         }
 
@@ -57,30 +58,30 @@ impl PlayModeState {
         match spawner.save_world(world) {
             Ok(scene) => match forge_scene::scene_to_string(&scene) {
                 Ok(ron_str) => {
-                    self.saved_scene_ron = Some(ron_str);
+                    self.core.snapshot = Some(ron_str);
                 }
                 Err(e) => {
                     tracing::warn!("Could not snapshot scene for play mode restore: {}", e);
-                    self.saved_scene_ron = None;
+                    self.core.snapshot = None;
                 }
             },
             Err(e) => {
                 tracing::warn!("Could not save world for play mode restore: {}", e);
-                self.saved_scene_ron = None;
+                self.core.snapshot = None;
             }
         }
 
         // Always enter play mode regardless of snapshot success.
-        self.mode = PlayMode::Playing;
+        self.core.mode = PlayMode::Playing;
         self.pending_editor_cam = Some((editor_cam_pos, editor_cam_yaw));
     }
 
     /// Exit play mode: restore the snapshot if available.
     pub fn exit_play(&mut self, world: &mut forge_ecs::World, spawner: &forge_scene::SceneSpawner) {
-        if self.mode != PlayMode::Playing && self.mode != PlayMode::Paused {
+        if self.core.mode != PlayMode::Playing && self.core.mode != PlayMode::Paused {
             return;
         }
-        if let Some(ref ron_str) = self.saved_scene_ron {
+        if let Some(ref ron_str) = self.core.snapshot {
             // Clear all entities from the world by collecting entity ids first.
             let mut query = forge_ecs::QueryState::<forge_ecs::Entity>::new(world);
             let entities: Vec<forge_ecs::Entity> = query.collect(world);
@@ -104,15 +105,15 @@ impl PlayModeState {
                 "No scene snapshot available — scene was not restored on play mode exit."
             );
         }
-        self.saved_scene_ron = None;
+        self.core.snapshot = None;
         self.player_entity = None;
         self.camera_entity = None;
-        self.mode = PlayMode::Editing;
+        self.core.mode = PlayMode::Editing;
     }
 
     /// Toggle between Playing and Paused.
     pub fn toggle_pause(&mut self) {
-        self.mode = match self.mode {
+        self.core.mode = match self.core.mode {
             PlayMode::Playing => PlayMode::Paused,
             PlayMode::Paused => PlayMode::Playing,
             other => other,
@@ -121,7 +122,7 @@ impl PlayModeState {
 
     /// Returns true if in Playing mode.
     pub fn is_playing(&self) -> bool {
-        self.mode == PlayMode::Playing
+        self.core.mode == PlayMode::Playing
     }
 
     /// Consume the saved editor fly-cam position/yaw. Returns `None` if
@@ -131,7 +132,7 @@ impl PlayModeState {
     }
 }
 
-impl Default for PlayModeState {
+impl Default for EditorPlayState {
     fn default() -> Self {
         Self::new()
     }
@@ -171,9 +172,9 @@ mod tests {
         let original_transform = world.get::<Transform>(roots[0]).unwrap().clone();
 
         // Enter play mode.
-        let mut play_state = PlayModeState::new();
+        let mut play_state = EditorPlayState::new();
         play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
-        assert_eq!(play_state.mode, PlayMode::Playing);
+        assert_eq!(play_state.core.mode, PlayMode::Playing);
 
         // Modify the world during play.
         {
@@ -184,7 +185,7 @@ mod tests {
 
         // Exit play mode — should restore.
         play_state.exit_play(&mut world, &spawner);
-        assert_eq!(play_state.mode, PlayMode::Editing);
+        assert_eq!(play_state.core.mode, PlayMode::Editing);
         assert_eq!(world.entity_count(), 1);
 
         // Find the restored entity and check its transform.
@@ -201,7 +202,7 @@ mod tests {
 
     #[test]
     fn toggle_pause() {
-        let mut play_state = PlayModeState::new();
+        let mut play_state = EditorPlayState::new();
         let spawner = SceneSpawner::new();
         let mut world = World::new();
 
@@ -209,21 +210,21 @@ mod tests {
         spawner.spawn_scene(&mut world, &scene).unwrap();
 
         play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
-        assert_eq!(play_state.mode, PlayMode::Playing);
+        assert_eq!(play_state.core.mode, PlayMode::Playing);
 
         play_state.toggle_pause();
-        assert_eq!(play_state.mode, PlayMode::Paused);
+        assert_eq!(play_state.core.mode, PlayMode::Paused);
 
         play_state.toggle_pause();
-        assert_eq!(play_state.mode, PlayMode::Playing);
+        assert_eq!(play_state.core.mode, PlayMode::Playing);
     }
 
     #[test]
     fn toggle_pause_in_editing_does_nothing() {
-        let mut play_state = PlayModeState::new();
-        assert_eq!(play_state.mode, PlayMode::Editing);
+        let mut play_state = EditorPlayState::new();
+        assert_eq!(play_state.core.mode, PlayMode::Editing);
         play_state.toggle_pause();
-        assert_eq!(play_state.mode, PlayMode::Editing);
+        assert_eq!(play_state.core.mode, PlayMode::Editing);
     }
 
     #[test]
@@ -233,13 +234,13 @@ mod tests {
         let scene = make_test_scene();
         spawner.spawn_scene(&mut world, &scene).unwrap();
 
-        let mut play_state = PlayModeState::new();
+        let mut play_state = EditorPlayState::new();
         play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
-        assert_eq!(play_state.mode, PlayMode::Playing);
+        assert_eq!(play_state.core.mode, PlayMode::Playing);
 
         // Entering again should be a no-op.
         play_state.enter_play(&world, &spawner, glam::Vec3::ZERO, 0.0);
-        assert_eq!(play_state.mode, PlayMode::Playing);
+        assert_eq!(play_state.core.mode, PlayMode::Playing);
     }
 
     #[test]
@@ -247,12 +248,12 @@ mod tests {
         let spawner = SceneSpawner::new();
         let mut world = World::new();
 
-        let mut play_state = PlayModeState::new();
-        assert_eq!(play_state.mode, PlayMode::Editing);
+        let mut play_state = EditorPlayState::new();
+        assert_eq!(play_state.core.mode, PlayMode::Editing);
 
         // Exiting while already editing should be a no-op.
         play_state.exit_play(&mut world, &spawner);
-        assert_eq!(play_state.mode, PlayMode::Editing);
+        assert_eq!(play_state.core.mode, PlayMode::Editing);
     }
 
     #[test]
@@ -262,7 +263,7 @@ mod tests {
         let scene = make_test_scene();
         spawner.spawn_scene(&mut world, &scene).unwrap();
 
-        let mut play_state = PlayModeState::new();
+        let mut play_state = EditorPlayState::new();
         let cam_pos = glam::Vec3::new(7.0, 3.0, -2.0);
         let cam_yaw = 1.5_f32;
 
