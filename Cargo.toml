@@ -32,6 +32,7 @@ members = [
     "forge-editor-bin",
     "forge-mcp-stdio",
     "crates/forge-observe",
+    "examples/fps_arena",
 ]
 resolver = "2"
 exclude = ["examples/hello_cube"]

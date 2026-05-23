@@ -43,6 +43,61 @@ pub struct DamageEvent {
     pub source: Option<Entity>,
 }
 
+/// Consume all `DamageEvent`s from the `Vec<DamageEvent>` resource, apply
+/// damage to `Health`, despawn at 0 HP, and emit `GameplayEvent`s to the
+/// `EventBuffer`.
+///
+/// Call this system each frame **after** weapon / AI systems that push events.
+pub fn damage_application_system(world: &mut forge_ecs::World) {
+    use forge_observe::events::{EventBuffer, GameplayEvent};
+
+    let events: Vec<DamageEvent> = world
+        .remove_resource::<Vec<DamageEvent>>()
+        .unwrap_or_default();
+
+    if events.is_empty() {
+        return;
+    }
+
+    let tick = world
+        .resource::<forge_core::Time>()
+        .map(|t| (t.elapsed_seconds() * 60.0) as u64)
+        .unwrap_or(0);
+
+    let mut deaths: Vec<Entity> = Vec::new();
+
+    for ev in &events {
+        let dead = if let Some(health) = world.get_mut::<crate::Health>(ev.target) {
+            health.apply(ev.amount);
+            health.is_dead()
+        } else {
+            false
+        };
+
+        if let Some(mut buf) = world.remove_resource::<EventBuffer>() {
+            buf.push(GameplayEvent::Damage {
+                tick,
+                target: ev.target.index(),
+                amount: ev.amount,
+                source: ev.source.map(|e| e.index()),
+            });
+            world.insert_resource(buf);
+        }
+
+        if dead {
+            deaths.push(ev.target);
+        }
+    }
+
+    for entity in deaths {
+        if let Some(mut buf) = world.remove_resource::<EventBuffer>() {
+            buf.push(GameplayEvent::Death { tick, entity: entity.index() });
+            world.insert_resource(buf);
+        }
+        world.despawn(entity);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
