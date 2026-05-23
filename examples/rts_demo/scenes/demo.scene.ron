@@ -1,0 +1,40 @@
+// Forge RTS Demo Scene
+// Flat 50×50 ground, 8 unit entities in 2 rows of 4, obstacle cubes scattered.
+// This file documents the intended scene layout; entities are spawned
+// programmatically in main.rs because the RON scene loader does not yet
+// support RtsUnit / RtsCameraController component registration.
+(
+    entities: [
+        // Camera controller entity
+        (
+            id: 0,
+            components: {
+                "RtsCameraController": (
+                    pivot: (x: 25.0, y: 0.0, z: 25.0),
+                    altitude: 40.0,
+                    yaw: 0.0,
+                    pan_speed: 20.0,
+                    zoom_speed: 4.0,
+                    zoom_min: 5.0,
+                    zoom_max: 120.0,
+                    rotate_speed: 1.5,
+                ),
+            },
+        ),
+        // Unit row 1 (y=0, z=20)
+        (id: 1, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 2, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 3, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 4, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        // Unit row 2 (y=0, z=25)
+        (id: 5, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 6, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 7, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        (id: 8, components: { "RtsUnit": (faction: 0, move_speed: 4.0, selection_radius: 0.75) }),
+        // Obstacle cubes
+        (id: 10, components: {}),
+        (id: 11, components: {}),
+        (id: 12, components: {}),
+        (id: 13, components: {}),
+    ],
+)
