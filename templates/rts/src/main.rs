@@ -32,6 +32,7 @@ use forge_gameplay::{
 use forge_input::{InputState, KeyCode};
 use forge_math::Transform;
 use forge_navigation::{NavAgent, WalkGrid};
+use forge_physics::camera_obs_bridge_system;
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
     Projection, RenderPlugin, game_camera_system,
@@ -111,6 +112,9 @@ fn main() {
     // UPDATE: sync RTS camera state → renderer, then run camera + exit
     app.add_system(sync_rts_camera_state);
     app.add_system(game_camera_system);
+    // Bridge camera state into forge-observe so observation_update_system
+    // (POST_UPDATE) can report live camera data to AI agents.
+    app.add_system(camera_obs_bridge_system);
     app.add_system(exit_on_escape);
 
     // ── Startup ──────────────────────────────────────────────────────────────

@@ -15,5 +15,7 @@ glam = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+forge-app = { workspace = true }
+glam = { workspace = true }
 ron = { workspace = true }
+serde_json = { workspace = true }

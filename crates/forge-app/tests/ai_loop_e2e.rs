@@ -7,11 +7,12 @@
 //! screenshot using only MCP-level primitives — no human keyboard required.
 //!
 //! NOTE: Position movement is NOT asserted here. A full movement assertion
-//! would require a character controller + physics system wired into the
-//! schedule, which is outside the scope of this smoke test. The test
-//! verifies the plumbing: ticks advance, input replay queue drains,
-//! InputState reflects pressed keys during the replay window, Observation
-//! can be constructed from live world state, and PNG encoding is functional.
+//! requires a character controller + physics system wired into the schedule.
+//! See `crates/forge-physics/tests/observe_e2e.rs` for the end-to-end proof
+//! that `spawn_player_entity` + bridge systems → `Observation.player` flows
+//! correctly. This test validates the surrounding plumbing: ticks advance,
+//! input replay queue drains, InputState reflects pressed keys, and PNG
+//! encoding is functional.
 
 use forge_app::App;
 use forge_core::sim::{FixedDt, PlayMode, PlayModeState, SimulationTick};
@@ -125,9 +126,12 @@ fn ai_loop_full_cycle() {
     );
 
     // ── 10. Observation snapshot is well-formed ─────────────────────────────
-    // Construct an Observation from live world state. The engine does not yet
-    // auto-populate Observation as a resource; builders (forge-mcp, etc.) do
-    // this via MCP calls. Here we manually assemble a minimal snapshot.
+    // App::new() inserts Observation as a resource and schedules
+    // observation_update_system in POST_UPDATE. This test exercises the
+    // forge-app plumbing in isolation (no PlayerMarker entity), so
+    // obs.player will be None. The forge-physics observe_e2e integration
+    // test covers the full PlayerMarker → bridge → Observation chain.
+    // Here we manually construct a snapshot to validate the data-shape.
     let obs = Observation {
         tick: tick1,
         play_mode: "Playing".to_string(),
