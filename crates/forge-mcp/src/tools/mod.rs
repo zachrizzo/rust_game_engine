@@ -11,8 +11,10 @@
 //! - [`script`]   — Rhai scripting
 //! - [`logs`]     — log retrieval
 //! - [`assets`]   — asset listing, screenshot
+//! - [`audio`]    — audio clip playback
 
 pub mod assets;
+pub mod audio;
 pub mod component;
 pub mod entity;
 pub mod logs;
@@ -467,6 +469,8 @@ fn experimental_tools() -> Vec<Box<dyn McpTool>> {
         // Scene info
         Box::new(scene::GetEntityInfoTool),
         Box::new(scene::FindEntitiesByTypeTool),
+        // Audio
+        Box::new(audio::PlaySoundTool),
     ]
 }
 

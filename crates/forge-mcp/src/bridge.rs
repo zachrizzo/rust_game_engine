@@ -207,6 +207,13 @@ pub enum EngineCommand {
     FindEntitiesByType {
         component: String,
     },
+
+    // ── Audio ──
+    PlaySound {
+        clip: String,
+        volume: f32,
+        looping: bool,
+    },
 }
 
 /// A response from the engine to the MCP server.
