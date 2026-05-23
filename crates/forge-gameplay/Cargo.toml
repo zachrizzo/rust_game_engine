@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 forge-core.workspace = true
 forge-ecs.workspace = true
+forge-observe.workspace = true
 forge-input.workspace = true
 forge-math.workspace = true
 forge-physics.workspace = true
