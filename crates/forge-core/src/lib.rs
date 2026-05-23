@@ -11,7 +11,7 @@ pub use error::{ForgeError, ForgeResult};
 pub use id::{Handle, HandleId};
 pub use name::Name;
 pub use project::{ForgeProject, ProjectConfig};
-pub use sim::{FixedDt, PlayMode, PlayModeState, SimulationTick, TimeScale};
+pub use sim::{AppStepRequest, FixedDt, PlayMode, PlayModeState, SimulationTick, TimeScale};
 pub use time::Time;
 
 // Re-export commonly used external types

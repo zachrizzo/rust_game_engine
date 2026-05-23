@@ -961,7 +961,14 @@ fn cmd_play(scene: &Path, headless: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     if headless {
-        app.run_with(forge_app::DefaultRunner);
+        // Set PlayMode::Playing so SimulationTick advances every frame.
+        app.insert_resource(forge_app::PlayModeState {
+            mode: forge_app::PlayMode::Playing,
+            snapshot: None,
+        });
+        // Use a fixed dt so the tick loop is deterministic (no wall-clock drift).
+        app.insert_resource(forge_app::FixedDt(Some(1.0 / 60.0)));
+        app.run_with(forge_app::HeadlessRunner::default());
     } else {
         app.run_with(forge_window::WinitRunner);
     }

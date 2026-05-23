@@ -1,10 +1,10 @@
 //! Play mode tools: play/stop, enter/exit play mode, game mode config,
-//! character spawning and properties, spawn points.
+//! character spawning and properties, spawn points, frame-step/pause/resume/time-scale.
 
 use crate::bridge::EngineCommand;
 use crate::tools::{
     define_name_vec3_tool, define_no_param_tool, f32_array3_schema, optional_bool, optional_str,
-    require_f32_array3, require_json_value, require_str,
+    require_f32, require_f32_array3, require_json_value, require_str,
 };
 
 // ── No-param play mode tools ──
@@ -140,6 +140,80 @@ impl crate::tools::McpTool for SetGameModeTool {
         let property = require_str(&input, "property")?;
         let value = require_json_value(&input, "value")?;
         Ok(EngineCommand::SetGameMode { property, value })
+    }
+}
+
+// ── Frame-control tools ──
+
+pub struct StepTool;
+impl crate::tools::McpTool for StepTool {
+    fn name(&self) -> &str { "forge_step" }
+    fn description(&self) -> &str {
+        "Advance the simulation by exactly N frames (tick-accurate, ignores wall-clock). \
+         Uses AppStepRequest so the engine processes the frames on its own thread. \
+         Returns tick_before and tick_after (expected target tick = tick_before + frames)."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "frames": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Number of frames to advance"
+                }
+            },
+            "required": ["frames"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let frames = input
+            .get("frames")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "Missing required parameter: frames".to_string())?;
+        if frames == 0 {
+            return Err("frames must be >= 1".to_string());
+        }
+        Ok(EngineCommand::StepFrames { frames: frames as u32 })
+    }
+}
+
+define_no_param_tool!(
+    PauseTool,
+    "forge_pause",
+    "Pause the simulation (sets PlayMode to Paused). Returns previous mode.",
+    EngineCommand::PauseSim
+);
+
+define_no_param_tool!(
+    ResumeTool,
+    "forge_resume",
+    "Resume the simulation (sets PlayMode to Playing). Returns previous mode.",
+    EngineCommand::ResumeSim
+);
+
+pub struct SetTimeScaleTool;
+impl crate::tools::McpTool for SetTimeScaleTool {
+    fn name(&self) -> &str { "forge_set_time_scale" }
+    fn description(&self) -> &str {
+        "Set the global time-scale multiplier. 1.0 = realtime, 0.5 = half speed, 2.0 = double speed. \
+         Negative values are clamped to 0.0. Returns previous and new scale."
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "scale": {
+                    "type": "number",
+                    "description": "Time scale multiplier (>= 0.0, 1.0 = realtime)"
+                }
+            },
+            "required": ["scale"]
+        })
+    }
+    fn build_command(&self, input: serde_json::Value) -> Result<EngineCommand, String> {
+        let scale = require_f32(&input, "scale")?;
+        Ok(EngineCommand::SetTimeScale { scale: scale.max(0.0) })
     }
 }
 

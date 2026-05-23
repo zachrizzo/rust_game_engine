@@ -22,6 +22,7 @@ pub mod hud;
 pub mod input;
 pub mod logs;
 pub mod material;
+pub mod observe;
 pub mod playmode;
 pub mod renderer;
 pub mod scene;

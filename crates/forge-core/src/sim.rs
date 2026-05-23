@@ -45,6 +45,13 @@ impl Default for TimeScale {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FixedDt(pub Option<f32>);
 
+/// Request counter used by the MCP `forge_step` tool. The engine's `App::update`
+/// loop decrements this by 1 each iteration (while > 0) and runs an update even
+/// if the sim is paused, advancing `SimulationTick` exactly the requested number
+/// of frames. Set by the MCP executor; consumed by `App::update`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AppStepRequest(pub u32);
+
 #[cfg(test)]
 mod tests {
     use super::*;
