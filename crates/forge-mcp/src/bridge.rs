@@ -227,6 +227,9 @@ pub enum EngineCommand {
     Build(BuildParams),
     Test(TestParams),
     Clippy(ClippyParams),
+
+    // ── Input Replay (W5) ──
+    InjectInput(InjectInputParams),
 }
 
 /// Parameters for `forge_build`.
@@ -258,6 +261,45 @@ pub struct ClippyParams {
     pub package: Option<String>,
     /// Path to Cargo.toml; defaults to cwd.
     pub manifest_path: Option<String>,
+}
+
+/// Parameters for the `forge_inject_input` MCP tool.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InjectInputParams {
+    /// Key press/release events to queue.
+    #[serde(default)]
+    pub keys: Vec<KeyEvent>,
+    /// Mouse delta events to queue.
+    #[serde(default)]
+    pub mouse: Vec<MouseEvent>,
+    /// Optional path to a RON file containing an [`InputReplay`].
+    /// When supplied, the file is loaded and its frames are appended to the
+    /// queue instead of (or in addition to) any inline `keys`/`mouse`.
+    pub replay_path: Option<String>,
+}
+
+/// A single key press or release event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyEvent {
+    /// Key code string (e.g. `"KeyW"`, `"W"`, `"Space"`).
+    pub code: String,
+    /// `"Down"` or `"Up"`.
+    pub state: String,
+    /// Number of frames to hold the key in the `Down` state before the `Up`
+    /// event is automatically generated.  Ignored when `state` is `"Up"`.
+    #[serde(default)]
+    pub hold_frames: u32,
+}
+
+/// A mouse delta event at a specific frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MouseEvent {
+    /// Horizontal mouse delta.
+    pub dx: f32,
+    /// Vertical mouse delta.
+    pub dy: f32,
+    /// Absolute frame index at which this delta is applied.
+    pub frame: u32,
 }
 
 /// A response from the engine to the MCP server.

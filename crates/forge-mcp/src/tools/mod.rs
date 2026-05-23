@@ -19,6 +19,7 @@ pub mod build;
 pub mod component;
 pub mod entity;
 pub mod hud;
+pub mod input;
 pub mod logs;
 pub mod material;
 pub mod playmode;
@@ -473,6 +474,8 @@ fn experimental_tools() -> Vec<Box<dyn McpTool>> {
         Box::new(scene::FindEntitiesByTypeTool),
         // Audio
         Box::new(audio::PlaySoundTool),
+        // Input replay (W5)
+        Box::new(input::InjectInputTool),
     ]
 }
 

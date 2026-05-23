@@ -10,6 +10,7 @@ pub mod build;
 pub mod component;
 pub mod entity;
 pub mod hud;
+pub mod input;
 pub mod logs;
 pub mod material;
 pub mod playmode;
@@ -796,6 +797,9 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::Clippy(params) => {
             build::execute_clippy(params.package, params.manifest_path)
         }
+
+        // ── Input Replay (W5) ──
+        EngineCommand::InjectInput(params) => input::execute_inject_input(world, params),
     }
 }
 
