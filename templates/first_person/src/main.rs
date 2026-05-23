@@ -13,7 +13,7 @@ use forge_gameplay::{
     controllers::fps::character_controller_system,
 };
 use forge_input::{InputMap, InputState, KeyCode, MouseButton, default_player_bindings};
-use forge_math::Transform;
+use forge_math::{Quat, Transform, Vec3};
 use forge_observe::events::{EventBuffer, GameplayEvent};
 use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, PhysicsActive, PhysicsPlugin,
@@ -25,7 +25,6 @@ use forge_renderer::{
     Projection, RenderPlugin, game_camera_system,
 };
 use forge_window::{WindowDescriptor, WindowMode, WinitRunner};
-use glam::{Quat, Vec3};
 use tracing::info;
 
 // ── Marker component ─────────────────────────────────────────────────────────
@@ -361,7 +360,7 @@ fn setup(world: &mut World) {
 
     // Lights
     world.spawn((
-        Transform { translation: Vec3::ZERO, rotation: Quat::from_euler(glam::EulerRot::XYZ, -std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_4, 0.0), scale: Vec3::ONE },
+        Transform { translation: Vec3::ZERO, rotation: Quat::from_euler(forge_math::EulerRot::XYZ, -std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_4, 0.0), scale: Vec3::ONE },
         DirectionalLight { color: [1.0, 0.95, 0.85], intensity: 3.0, shadows: true },
     ));
     world.spawn((

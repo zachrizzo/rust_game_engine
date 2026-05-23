@@ -12,7 +12,7 @@ use forge_app::{App, AppExit};
 use forge_audio::AudioPlugin;
 use forge_ecs::{QueryState, World, stage_label};
 use forge_input::{InputMap, InputState, KeyCode};
-use forge_math::Transform;
+use forge_math::{Quat, Transform, Vec3};
 use forge_gameplay::controllers::tps::{
     ThirdPersonController, TpsCameraOrbit, third_person_movement_system, tps_orbit_input_system,
 };
@@ -24,7 +24,6 @@ use forge_renderer::{
     Projection, RenderPlugin, game_camera_system,
 };
 use forge_window::{WindowDescriptor, WindowMode, WinitRunner};
-use glam::{Quat, Vec3};
 use tracing::info;
 
 fn main() {
@@ -222,7 +221,7 @@ fn setup_world(world: &mut World) {
         Transform {
             translation: Vec3::ZERO,
             rotation: Quat::from_euler(
-                glam::EulerRot::XYZ,
+                forge_math::EulerRot::XYZ,
                 -std::f32::consts::FRAC_PI_4,
                 std::f32::consts::FRAC_PI_4,
                 0.0,
