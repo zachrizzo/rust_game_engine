@@ -15,6 +15,7 @@ use forge_gameplay::{
 use forge_input::{InputMap, InputState, KeyCode, MouseButton, default_player_bindings};
 use forge_math::Transform;
 use forge_observe::events::{EventBuffer, GameplayEvent};
+use forge_observe::Flags;
 use forge_physics::{
     CameraMode, CharacterController, Collider, ColliderShape, PhysicsActive, PhysicsPlugin,
     PlayerClass, RigidBody, RigidBodyType, SpawnPlayerOpts, ground_detection_system,
@@ -80,6 +81,7 @@ fn main() {
     app.insert_resource(GameCameraState::default());
     app.insert_resource(DamageQueue(Vec::new()));
     app.insert_resource(EventBuffer::new());
+    app.insert_resource(Flags::default());
     app.insert_resource(ArenaState { player: None, elapsed: 0.0, game_over: false });
 
     app.add_plugin(RenderPlugin);
@@ -292,6 +294,10 @@ fn win_lose_system(world: &mut World) {
         let mut buf = world.remove_resource::<EventBuffer>().unwrap_or_else(EventBuffer::new);
         buf.push(GameplayEvent::Win { tick });
         world.insert_resource(buf);
+        if let Some(flags) = world.resource_mut::<Flags>() {
+            flags.win = true;
+            flags.score = 3;
+        }
         if let Some(state) = world.resource_mut::<ArenaState>() { state.game_over = true; }
         world.insert_resource(AppExit);
     } else if should_lose {
@@ -300,6 +306,10 @@ fn win_lose_system(world: &mut World) {
         let mut buf = world.remove_resource::<EventBuffer>().unwrap_or_else(EventBuffer::new);
         buf.push(GameplayEvent::Lose { tick });
         world.insert_resource(buf);
+        if let Some(flags) = world.resource_mut::<Flags>() {
+            flags.lose = true;
+            flags.score = 3 - dummy_count as i32;
+        }
         if let Some(state) = world.resource_mut::<ArenaState>() { state.game_over = true; }
         world.insert_resource(AppExit);
     }

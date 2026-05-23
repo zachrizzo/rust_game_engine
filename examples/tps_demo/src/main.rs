@@ -18,6 +18,7 @@ use forge_gameplay::controllers::tps::{
 };
 use forge_physics::{
     Collider, ColliderShape, PhysicsActive, PhysicsPlugin, RigidBody, RigidBodyType,
+    ground_detection_system, physics_update_system,
 };
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
@@ -84,6 +85,8 @@ fn main() {
     app.add_system_to_stage(stage_label::PRE_UPDATE, input_update_system);
     app.add_system_to_stage(stage_label::PRE_UPDATE, tps_orbit_input_system);
     app.add_system_to_stage(stage_label::PRE_UPDATE, third_person_movement_system);
+    app.add_system_to_stage(stage_label::PRE_UPDATE, ground_detection_system);
+    app.add_system_to_stage(stage_label::PRE_UPDATE, physics_update_system);
 
     // UPDATE: sync camera state for renderer, run renderer camera, exit
     app.add_system(sync_tps_camera_state);
