@@ -12,6 +12,7 @@ forge-asset = { workspace = true }
 forge-physics = { workspace = true }
 forge-scripting = { workspace = true }
 forge-terrain = { workspace = true }
+forge-ui = { workspace = true }
 glam = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

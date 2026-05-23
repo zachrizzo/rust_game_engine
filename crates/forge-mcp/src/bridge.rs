@@ -207,6 +207,14 @@ pub enum EngineCommand {
     FindEntitiesByType {
         component: String,
     },
+
+    // ── HUD ──
+    /// Replace the `HudState` element list with the supplied elements.
+    /// `elements` is a JSON array; each item must have a `"kind"` field
+    /// (`"text"` | `"bar"` | `"image"`) plus the type-specific fields.
+    SetHud {
+        elements: Vec<serde_json::Value>,
+    },
 }
 
 /// A response from the engine to the MCP server.
