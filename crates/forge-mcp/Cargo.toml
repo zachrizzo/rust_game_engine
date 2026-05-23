@@ -7,6 +7,7 @@ forge-core = { workspace = true }
 forge-ecs = { workspace = true }
 forge-input = { workspace = true }
 forge-math = { workspace = true }
+forge-observe = { workspace = true }
 forge-renderer = { workspace = true }
 forge-scene = { workspace = true }
 forge-asset = { workspace = true }
@@ -16,7 +17,6 @@ forge-scripting = { workspace = true }
 forge-terrain = { workspace = true }
 forge-ui = { workspace = true }
 forge-render-backend = { workspace = true }
-forge-observe = { workspace = true }
 glam = { workspace = true }
 base64 = "0.22"
 tokio = { workspace = true }

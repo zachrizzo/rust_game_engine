@@ -3,6 +3,7 @@
 use forge_core::{AppStepRequest, FixedDt, PlayMode, PlayModeState, SimulationTick, Time, TimeScale};
 use forge_ecs::system::into_boxed_system;
 use forge_ecs::{BoxedSystem, IntoSystem, Schedule, World};
+use forge_observe::system::{init_observation, observation_update_system};
 
 use crate::plugin::{Plugin, PluginGroup};
 use crate::runner::{DefaultRunner, Runner};
@@ -39,10 +40,19 @@ impl App {
         world.insert_resource(FixedDt::default());
         world.insert_resource(PlayModeState::default());
         world.insert_resource(AppStepRequest::default());
+        // Insert the observation snapshot resource so AI agents can query game state.
+        init_observation(&mut world);
+
+        let mut schedule = Schedule::new();
+        // Register the observation producer in POST_UPDATE so it runs after physics and gameplay.
+        schedule.add_system_to_stage(
+            forge_ecs::stage_label::POST_UPDATE,
+            observation_update_system,
+        );
 
         Self {
             world,
-            schedule: Schedule::new(),
+            schedule,
             startup_systems: Vec::new(),
             startup_ran: false,
             exit_requested: false,

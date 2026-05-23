@@ -1,7 +1,7 @@
 //! Executors for observation tools: get_events, observe, observe_diff.
 
 use forge_ecs::World;
-use forge_observe::{EventBuffer, Observation};
+use forge_observe::{EventBuffer, Observation, system::PreviousObservation};
 
 use crate::bridge::EngineResponse;
 
@@ -60,11 +60,8 @@ pub(super) fn execute_observe(world: &World) -> EngineResponse {
     }
 }
 
-/// Execute `forge_observe_diff`: diff the current snapshot against tick `since_tick`.
-///
-/// Diffs the current `Observation` resource against a default (zero-state) observation.
-/// When FIX-A lands and adds a `PreviousObservation` resource, this function can be
-/// upgraded to use it for a more precise diff.
+/// Execute `forge_observe_diff`: return the diff between the previous frame's
+/// `Observation` and the current one. `since_tick` is accepted for API symmetry.
 pub(super) fn execute_observe_diff(world: &World, since_tick: u64) -> EngineResponse {
     let current = match world.resource::<Observation>() {
         Some(obs) => obs,
@@ -77,9 +74,16 @@ pub(super) fn execute_observe_diff(world: &World, since_tick: u64) -> EngineResp
         }
     };
 
-    // Use a default (zero) observation as "previous" until PreviousObservation lands.
-    let prev = Observation::default();
-    let diff = current.diff(since_tick, &prev);
+    let default_obs;
+    let prev: &Observation = match world.resource::<PreviousObservation>() {
+        Some(p) => &p.0,
+        None => {
+            default_obs = Observation::default();
+            &default_obs
+        }
+    };
+
+    let diff = current.diff(since_tick, prev);
     match serde_json::to_value(&diff) {
         Ok(v) => EngineResponse::success(v),
         Err(e) => EngineResponse::error(
@@ -122,5 +126,87 @@ fn event_to_json(ev: forge_observe::GameplayEvent) -> serde_json::Value {
         forge_observe::GameplayEvent::AssetReload { tick, path } => serde_json::json!({
             "tick": tick, "kind": "AssetReload", "data": { "path": path }
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::{PlayModeState, SimulationTick, TimeScale};
+    use forge_ecs::{Entity, QueryState, World};
+    use forge_math::Transform;
+    use forge_observe::system::{
+        PlayerMarker, init_observation, observation_update_system,
+    };
+
+    fn make_world_with_player(pos: [f32; 3]) -> World {
+        let mut world = World::new();
+        world.insert_resource(SimulationTick::default());
+        world.insert_resource(PlayModeState::default());
+        world.insert_resource(TimeScale::default());
+        init_observation(&mut world);
+        let e = world.spawn(PlayerMarker);
+        world.insert(
+            e,
+            Transform::from_translation(glam::Vec3::new(pos[0], pos[1], pos[2])),
+        );
+        world
+    }
+
+    #[test]
+    fn observe_returns_player_position() {
+        let mut world = make_world_with_player([1.0, 2.0, 3.0]);
+        observation_update_system(&mut world);
+
+        let resp = execute_observe(&world);
+        assert!(resp.is_success(), "observe should succeed");
+        if let crate::bridge::EngineResponse::Success(v) = resp {
+            let pos = &v["player"]["pos"];
+            assert!((pos[0].as_f64().unwrap() - 1.0).abs() < 1e-4);
+            assert!((pos[1].as_f64().unwrap() - 2.0).abs() < 1e-4);
+            assert!((pos[2].as_f64().unwrap() - 3.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn observe_errors_when_resource_absent() {
+        let world = World::new();
+        let resp = execute_observe(&world);
+        assert!(!resp.is_success());
+        if let crate::bridge::EngineResponse::Error { code, .. } = resp {
+            assert_eq!(code, "observation_not_initialized");
+        }
+    }
+
+    #[test]
+    fn observe_diff_returns_movement_delta() {
+        let mut world = make_world_with_player([0.0, 0.0, 0.0]);
+        observation_update_system(&mut world);
+
+        // Move the player
+        let player_e: Option<Entity> = {
+            let mut q = QueryState::<(Entity, &PlayerMarker)>::new(&world);
+            q.collect(&world).into_iter().next().map(|(e, _)| e)
+        };
+        if let Some(e) = player_e {
+            if let Some(t) = world.get_mut::<Transform>(e) {
+                t.translation = glam::Vec3::new(5.0, 0.0, 0.0);
+            }
+        }
+        observation_update_system(&mut world);
+
+        let resp = execute_observe_diff(&world, 0);
+        assert!(resp.is_success());
+        if let crate::bridge::EngineResponse::Success(v) = resp {
+            let delta = v["player_pos_delta"].as_array().expect("delta array");
+            assert!((delta[0].as_f64().unwrap() - 5.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn observe_diff_errors_when_no_observation() {
+        let world = World::new();
+        let resp = execute_observe_diff(&world, 0);
+        assert!(!resp.is_success());
     }
 }

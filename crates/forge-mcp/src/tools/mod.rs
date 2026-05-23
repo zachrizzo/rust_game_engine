@@ -497,6 +497,9 @@ pub fn all_tools() -> Vec<Box<dyn McpTool>> {
     tools.push(Box::new(playmode::SetTimeScaleTool));
     tools.push(Box::new(observe::GetEventsTool));
     tools.push(Box::new(scene::ValidateSceneTool));
+    // ── Observation (FIX-A) ──
+    tools.push(Box::new(observe::ObserveTool));
+    tools.push(Box::new(observe::ObserveDiffTool));
     tools
 }
 

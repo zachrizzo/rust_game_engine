@@ -12,4 +12,4 @@ pub mod system;
 
 pub use events::*;
 pub use snapshot::*;
-pub use system::PreviousObservation;
+pub use system::{PreviousObservation, init_observation, observation_update_system};

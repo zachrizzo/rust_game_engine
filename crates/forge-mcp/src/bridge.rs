@@ -264,12 +264,19 @@ pub enum EngineCommand {
     },
     /// Drain gameplay events from the EventBuffer.
     GetEvents {
-        /// If set, return only events with tick > since_tick. If None, return last 50.
         since_tick: Option<u64>,
     },
     /// Validate a .scene.ron file (or the live world if path is None).
     ValidateScene {
         path: Option<String>,
+    },
+
+    // ── Observation (FIX-A) ──
+    /// Return the current `Observation` snapshot as JSON.
+    Observe,
+    /// Return an `ObservationDiff` between the previous frame and now.
+    ObserveDiff {
+        since_tick: u64,
     },
 }
 

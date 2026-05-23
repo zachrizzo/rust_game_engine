@@ -816,6 +816,12 @@ pub fn execute_command(world: &mut World, cmd: EngineCommand) -> EngineResponse 
         EngineCommand::ValidateScene { path } => {
             scene::execute_validate_scene(world, path.as_deref())
         }
+
+        // ── Observation (FIX-A) ──
+        EngineCommand::Observe => observe::execute_observe(world),
+        EngineCommand::ObserveDiff { since_tick } => {
+            observe::execute_observe_diff(world, since_tick)
+        }
     }
 }
 
