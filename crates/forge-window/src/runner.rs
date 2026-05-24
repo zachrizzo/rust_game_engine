@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use forge_input::state::RawInputEvent;
 use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
+use forge_ui::HudState;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -13,6 +14,11 @@ use winit::window::{Window, WindowAttributes};
 use crate::descriptor::WindowDescriptor;
 use crate::events::{WindowCloseRequested, WindowFocused, WindowResized};
 use crate::state::WindowState;
+
+/// How often (in frames) to emit the HUD-state log line when the HUD mount is
+/// enabled. At 60fps this fires once per second — frequent enough to observe
+/// state changes in tests, infrequent enough to avoid flooding stderr.
+const HUD_LOG_INTERVAL: u32 = 60;
 
 /// A runner that drives an [`forge_app::App`] through winit's event loop.
 ///
@@ -25,13 +31,72 @@ use crate::state::WindowState;
 /// let mut app = App::new();
 /// app.insert_resource(WindowDescriptor::new().with_title("My Game"));
 /// app.run_with(WinitRunner);
+/// // Or, with HUD log-line mounting enabled:
+/// // app.run_with(WinitRunner.with_hud());
 /// ```
+///
+/// # HUD support
+///
+/// Calling [`WinitRunner::with_hud`] returns a [`WinitRunnerWithHud`] that
+/// emits a `tracing::info!` line every [`HUD_LOG_INTERVAL`] frames summarising
+/// the contents of the [`HudState`] resource. This is an interim "headless"
+/// mount until egui-wgpu can be wired into the renderer's present flow: a real
+/// on-screen HUD requires coordinating with `forge-renderer` (surface
+/// acquisition + command buffer encode happen there, not here). For a
+/// fully-painted egui HUD today, see the `forge-editor-bin` crate's
+/// `egui_winit::State` + `egui_wgpu::Renderer` setup.
 pub struct WinitRunner;
+
+impl WinitRunner {
+    /// Returns a builder variant of the runner that emits a per-frame log line
+    /// summarising the current [`HudState`] (interim stand-in until egui-wgpu
+    /// HUD painting is wired through `forge-renderer`).
+    ///
+    /// ```ignore
+    /// app.run_with(WinitRunner.with_hud());
+    /// ```
+    #[must_use]
+    pub fn with_hud(self) -> WinitRunnerWithHud {
+        WinitRunnerWithHud { hud: true }
+    }
+}
 
 impl forge_app::Runner for WinitRunner {
     fn run(&mut self, app: forge_app::App) -> ! {
         let event_loop = EventLoop::new().expect("Failed to create winit event loop");
-        let mut handler = WinitAppHandler { app, window: None };
+        let mut handler = WinitAppHandler {
+            app,
+            window: None,
+            hud: false,
+            frame_counter: 0,
+        };
+        event_loop.run_app(&mut handler).expect("Event loop failed");
+        std::process::exit(0);
+    }
+}
+
+/// HUD-enabled variant of [`WinitRunner`].
+///
+/// Constructed via [`WinitRunner::with_hud`]. Behaves identically to
+/// [`WinitRunner`] except that it logs a one-line summary of the current
+/// [`HudState`] roughly once per second. See the [`WinitRunner`] docs for the
+/// rationale behind the log-line stub vs. a full egui-wgpu integration.
+#[derive(Debug, Default)]
+pub struct WinitRunnerWithHud {
+    /// Whether the per-frame HUD log line is enabled. Defaults to `true` when
+    /// constructed via [`WinitRunner::with_hud`].
+    pub hud: bool,
+}
+
+impl forge_app::Runner for WinitRunnerWithHud {
+    fn run(&mut self, app: forge_app::App) -> ! {
+        let event_loop = EventLoop::new().expect("Failed to create winit event loop");
+        let mut handler = WinitAppHandler {
+            app,
+            window: None,
+            hud: self.hud,
+            frame_counter: 0,
+        };
         event_loop.run_app(&mut handler).expect("Event loop failed");
         std::process::exit(0);
     }
@@ -40,6 +105,54 @@ impl forge_app::Runner for WinitRunner {
 struct WinitAppHandler {
     app: forge_app::App,
     window: Option<Arc<Window>>,
+    /// When true, [`log_hud_state`] is called once per [`HUD_LOG_INTERVAL`]
+    /// frames during the redraw step.
+    hud: bool,
+    /// Frame counter used to gate the HUD log line.
+    frame_counter: u32,
+}
+
+/// Render the current `HudState` to a one-line tracing message.
+///
+/// This is the temporary stand-in for the full egui-wgpu HUD pipeline.
+/// Real on-screen HUD painting requires hooking between command-buffer encode
+/// and surface present, which lives in `forge-renderer`.
+fn log_hud_state(state: &HudState) {
+    use forge_ui::HudElement;
+
+    let element_count = state.elements.len();
+    let crosshair = state.crosshair.enabled;
+
+    // Build a compact, one-line summary. Keep each element entry short so a
+    // dozen HUD elements still fit on a normal terminal line.
+    let mut parts: Vec<String> = Vec::with_capacity(element_count);
+    for el in &state.elements {
+        match el {
+            HudElement::Text(t) => {
+                let mut text = t.text.clone();
+                if text.len() > 24 {
+                    text.truncate(24);
+                    text.push('…');
+                }
+                parts.push(format!("text[{}]={:?}", t.id, text));
+            }
+            HudElement::Bar(b) => {
+                parts.push(format!("bar[{}]={}/{}", b.id, b.value, b.max));
+            }
+            HudElement::Image(i) => {
+                parts.push(format!("img[{}]={}", i.id, i.asset));
+            }
+        }
+    }
+
+    tracing::info!(
+        target: "forge_window::hud",
+        elements = element_count,
+        crosshair = crosshair,
+        "HUD state ({}): [{}]",
+        element_count,
+        parts.join(", ")
+    );
 }
 
 impl ApplicationHandler for WinitAppHandler {
@@ -170,6 +283,22 @@ impl ApplicationHandler for WinitAppHandler {
             }
             WindowEvent::RedrawRequested => {
                 self.app.update();
+
+                // ── HUD log-line mount ──────────────────────────────────
+                // Interim stand-in for a real egui-wgpu HUD: emit a compact
+                // tracing line every HUD_LOG_INTERVAL frames summarising the
+                // HudState resource. Painting actual pixels requires
+                // coordination with forge-renderer's present flow and is left
+                // for a follow-up. See `WinitRunner::with_hud` docs.
+                if self.hud {
+                    self.frame_counter = self.frame_counter.wrapping_add(1);
+                    if self.frame_counter.is_multiple_of(HUD_LOG_INTERVAL)
+                        && let Some(state) = self.app.world().resource::<HudState>()
+                    {
+                        log_hud_state(state);
+                    }
+                }
+
                 if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
                     input.begin_frame();
                 }
