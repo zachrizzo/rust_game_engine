@@ -5,11 +5,36 @@
 //! the ECS world; the dispatch arms in `execute_command` simply ignore the
 //! world parameter for these variants.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::bridge::EngineResponse;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Project-root resolution (FIX-M)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Resolve the cargo working directory when no explicit `manifest_path` is
+/// supplied.
+///
+/// Order of precedence:
+///   1. `FORGE_PROJECT_ROOT` environment variable (set by the CLI's
+///      `forge mcp start --project <path>` handler).
+///   2. The current process working directory.
+///
+/// Returns `None` only if both lookups fail (extremely unusual; would happen on
+/// a process whose cwd was deleted).
+///
+/// Splitting this out keeps the resolution order in one place and lets unit
+/// tests assert it without invoking cargo.
+pub(crate) fn resolve_project_cwd() -> Option<PathBuf> {
+    std::env::var("FORGE_PROJECT_ROOT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared data types
@@ -224,6 +249,14 @@ struct CargoOutput {
 /// Extracted so that tests can inspect `cmd.get_current_dir()` without
 /// actually invoking cargo.  `run_cargo` delegates here for the configuration
 /// step.
+///
+/// CWD resolution (FIX-M):
+///   * `manifest_path = Some(p)` → cwd = parent of `p` (highest priority)
+///   * `manifest_path = None`    → cwd = `FORGE_PROJECT_ROOT` if set, else
+///                                  current process cwd.
+///
+/// Without this fallback, an MCP server launched from the engine repo would
+/// rebuild the engine every time an agent asked to build "their" project.
 pub(crate) fn build_cargo_command(args: &[&str], manifest_path: Option<&str>) -> Result<Command, String> {
     // Validate manifest path if provided.
     if let Some(path) = manifest_path {
@@ -242,6 +275,11 @@ pub(crate) fn build_cargo_command(args: &[&str], manifest_path: Option<&str>) ->
         if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
             cmd.current_dir(parent);
         }
+    } else if let Some(cwd) = resolve_project_cwd() {
+        // No explicit manifest — anchor cargo at the agent's project root
+        // (FORGE_PROJECT_ROOT) or the process cwd, NOT wherever the MCP
+        // server binary happened to be launched from.
+        cmd.current_dir(cwd);
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(cmd)
@@ -678,6 +716,152 @@ test result: ok. 3 passed; 0 failed; 0 ignored;\n";
             got_cwd,
             expected_parent,
             "current_dir should be the parent of the manifest"
+        );
+    }
+
+    // ── FIX-M: cwd resolution order ──────────────────────────────────────────
+    //
+    // These tests mutate the FORGE_PROJECT_ROOT env var, which is process-wide.
+    // Rust runs tests in parallel by default, so we serialize them with a
+    // shared mutex to avoid interleaved set_var/remove_var calls leaking state
+    // between tests.
+
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Helper: scope-guard that restores FORGE_PROJECT_ROOT on drop. Lets each
+    /// test mutate the env without leaking the change to other tests in this
+    /// (or any other) module.
+    struct EnvGuard {
+        prev: Option<String>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl EnvGuard {
+        fn new() -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var("FORGE_PROJECT_ROOT").ok();
+            // Start each test from a clean slate. set_var/remove_var are
+            // marked unsafe in the 2024 edition because they aren't
+            // thread-safe with concurrent getenv calls; ENV_LOCK serializes
+            // every test in this module that touches the var, and the
+            // surrounding code in this crate only reads it once per cargo
+            // invocation, so we're sound here.
+            unsafe {
+                std::env::remove_var("FORGE_PROJECT_ROOT");
+            }
+            Self { prev, _lock: lock }
+        }
+        fn set(&self, value: &str) {
+            // SAFETY: serialized by ENV_LOCK; see EnvGuard::new.
+            unsafe {
+                std::env::set_var("FORGE_PROJECT_ROOT", value);
+            }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: serialized by ENV_LOCK; see EnvGuard::new.
+            unsafe {
+                match &self.prev {
+                    Some(v) => std::env::set_var("FORGE_PROJECT_ROOT", v),
+                    None => std::env::remove_var("FORGE_PROJECT_ROOT"),
+                }
+            }
+        }
+    }
+
+    /// FIX-M: when FORGE_PROJECT_ROOT is set and manifest_path is None, the
+    /// cargo command's cwd is the env-var value.
+    #[test]
+    fn fixm_cwd_from_env_var_when_no_manifest() {
+        let guard = EnvGuard::new();
+        // Use /tmp because it exists on every supported platform.
+        guard.set("/tmp");
+        let cmd = build_cargo_command(&["build"], None)
+            .expect("build_cargo_command should succeed without a manifest");
+        assert_eq!(
+            cmd.get_current_dir().map(|p| p.to_path_buf()),
+            Some(PathBuf::from("/tmp")),
+            "cwd should come from FORGE_PROJECT_ROOT when manifest_path is None"
+        );
+    }
+
+    /// FIX-M: when both FORGE_PROJECT_ROOT *and* manifest_path are supplied,
+    /// the manifest's parent wins.
+    #[test]
+    fn fixm_manifest_path_overrides_env_var() {
+        let guard = EnvGuard::new();
+        guard.set("/tmp");
+
+        // Need a real existing manifest for build_cargo_command's existence
+        // check; use the current crate's Cargo.toml — guaranteed present.
+        let manifest = std::env::current_dir()
+            .ok()
+            .map(|d| d.join("Cargo.toml"))
+            .filter(|p| p.exists());
+        let Some(manifest) = manifest else {
+            // No Cargo.toml in cwd — extremely unlikely in `cargo test`, but
+            // skip rather than fail to keep the test resilient.
+            return;
+        };
+        let manifest_str = manifest.to_string_lossy().to_string();
+        let expected_parent = manifest.parent().unwrap().to_path_buf();
+
+        let cmd = build_cargo_command(&["build"], Some(&manifest_str))
+            .expect("build_cargo_command should succeed with a valid manifest");
+
+        assert_eq!(
+            cmd.get_current_dir().map(|p| p.to_path_buf()),
+            Some(expected_parent),
+            "manifest_path's parent should win over FORGE_PROJECT_ROOT"
+        );
+    }
+
+    /// FIX-M: when FORGE_PROJECT_ROOT is unset and manifest_path is None,
+    /// the cwd falls back to the current process cwd.
+    #[test]
+    fn fixm_falls_back_to_process_cwd_when_env_var_unset() {
+        let _guard = EnvGuard::new(); // EnvGuard removes the var on construction
+        let cmd = build_cargo_command(&["build"], None)
+            .expect("build_cargo_command should succeed without a manifest");
+        let process_cwd = std::env::current_dir().ok();
+        assert_eq!(
+            cmd.get_current_dir().map(|p| p.to_path_buf()),
+            process_cwd,
+            "cwd should fall back to the process cwd when no env var and no manifest"
+        );
+    }
+
+    /// FIX-M: an empty FORGE_PROJECT_ROOT is ignored and we fall through to
+    /// the process cwd, matching `resolve_project_cwd`'s contract.
+    #[test]
+    fn fixm_empty_env_var_falls_through_to_cwd() {
+        let guard = EnvGuard::new();
+        guard.set("");
+        let cmd = build_cargo_command(&["build"], None)
+            .expect("build_cargo_command should succeed without a manifest");
+        let process_cwd = std::env::current_dir().ok();
+        assert_eq!(
+            cmd.get_current_dir().map(|p| p.to_path_buf()),
+            process_cwd,
+            "empty FORGE_PROJECT_ROOT should be treated as unset"
+        );
+    }
+
+    /// FIX-M: `resolve_project_cwd` itself returns the env var verbatim when
+    /// set, regardless of whether the path exists. Cargo will surface a
+    /// useful error if the dir is missing; we don't want to silently swallow
+    /// the user's configured path.
+    #[test]
+    fn fixm_resolve_project_cwd_returns_env_var_verbatim() {
+        let guard = EnvGuard::new();
+        guard.set("/definitely/not/a/real/path");
+        assert_eq!(
+            resolve_project_cwd(),
+            Some(PathBuf::from("/definitely/not/a/real/path"))
         );
     }
 

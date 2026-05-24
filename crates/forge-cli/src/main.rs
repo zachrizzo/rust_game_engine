@@ -900,9 +900,20 @@ fn cmd_scene_new(path: &Path) -> Result<()> {
 fn cmd_mcp_start(project: &Path) -> Result<()> {
     let project = ForgeProject::load(project)
         .map_err(|error| anyhow::anyhow!("Failed to open project: {}", error))?;
+
+    // FIX-M: canonicalize the project root before exporting it as
+    // FORGE_PROJECT_ROOT so the spawned MCP server always sees an absolute
+    // path — independent of whatever cwd it inherits.  This is what
+    // forge_mcp::executor::build's `resolve_project_cwd` reads when an agent
+    // calls forge_build/test/clippy without a manifest_path.
+    let project_root = project
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| project.root().to_path_buf());
+
     println!("Forge MCP server starting on stdio...");
-    println!("Project: {}", project.root().display());
-    let status = launch_mcp_server(project.root())?;
+    println!("Project: {}", project_root.display());
+    let status = launch_mcp_server(&project_root)?;
     if !status.success() {
         anyhow::bail!("MCP server exited with status {}", status);
     }
