@@ -8,6 +8,7 @@ forge-ecs = { workspace = true }
 forge-app = { workspace = true }
 forge-input = { workspace = true }
 forge-render-backend = { workspace = true }
+forge-ui = { workspace = true }
 winit = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }

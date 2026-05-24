@@ -13,5 +13,5 @@ pub mod state;
 
 pub use descriptor::{PresentMode, WindowDescriptor, WindowMode};
 pub use events::{WindowCloseRequested, WindowFocused, WindowResized};
-pub use runner::WinitRunner;
+pub use runner::{WinitRunner, WinitRunnerWithHud};
 pub use state::WindowState;
