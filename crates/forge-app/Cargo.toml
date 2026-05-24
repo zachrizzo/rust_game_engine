@@ -12,4 +12,6 @@ tracing = { workspace = true }
 forge-input = { workspace = true }
 forge-renderer = { workspace = true }
 forge-math = { workspace = true }
+forge-physics = { workspace = true }
+forge-gameplay = { workspace = true }
 glam = { workspace = true }
