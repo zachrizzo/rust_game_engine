@@ -206,6 +206,42 @@ impl GameModeConfig {
 
 impl Component for GameModeConfig {}
 
+// ---------------------------------------------------------------------------
+// Player spawn helper
+// ---------------------------------------------------------------------------
+
+/// Options controlling how a player entity is spawned.
+#[derive(Default, Clone, Debug)]
+pub struct SpawnPlayerOpts {
+    /// Initial yaw (horizontal rotation) of the spawned player in radians.
+    pub yaw: f32,
+}
+
+/// Spawn a player entity into `world` at `position` using the given `PlayerClass`
+/// configuration and `opts`.
+///
+/// Returns the spawned entity.
+pub fn spawn_player_entity(
+    world: &mut forge_ecs::World,
+    position: forge_math::Vec3,
+    player_class: &PlayerClass,
+    opts: &SpawnPlayerOpts,
+) -> forge_ecs::Entity {
+    let e = world.spawn(forge_math::Transform::from_translation(position));
+    let controller = player_class.to_character_controller(opts.yaw, None);
+    world.insert(e, controller);
+    world.insert(
+        e,
+        crate::RigidBody {
+            body_type: crate::RigidBodyType::Dynamic,
+            mass: player_class.mass,
+            ..Default::default()
+        },
+    );
+    world.insert(e, crate::Collider::default());
+    e
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

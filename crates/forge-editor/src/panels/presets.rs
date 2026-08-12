@@ -16,6 +16,7 @@ pub enum EntityPreset {
     PointLight,
     SpotLight,
     Camera,
+    Player,
     PhysicsCube,
     SpawnPoint,
     Terrain,
@@ -142,6 +143,12 @@ const PRESET_ENTRIES: &[PresetEntry] = &[
         preset: EntityPreset::Camera,
         menu_label: "Camera",
         list_label: "Camera",
+        category: PlacementCategory::Gameplay,
+    },
+    PresetEntry {
+        preset: EntityPreset::Player,
+        menu_label: "Player",
+        list_label: "Player",
         category: PlacementCategory::Gameplay,
     },
     PresetEntry {

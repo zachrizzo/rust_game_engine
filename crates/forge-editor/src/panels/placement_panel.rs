@@ -1,6 +1,6 @@
 //! Placement panel — entity preset browser for spawning into the scene.
 
-use crate::panels::scene_hierarchy::EntityPreset;
+use crate::panels::presets::EntityPreset;
 use crate::theme;
 
 /// Placement category filter.

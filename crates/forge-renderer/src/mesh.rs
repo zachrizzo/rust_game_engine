@@ -154,6 +154,218 @@ impl Mesh {
     }
 }
 
+impl Mesh {
+    /// Generate a cylinder mesh.
+    /// `radius` is the radius of the top and bottom caps, `height` is the total height,
+    /// `segments` is the number of radial subdivisions.
+    pub fn cylinder(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let half_h = height / 2.0;
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        // Side vertices (two rings: bottom and top)
+        for ring in 0..=1u32 {
+            let y = if ring == 0 { -half_h } else { half_h };
+            let v = ring as f32;
+            for seg in 0..=segments {
+                let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+                let x = theta.cos();
+                let z = theta.sin();
+                vertices.push(Vertex {
+                    position: [x * radius, y, z * radius],
+                    normal: [x, 0.0, z],
+                    uv: [seg as f32 / segments as f32, v],
+                });
+            }
+        }
+
+        // Side indices
+        let stride = segments + 1;
+        for seg in 0..segments {
+            let b = seg;
+            let t = seg + stride;
+            indices.push(b);
+            indices.push(t);
+            indices.push(b + 1);
+            indices.push(b + 1);
+            indices.push(t);
+            indices.push(t + 1);
+        }
+
+        // Bottom cap center
+        let bottom_center = vertices.len() as u32;
+        vertices.push(Vertex {
+            position: [0.0, -half_h, 0.0],
+            normal: [0.0, -1.0, 0.0],
+            uv: [0.5, 0.5],
+        });
+        let bottom_ring_start = vertices.len() as u32;
+        for seg in 0..=segments {
+            let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+            vertices.push(Vertex {
+                position: [theta.cos() * radius, -half_h, theta.sin() * radius],
+                normal: [0.0, -1.0, 0.0],
+                uv: [0.5 + 0.5 * theta.cos(), 0.5 + 0.5 * theta.sin()],
+            });
+        }
+        for seg in 0..segments {
+            indices.push(bottom_center);
+            indices.push(bottom_ring_start + seg + 1);
+            indices.push(bottom_ring_start + seg);
+        }
+
+        // Top cap center
+        let top_center = vertices.len() as u32;
+        vertices.push(Vertex {
+            position: [0.0, half_h, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.5, 0.5],
+        });
+        let top_ring_start = vertices.len() as u32;
+        for seg in 0..=segments {
+            let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+            vertices.push(Vertex {
+                position: [theta.cos() * radius, half_h, theta.sin() * radius],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.5 + 0.5 * theta.cos(), 0.5 + 0.5 * theta.sin()],
+            });
+        }
+        for seg in 0..segments {
+            indices.push(top_center);
+            indices.push(top_ring_start + seg);
+            indices.push(top_ring_start + seg + 1);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a cone mesh.
+    /// `radius` is the base radius, `height` is the total height,
+    /// `segments` is the number of radial subdivisions.
+    pub fn cone(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let half_h = height / 2.0;
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        // Apex vertex (one per segment for correct normals)
+        // Side: each triangle has its own apex with a blended normal.
+        let slope = radius / height; // rise/run for normal calc
+        let normal_y = slope / (1.0f32 + slope * slope).sqrt();
+        let normal_r = 1.0f32 / (1.0f32 + slope * slope).sqrt();
+
+        for seg in 0..segments {
+            let theta0 = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+            let theta1 = 2.0 * std::f32::consts::PI * (seg + 1) as f32 / segments as f32;
+            let mid_theta = (theta0 + theta1) / 2.0;
+
+            let apex_idx = vertices.len() as u32;
+            vertices.push(Vertex {
+                position: [0.0, half_h, 0.0],
+                normal: [mid_theta.cos() * normal_r, normal_y, mid_theta.sin() * normal_r],
+                uv: [0.5, 0.0],
+            });
+
+            let b0_idx = vertices.len() as u32;
+            vertices.push(Vertex {
+                position: [theta0.cos() * radius, -half_h, theta0.sin() * radius],
+                normal: [theta0.cos() * normal_r, normal_y, theta0.sin() * normal_r],
+                uv: [seg as f32 / segments as f32, 1.0],
+            });
+
+            let b1_idx = vertices.len() as u32;
+            vertices.push(Vertex {
+                position: [theta1.cos() * radius, -half_h, theta1.sin() * radius],
+                normal: [theta1.cos() * normal_r, normal_y, theta1.sin() * normal_r],
+                uv: [(seg + 1) as f32 / segments as f32, 1.0],
+            });
+
+            indices.push(apex_idx);
+            indices.push(b0_idx);
+            indices.push(b1_idx);
+        }
+
+        // Bottom cap
+        let bottom_center = vertices.len() as u32;
+        vertices.push(Vertex {
+            position: [0.0, -half_h, 0.0],
+            normal: [0.0, -1.0, 0.0],
+            uv: [0.5, 0.5],
+        });
+        let bottom_ring_start = vertices.len() as u32;
+        for seg in 0..=segments {
+            let theta = 2.0 * std::f32::consts::PI * seg as f32 / segments as f32;
+            vertices.push(Vertex {
+                position: [theta.cos() * radius, -half_h, theta.sin() * radius],
+                normal: [0.0, -1.0, 0.0],
+                uv: [0.5 + 0.5 * theta.cos(), 0.5 + 0.5 * theta.sin()],
+            });
+        }
+        for seg in 0..segments {
+            indices.push(bottom_center);
+            indices.push(bottom_ring_start + seg + 1);
+            indices.push(bottom_ring_start + seg);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a torus mesh.
+    /// `major_radius` is the distance from the torus center to the tube center,
+    /// `minor_radius` is the radius of the tube,
+    /// `major_segments` is the number of segments around the major ring,
+    /// `minor_segments` is the number of segments around the tube.
+    pub fn torus(major_radius: f32, minor_radius: f32, major_segments: u32, minor_segments: u32) -> Self {
+        let major_segments = major_segments.max(3);
+        let minor_segments = minor_segments.max(3);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        for maj in 0..=major_segments {
+            let phi = 2.0 * std::f32::consts::PI * maj as f32 / major_segments as f32;
+            let cos_phi = phi.cos();
+            let sin_phi = phi.sin();
+
+            for min in 0..=minor_segments {
+                let theta = 2.0 * std::f32::consts::PI * min as f32 / minor_segments as f32;
+                let cos_theta = theta.cos();
+                let sin_theta = theta.sin();
+
+                let x = (major_radius + minor_radius * cos_theta) * cos_phi;
+                let y = minor_radius * sin_theta;
+                let z = (major_radius + minor_radius * cos_theta) * sin_phi;
+
+                let nx = cos_theta * cos_phi;
+                let ny = sin_theta;
+                let nz = cos_theta * sin_phi;
+
+                vertices.push(Vertex {
+                    position: [x, y, z],
+                    normal: [nx, ny, nz],
+                    uv: [maj as f32 / major_segments as f32, min as f32 / minor_segments as f32],
+                });
+            }
+        }
+
+        let stride = minor_segments + 1;
+        for maj in 0..major_segments {
+            for min in 0..minor_segments {
+                let a = maj * stride + min;
+                let b = a + stride;
+                indices.push(a);
+                indices.push(b);
+                indices.push(a + 1);
+                indices.push(a + 1);
+                indices.push(b);
+                indices.push(b + 1);
+            }
+        }
+
+        Self { vertices, indices }
+    }
+}
+
 /// MeshRenderer component — attaches a mesh and material to an entity for rendering.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MeshRenderer {
@@ -274,6 +486,138 @@ impl Mesh {
         }
 
         Self { vertices, indices }
+    }
+}
+
+impl Mesh {
+    /// Generate a house mesh with four walls and a gabled roof.
+    ///
+    /// The house is 6 units wide (X), 5 units deep (Z), with 3.5 unit walls
+    /// and a 2.5 unit tall gabled roof. Base sits at Y = 0.
+    pub fn house() -> Self {
+        let hw = 3.0f32; // half-width X
+        let hd = 2.5f32; // half-depth Z
+        let wh = 3.5f32; // wall height
+        let rh = 2.5f32; // roof height above walls
+        let roof_y = wh + rh; // ridge apex Y
+
+        // Slope normals: perpendicular to the slope face, pointing outward
+        let slope_len = (rh * rh + hw * hw).sqrt();
+        let left_sn = [-rh / slope_len, hw / slope_len, 0.0f32];
+        let right_sn = [rh / slope_len, hw / slope_len, 0.0f32];
+
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+
+        macro_rules! quad {
+            ($a:expr, $b:expr, $c:expr, $d:expr) => {{
+                let base = vertices.len() as u32;
+                vertices.push($a);
+                vertices.push($b);
+                vertices.push($c);
+                vertices.push($d);
+                indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
+            }};
+        }
+
+        macro_rules! tri {
+            ($a:expr, $b:expr, $c:expr) => {{
+                let base = vertices.len() as u32;
+                vertices.push($a);
+                vertices.push($b);
+                vertices.push($c);
+                indices.extend_from_slice(&[base, base + 1, base + 2]);
+            }};
+        }
+
+        macro_rules! v {
+            ($px:expr, $py:expr, $pz:expr; $nx:expr, $ny:expr, $nz:expr; $u:expr, $vt:expr) => {
+                Vertex {
+                    position: [$px, $py, $pz],
+                    normal: [$nx, $ny, $nz],
+                    uv: [$u, $vt],
+                }
+            };
+        }
+
+        // ── WALLS ────────────────────────────────────────────────────────────
+
+        // Front wall (+Z)
+        quad!(
+            v!(-hw, 0.0, hd;  0.0, 0.0, 1.0;  0.0, 1.0),
+            v!( hw, 0.0, hd;  0.0, 0.0, 1.0;  1.0, 1.0),
+            v!( hw,  wh, hd;  0.0, 0.0, 1.0;  1.0, 0.0),
+            v!(-hw,  wh, hd;  0.0, 0.0, 1.0;  0.0, 0.0)
+        );
+
+        // Back wall (-Z)
+        quad!(
+            v!( hw, 0.0, -hd;  0.0, 0.0, -1.0;  0.0, 1.0),
+            v!(-hw, 0.0, -hd;  0.0, 0.0, -1.0;  1.0, 1.0),
+            v!(-hw,  wh, -hd;  0.0, 0.0, -1.0;  1.0, 0.0),
+            v!( hw,  wh, -hd;  0.0, 0.0, -1.0;  0.0, 0.0)
+        );
+
+        // Right wall (+X)
+        quad!(
+            v!(hw, 0.0,  hd;  1.0, 0.0, 0.0;  0.0, 1.0),
+            v!(hw, 0.0, -hd;  1.0, 0.0, 0.0;  1.0, 1.0),
+            v!(hw,  wh, -hd;  1.0, 0.0, 0.0;  1.0, 0.0),
+            v!(hw,  wh,  hd;  1.0, 0.0, 0.0;  0.0, 0.0)
+        );
+
+        // Left wall (-X)
+        quad!(
+            v!(-hw, 0.0, -hd; -1.0, 0.0, 0.0;  0.0, 1.0),
+            v!(-hw, 0.0,  hd; -1.0, 0.0, 0.0;  1.0, 1.0),
+            v!(-hw,  wh,  hd; -1.0, 0.0, 0.0;  1.0, 0.0),
+            v!(-hw,  wh, -hd; -1.0, 0.0, 0.0;  0.0, 0.0)
+        );
+
+        // Floor (-Y)
+        quad!(
+            v!(-hw, 0.0, -hd;  0.0, -1.0, 0.0;  0.0, 1.0),
+            v!( hw, 0.0, -hd;  0.0, -1.0, 0.0;  1.0, 1.0),
+            v!( hw, 0.0,  hd;  0.0, -1.0, 0.0;  1.0, 0.0),
+            v!(-hw, 0.0,  hd;  0.0, -1.0, 0.0;  0.0, 0.0)
+        );
+
+        // ── GABLED ROOF ──────────────────────────────────────────────────────
+
+        // Left slope (from −X eave up to ridge)
+        quad!(
+            v!(-hw, wh,   hd;  left_sn[0], left_sn[1], left_sn[2];  0.0, 1.0),
+            v!( 0.0, roof_y, hd;  left_sn[0], left_sn[1], left_sn[2];  0.5, 0.0),
+            v!( 0.0, roof_y, -hd; left_sn[0], left_sn[1], left_sn[2];  0.5, 0.0),
+            v!(-hw, wh,  -hd;  left_sn[0], left_sn[1], left_sn[2];  1.0, 1.0)
+        );
+
+        // Right slope (from +X eave up to ridge)
+        quad!(
+            v!( hw, wh,  -hd;  right_sn[0], right_sn[1], right_sn[2];  0.0, 1.0),
+            v!( 0.0, roof_y, -hd; right_sn[0], right_sn[1], right_sn[2];  0.5, 0.0),
+            v!( 0.0, roof_y,  hd; right_sn[0], right_sn[1], right_sn[2];  0.5, 0.0),
+            v!( hw, wh,   hd;  right_sn[0], right_sn[1], right_sn[2];  1.0, 1.0)
+        );
+
+        // Front gable triangle (+Z)
+        tri!(
+            v!(-hw, wh, hd;  0.0, 0.0, 1.0;  0.0, 1.0),
+            v!( hw, wh, hd;  0.0, 0.0, 1.0;  1.0, 1.0),
+            v!( 0.0, roof_y, hd;  0.0, 0.0, 1.0;  0.5, 0.0)
+        );
+
+        // Back gable triangle (-Z)
+        tri!(
+            v!(-hw,   wh,    -hd;  0.0, 0.0, -1.0;  0.0, 1.0),
+            v!( 0.0, roof_y, -hd;  0.0, 0.0, -1.0;  0.5, 0.0),
+            v!( hw,   wh,    -hd;  0.0, 0.0, -1.0;  1.0, 1.0)
+        );
+
+        Self {
+            vertices,
+            indices,
+        }
     }
 }
 

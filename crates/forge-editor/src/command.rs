@@ -1,6 +1,7 @@
 //! Undo/redo system with the EditorCommand trait.
 
-use forge_ecs::World;
+use forge_ecs::{Entity, World};
+use forge_math::Transform;
 
 /// A reversible editor command that can be applied and undone.
 pub trait EditorCommand: Send + Sync + 'static {
@@ -111,11 +112,71 @@ impl UndoStack {
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
+
+    /// Push a command that has already been executed onto the undo stack
+    /// without calling `execute` again. Useful when the action has already
+    /// been applied to the world (e.g. a gizmo drag) and only the undo record
+    /// needs to be stored.
+    pub fn push_executed(&mut self, command: Box<dyn EditorCommand>) {
+        tracing::debug!("Push executed: {}", command.description());
+        self.redo_stack.clear();
+        self.undo_stack.push(command);
+        if self.undo_stack.len() > self.max_history {
+            self.undo_stack.remove(0);
+        }
+    }
 }
 
 impl Default for UndoStack {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TransformCommand
+// ---------------------------------------------------------------------------
+
+/// An editor command that records a transform change on a single entity so it
+/// can be undone/redone.
+pub struct TransformCommand {
+    entity: Entity,
+    old_transform: Transform,
+    new_transform: Transform,
+    description: &'static str,
+}
+
+impl TransformCommand {
+    pub fn new(entity: Entity, old_transform: Transform, new_transform: Transform) -> Self {
+        Self {
+            entity,
+            old_transform,
+            new_transform,
+            description: "Transform entity",
+        }
+    }
+
+    pub fn with_description(mut self, desc: &'static str) -> Self {
+        self.description = desc;
+        self
+    }
+}
+
+impl EditorCommand for TransformCommand {
+    fn description(&self) -> &str {
+        self.description
+    }
+
+    fn execute(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.new_transform;
+        }
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.old_transform;
+        }
     }
 }
 

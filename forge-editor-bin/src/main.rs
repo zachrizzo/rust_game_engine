@@ -4753,91 +4753,74 @@ impl App {
         // TASK 2: Insert PhysicsWorld resource
         w.insert_resource(forge_physics::PhysicsWorld::with_default_gravity());
 
-        // Spawn default Cube entity with MeshRenderer + Transform + Physics
-        let cube_e = w.spawn(EntityName("Cube".into()));
-        w.insert(
-            cube_e,
-            Transform::from_translation(forge_math::Vec3::new(0.0, 1.0, 0.0)),
-        );
-        w.insert(cube_e, MeshRenderer::new("cube"));
-        // TASK 2: Add physics to cube
-        w.insert(
-            cube_e,
-            forge_physics::RigidBody {
-                body_type: forge_physics::RigidBodyType::Dynamic,
-                mass: 1.0,
-                ..Default::default()
-            },
-        );
-        w.insert(
-            cube_e,
-            forge_physics::Collider {
-                shape: forge_physics::ColliderShape::Box {
-                    half_extents: glam::Vec3::ONE,
-                },
-                ..Default::default()
-            },
-        );
+        // ── VILLAGE SCENE ───────────────────────────────────────────────────
 
-        // Spawn default Floor entity with MeshRenderer + Transform + Physics
-        let floor_e = w.spawn(EntityName("Floor".into()));
+        // Large ground plane (plane mesh is 10 units; scale ×20 = 200-unit ground).
+        let ground_e = w.spawn(EntityName("Ground".into()));
         w.insert(
-            floor_e,
+            ground_e,
             Transform {
                 translation: forge_math::Vec3::ZERO,
-                scale: forge_math::Vec3::new(10.0, 0.05, 10.0),
+                scale: forge_math::Vec3::new(20.0, 1.0, 20.0),
                 ..Default::default()
             },
         );
-        w.insert(floor_e, MeshRenderer::new("plane"));
-        // TASK 2: Add static physics to floor
+        w.insert(ground_e, MeshRenderer::new("plane"));
         w.insert(
-            floor_e,
+            ground_e,
             forge_physics::RigidBody {
                 body_type: forge_physics::RigidBodyType::Fixed,
                 ..Default::default()
             },
         );
         w.insert(
-            floor_e,
+            ground_e,
             forge_physics::Collider {
                 shape: forge_physics::ColliderShape::Box {
-                    half_extents: glam::Vec3::new(10.0, 0.025, 10.0),
+                    half_extents: glam::Vec3::new(100.0, 0.1, 100.0),
                 },
                 ..Default::default()
             },
         );
 
-        // TASK 2: Spawn 3 extra cubes at heights 4, 6, 8
-        for (i, height) in [4.0f32, 6.0, 8.0].iter().enumerate() {
-            let name = format!("Cube {}", i + 2);
-            let e = w.spawn(EntityName(name));
-            w.insert(
-                e,
-                Transform::from_translation(forge_math::Vec3::new(0.0, *height, 0.0)),
-            );
-            w.insert(e, MeshRenderer::new("cube"));
+        // Village house positions: (x, z, label)
+        // Each house mesh is 6 wide × 5 deep × 6 tall (walls + gabled roof).
+        let house_layout: &[(f32, f32, &str)] = &[
+            (-15.0, -15.0, "House A"),
+            (  5.0, -15.0, "House B"),
+            ( 25.0, -15.0, "House C"),
+            (-15.0,   5.0, "House D"),
+            ( 25.0,   5.0, "House E"),
+            (  5.0,  20.0, "House F"),
+        ];
+
+        let mut last_house_e = ground_e;
+        for &(x, z, label) in house_layout {
+            let e = w.spawn(EntityName(label.into()));
+            w.insert(e, Transform::from_translation(forge_math::Vec3::new(x, 0.0, z)));
+            w.insert(e, MeshRenderer::new("house"));
             w.insert(
                 e,
                 forge_physics::RigidBody {
-                    body_type: forge_physics::RigidBodyType::Dynamic,
-                    mass: 1.0,
+                    body_type: forge_physics::RigidBodyType::Fixed,
                     ..Default::default()
                 },
             );
+            // Approximate collider: box covering the house body (walls only, ignoring roof).
             w.insert(
                 e,
                 forge_physics::Collider {
                     shape: forge_physics::ColliderShape::Box {
-                        half_extents: glam::Vec3::ONE,
+                        half_extents: glam::Vec3::new(3.0, 3.5, 2.5),
                     },
                     ..Default::default()
                 },
             );
+            last_house_e = e;
         }
 
         let mut ed = EditorApp::new();
-        ed.selection.select(cube_e);
+        ed.selection.select(last_house_e);
 
         // Insert ScriptEngine resource so scripts can compile/run.
         w.insert_resource(forge_scripting::ScriptEngine::new());
@@ -4867,7 +4850,15 @@ impl App {
             vtex: None,
             ed,
             world: w,
-            cam: EditorCamera::default(),
+            // Start camera with a wide view of the village scene.
+            cam: EditorCamera {
+                position: glam::Vec3::new(5.0, 28.0, 58.0),
+                focus: glam::Vec3::new(5.0, 0.0, 0.0),
+                yaw: -std::f32::consts::FRAC_PI_2,
+                pitch: -0.45,
+                distance: 63.0,
+                ..EditorCamera::default()
+            },
             keys_pressed: HashSet::new(),
             mouse_buttons: HashSet::new(),
             mouse_delta: (0.0, 0.0),
@@ -5785,7 +5776,14 @@ impl App {
                         state.player_position = pos;
                         state.yaw = yaw;
                         state.pitch = pitch;
-                        state.mode = mode.into();
+                        state.mode = match mode {
+                            forge_physics::CameraMode::FirstPerson => {
+                                GameCameraMode::FirstPerson
+                            }
+                            forge_physics::CameraMode::ThirdPerson => {
+                                GameCameraMode::ThirdPerson
+                            }
+                        };
                         state.eye_height = eye_h;
                         state.distance = dist;
                         state.height_offset = height_off;

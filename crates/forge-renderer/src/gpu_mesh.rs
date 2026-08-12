@@ -144,6 +144,7 @@ pub fn mesh_upload_system(world: &mut World) {
             "cube" => Some(Mesh::cube()),
             "plane" => Some(Mesh::plane(10.0)),
             "sphere" => Some(Mesh::sphere(32, 16)),
+            "house" => Some(Mesh::house()),
             _ => {
                 let path = Path::new(name);
                 match path.extension().and_then(|ext| ext.to_str()) {

@@ -688,6 +688,16 @@ impl EditorApp {
                 world.insert(e, Transform::default());
                 e
             }
+            EntityPreset::Player => {
+                let e = spawn_player_entity(
+                    world,
+                    forge_math::Vec3::ZERO,
+                    &forge_physics::PlayerClass::default(),
+                    &SpawnPlayerOpts::default(),
+                );
+                world.insert(e, EntityName("Player".into()));
+                e
+            }
             // Simple mesh primitives are handled by the early return above.
             EntityPreset::Cube
             | EntityPreset::Sphere
@@ -1305,8 +1315,7 @@ impl EditorApp {
                         .map(|cc| cc.yaw)
                         .unwrap_or(self.editor_camera_yaw);
 
-                    // Reset the no-camera warning flag for this play session.
-                    forge_renderer::reset_no_camera_warning();
+                    // (No-camera warning reset handled by renderer on its own.)
 
                     // Insert input + camera resources.
                     world.insert_resource(forge_input::InputState::new());
