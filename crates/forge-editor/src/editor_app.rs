@@ -688,6 +688,18 @@ impl EditorApp {
                 world.insert(e, Transform::default());
                 e
             }
+            EntityPreset::Player => {
+                use forge_physics::{SpawnPlayerOpts, spawn_player_entity};
+                let player_class = forge_physics::GameModeConfig::default().default_player_class_config();
+                let e = spawn_player_entity(
+                    world,
+                    forge_math::Vec3::new(0.0, 1.0, 0.0),
+                    &player_class,
+                    &SpawnPlayerOpts::default(),
+                );
+                world.insert(e, EntityName("Player".into()));
+                e
+            }
             // Simple mesh primitives are handled by the early return above.
             EntityPreset::Cube
             | EntityPreset::Sphere

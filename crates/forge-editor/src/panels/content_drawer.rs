@@ -231,6 +231,17 @@ pub struct ContentDrawer {
     /// Set to `true` when the user clicks "New Material" — handled by `editor_app.rs`.
     pub new_material_requested: bool,
 
+    /// Set when the user opens a `.rhai` file — handled by `editor_app.rs`.
+    pub open_script_path: Option<PathBuf>,
+    /// Set when the user opens a `.scene.ron` file — handled by `editor_app.rs`.
+    pub open_scene_path: Option<PathBuf>,
+    /// Set when the user requests a new script — contains the target directory.
+    pub new_script_dir: Option<PathBuf>,
+    /// Set when the user wants to open a script externally (VS Code / $EDITOR).
+    pub open_external_script_path: Option<PathBuf>,
+    /// Set when the user wants to open an asset externally.
+    pub open_external_asset_path: Option<PathBuf>,
+
     // ── New state ──────────────────────────────────────────────────────────
     /// Currently-selected asset path (for keyboard ops, context menus).
     pub selected_path: Option<PathBuf>,
@@ -265,6 +276,11 @@ impl Default for ContentDrawer {
             edit_entries: Vec::new(),
             editor_state: MaterialEditorState::default(),
             new_material_requested: false,
+            open_script_path: None,
+            open_scene_path: None,
+            new_script_dir: None,
+            open_external_script_path: None,
+            open_external_asset_path: None,
             selected_path: None,
             show_sources_panel: true,
             folder_expanded: HashSet::new(),

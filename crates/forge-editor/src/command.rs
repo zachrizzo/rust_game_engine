@@ -1,6 +1,7 @@
 //! Undo/redo system with the EditorCommand trait.
 
 use forge_ecs::World;
+use forge_math::Transform;
 
 /// A reversible editor command that can be applied and undone.
 pub trait EditorCommand: Send + Sync + 'static {
@@ -106,10 +107,61 @@ impl UndoStack {
         self.redo_stack.len()
     }
 
+    /// Push a command that has already been executed (records it for undo without re-running).
+    pub fn push_executed(&mut self, command: Box<dyn EditorCommand>) {
+        self.undo_stack.push(command);
+        self.redo_stack.clear();
+        if self.undo_stack.len() > self.max_history {
+            self.undo_stack.remove(0);
+        }
+    }
+
     /// Clears all undo/redo history.
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+    }
+}
+
+/// An undo command that reverts a transform change on an entity.
+pub struct TransformCommand {
+    entity: forge_ecs::Entity,
+    old_transform: Transform,
+    new_transform: Transform,
+    desc: String,
+}
+
+impl TransformCommand {
+    pub fn new(entity: forge_ecs::Entity, old: Transform, new: Transform) -> Self {
+        Self {
+            entity,
+            old_transform: old,
+            new_transform: new,
+            desc: "Transform".to_string(),
+        }
+    }
+
+    pub fn with_description(mut self, desc: &str) -> Self {
+        self.desc = desc.to_string();
+        self
+    }
+}
+
+impl EditorCommand for TransformCommand {
+    fn description(&self) -> &str {
+        &self.desc
+    }
+
+    fn execute(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.new_transform.clone();
+        }
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.old_transform.clone();
+        }
     }
 }
 

@@ -152,6 +152,151 @@ impl Mesh {
 
         Self { vertices, indices }
     }
+
+    /// Generate a closed cylinder with `radius`, `height`, and `segments` around the Y-axis.
+    pub fn cylinder(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let mut vertices = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let half = height * 0.5;
+        let tau = 2.0 * std::f32::consts::PI;
+
+        // Side vertices (two rings)
+        for (yi, y) in [(0u32, half), (1, -half)] {
+            let v_frac = yi as f32;
+            for seg in 0..=segments {
+                let theta = tau * seg as f32 / segments as f32;
+                let (s, c) = theta.sin_cos();
+                vertices.push(Vertex {
+                    position: [c * radius, y, s * radius],
+                    normal: [c, 0.0, s],
+                    uv: [seg as f32 / segments as f32, v_frac],
+                });
+            }
+        }
+
+        // Side indices
+        for seg in 0..segments {
+            let top = seg;
+            let bot = seg + segments + 1;
+            indices.extend_from_slice(&[top, bot, top + 1, top + 1, bot, bot + 1]);
+        }
+
+        // Top cap center
+        let top_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, half, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5] });
+        let top_ring_start = 0u32;
+        for seg in 0..segments {
+            indices.extend_from_slice(&[top_center, top_ring_start + seg + 1, top_ring_start + seg]);
+        }
+
+        // Bottom cap center
+        let bot_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let bot_ring_start = segments + 1;
+        for seg in 0..segments {
+            indices.extend_from_slice(&[bot_center, bot_ring_start + seg, bot_ring_start + seg + 1]);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a cone with base `radius`, `height`, and `segments` around the Y-axis.
+    /// The apex is at +Y, the base is at -Y.
+    pub fn cone(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let mut vertices = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let half = height * 0.5;
+        let tau = 2.0 * std::f32::consts::PI;
+
+        // Apex
+        let apex_idx = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, half, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.0] });
+
+        // Base ring (for sides) with slanted normals
+        let side_base_start = vertices.len() as u32;
+        let slope = radius / (height.max(1e-6));
+        let ny = slope / (1.0_f32 + slope * slope).sqrt();
+        let nr = 1.0_f32 / (1.0_f32 + slope * slope).sqrt();
+        for seg in 0..=segments {
+            let theta = tau * seg as f32 / segments as f32;
+            let (s, c) = theta.sin_cos();
+            vertices.push(Vertex {
+                position: [c * radius, -half, s * radius],
+                normal: [c * nr, ny, s * nr],
+                uv: [seg as f32 / segments as f32, 1.0],
+            });
+        }
+
+        // Side triangles
+        for seg in 0..segments {
+            indices.extend_from_slice(&[apex_idx, side_base_start + seg, side_base_start + seg + 1]);
+        }
+
+        // Bottom cap center
+        let bot_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        // Bottom cap ring (flat normals)
+        let cap_start = vertices.len() as u32;
+        for seg in 0..=segments {
+            let theta = tau * seg as f32 / segments as f32;
+            let (s, c) = theta.sin_cos();
+            vertices.push(Vertex {
+                position: [c * radius, -half, s * radius],
+                normal: [0.0, -1.0, 0.0],
+                uv: [(c + 1.0) * 0.5, (s + 1.0) * 0.5],
+            });
+        }
+        for seg in 0..segments {
+            indices.extend_from_slice(&[bot_center, cap_start + seg, cap_start + seg + 1]);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a torus with `major_radius` (distance from center to tube center),
+    /// `minor_radius` (tube radius), and the given segment counts.
+    pub fn torus(major_radius: f32, minor_radius: f32, major_segments: u32, minor_segments: u32) -> Self {
+        let major_segments = major_segments.max(3);
+        let minor_segments = minor_segments.max(3);
+        let mut vertices = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let tau = 2.0 * std::f32::consts::PI;
+
+        for maj in 0..=major_segments {
+            let phi = tau * maj as f32 / major_segments as f32;
+            let (sp, cp) = phi.sin_cos();
+            for min in 0..=minor_segments {
+                let theta = tau * min as f32 / minor_segments as f32;
+                let (st, ct) = theta.sin_cos();
+                let x = (major_radius + minor_radius * ct) * cp;
+                let y = minor_radius * st;
+                let z = (major_radius + minor_radius * ct) * sp;
+                let nx = ct * cp;
+                let ny = st;
+                let nz = ct * sp;
+                vertices.push(Vertex {
+                    position: [x, y, z],
+                    normal: [nx, ny, nz],
+                    uv: [maj as f32 / major_segments as f32, min as f32 / minor_segments as f32],
+                });
+            }
+        }
+
+        let stride = minor_segments + 1;
+        for maj in 0..major_segments {
+            for min in 0..minor_segments {
+                let a = maj * stride + min;
+                let b = a + 1;
+                let c = (maj + 1) * stride + min;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+
+        Self { vertices, indices }
+    }
 }
 
 /// MeshRenderer component — attaches a mesh and material to an entity for rendering.

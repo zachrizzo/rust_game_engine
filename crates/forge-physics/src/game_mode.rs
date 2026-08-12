@@ -1,6 +1,7 @@
 //! Game mode configuration for play mode.
 
 use forge_ecs::Component;
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -150,7 +151,7 @@ pub struct GameModeConfig {
 impl Default for GameModeConfig {
     fn default() -> Self {
         Self {
-            gravity: crate::physics_world::DEFAULT_GRAVITY,
+            gravity: Vec3::new(0.0, -9.81, 0.0),
             spawn_behavior: SpawnBehavior::Auto,
             cursor_lock_on_play: true,
             show_crosshair: true,
@@ -205,6 +206,59 @@ impl GameModeConfig {
 }
 
 impl Component for GameModeConfig {}
+
+/// Options for spawning a player entity.
+#[derive(Debug, Clone)]
+pub struct SpawnPlayerOpts {
+    /// Initial yaw angle in radians.
+    pub yaw: f32,
+}
+
+impl Default for SpawnPlayerOpts {
+    fn default() -> Self {
+        Self { yaw: 0.0 }
+    }
+}
+
+/// Spawn a player entity at `position` configured from `player_class` and `opts`.
+///
+/// Inserts a `Transform`, `RigidBody`, `Collider`, and `CharacterController`.
+/// The caller is responsible for inserting an `EntityName`.
+pub fn spawn_player_entity(
+    world: &mut forge_ecs::World,
+    position: glam::Vec3,
+    player_class: &PlayerClass,
+    opts: &SpawnPlayerOpts,
+) -> forge_ecs::Entity {
+    use crate::components::{Collider, ColliderShape, RigidBody, RigidBodyType};
+    use forge_math::Transform;
+
+    let entity = world.spawn_empty();
+    world.insert(entity, Transform::from_translation(position));
+    world.insert(
+        entity,
+        RigidBody {
+            body_type: RigidBodyType::KinematicPositionBased,
+            mass: player_class.mass,
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        Collider {
+            shape: ColliderShape::Capsule {
+                half_height: player_class.collider_half_height,
+                radius: player_class.collider_radius,
+            },
+            ..Default::default()
+        },
+    );
+    world.insert(
+        entity,
+        player_class.to_character_controller(opts.yaw, None),
+    );
+    entity
+}
 
 #[cfg(test)]
 mod tests {

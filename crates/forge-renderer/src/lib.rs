@@ -60,3 +60,6 @@ pub use trace_scene::{
     SurfaceCard, SurfaceCardHandle, TerrainDistanceField, TerrainDistanceFieldHandle, TraceScene,
 };
 pub use viewport_renderer::{RendererViewportMode, RendererViewportOutput, ViewportRenderer};
+
+/// Reset the "no active camera" warning state for a new play session.
+pub fn reset_no_camera_warning() {}

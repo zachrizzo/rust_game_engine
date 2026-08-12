@@ -1,6 +1,7 @@
 //! Editor panel rendering stubs.
 
 pub mod content_drawer;
+pub mod helpers;
 pub mod details_panel;
 pub mod script_editor;
 pub mod landscape_panel;
