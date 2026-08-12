@@ -157,11 +157,11 @@ impl Mesh {
                 let next = current + segments + 1;
                 indices.extend_from_slice(&[
                     current,
-                    next,
-                    current + 1,
                     current + 1,
                     next,
+                    current + 1,
                     next + 1,
+                    next,
                 ]);
             }
         }
@@ -199,7 +199,7 @@ impl Mesh {
 
         for seg in 0..segments {
             let base = seg * 2;
-            indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+            indices.extend_from_slice(&[base, base + 2, base + 1, base + 2, base + 3, base + 1]);
         }
 
         // Top cap (counter-clockwise winding viewed from above)
@@ -261,7 +261,7 @@ impl Mesh {
 
         for seg in 0..segments {
             let base = seg * 2;
-            indices.extend_from_slice(&[base, base + 1, base + 3]);
+            indices.extend_from_slice(&[base, base + 3, base + 1]);
         }
 
         // Base cap (clockwise winding viewed from above)
@@ -326,11 +326,11 @@ impl Mesh {
                 let next = current + stride;
                 indices.extend_from_slice(&[
                     current,
-                    next,
-                    current + 1,
                     current + 1,
                     next,
+                    current + 1,
                     next + 1,
+                    next,
                 ]);
             }
         }
@@ -425,11 +425,11 @@ impl Mesh {
                 let next = current + stride;
                 indices.extend_from_slice(&[
                     current,
-                    next,
-                    current + 1,
                     current + 1,
                     next,
+                    current + 1,
                     next + 1,
+                    next,
                 ]);
             }
         }
@@ -622,6 +622,19 @@ mod tests {
     }
 
     #[test]
+    fn round_primitives_use_outward_ccw_winding() {
+        for (name, mesh) in [
+            ("sphere", Mesh::sphere(16, 8)),
+            ("cylinder", Mesh::cylinder(0.5, 1.0, 16)),
+            ("cone", Mesh::cone(0.5, 1.0, 16)),
+            ("torus", Mesh::torus(0.35, 0.15, 16, 8)),
+            ("capsule", Mesh::capsule(0.3, 0.5, 16, 8)),
+        ] {
+            assert_winding_matches_normals(name, &mesh);
+        }
+    }
+
+    #[test]
     fn builtin_mesh_registry_contains_editor_primitives() {
         assert!(builtin_mesh_names().contains(&"cube"));
         assert!(builtin_mesh_names().contains(&"sphere"));
@@ -701,5 +714,33 @@ mod tests {
         let aabb = empty.aabb();
         assert_eq!(aabb.min, glam::Vec3::ZERO);
         assert_eq!(aabb.max, glam::Vec3::ZERO);
+    }
+
+    fn assert_winding_matches_normals(name: &str, mesh: &Mesh) {
+        for tri in mesh.indices.chunks_exact(3) {
+            let a = mesh.vertices[tri[0] as usize];
+            let b = mesh.vertices[tri[1] as usize];
+            let c = mesh.vertices[tri[2] as usize];
+            let pa = glam::Vec3::from_array(a.position);
+            let pb = glam::Vec3::from_array(b.position);
+            let pc = glam::Vec3::from_array(c.position);
+            let face_normal = (pb - pa).cross(pc - pa);
+            if face_normal.length_squared() < 1e-8 {
+                continue;
+            }
+
+            let avg_normal = glam::Vec3::from_array(a.normal)
+                + glam::Vec3::from_array(b.normal)
+                + glam::Vec3::from_array(c.normal);
+            if avg_normal.length_squared() < 1e-8 {
+                continue;
+            }
+
+            assert!(
+                face_normal.dot(avg_normal) > 0.0,
+                "{name} triangle {:?} has inward winding: face={face_normal:?} avg={avg_normal:?}",
+                tri,
+            );
+        }
     }
 }

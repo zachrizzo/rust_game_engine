@@ -27,6 +27,6 @@ pub use components::{
 pub use game_mode::{GameModeConfig, PlayerClass, PlayerClassPreset, SpawnBehavior};
 pub use physics_world::{BodyState, DEFAULT_GRAVITY, PhysicsWorld, RaycastHit};
 pub use player::{Player, SpawnPlayerOpts, spawn_player_entity};
-pub use plugin::PhysicsPlugin;
+pub use plugin::{PhysicsPlugin, register_physics_observers};
 pub use spawn_point::SpawnPoint;
 pub use systems::{PhysicsActive, physics_update_system};

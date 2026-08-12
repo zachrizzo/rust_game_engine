@@ -36,6 +36,6 @@ pub mod rhai_api;
 pub mod widgets;
 
 // Re-export the most frequently used public items.
-pub use hud::{Crosshair, HudBar, HudElement, HudImage, HudState, HudText};
+pub use hud::{Crosshair, HudBar, HudElement, HudImage, HudState, HudText, UiScale};
 pub use rhai_api::register_hud_api;
 pub use widgets::render_hud;

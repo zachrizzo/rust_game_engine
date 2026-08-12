@@ -25,6 +25,6 @@ pub use keyboard::KeyCode;
 pub use map::{ActionBinding, AxisBinding, InputMap};
 pub use mouse::MouseButton;
 pub use replay::{
-    apply_input_replay_system, parse_key_code, InputFrame, InputReplay, InputReplayQueue,
+    InputFrame, InputReplay, InputReplayQueue, apply_input_replay_system, parse_key_code,
 };
 pub use state::{ButtonState, InputState, RawInputEvent};

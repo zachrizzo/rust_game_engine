@@ -7,9 +7,15 @@
 //!   events so agents can poll "what happened since tick N" instead of inferring from logs.
 
 pub mod events;
+pub mod plugin;
+pub mod registry;
 pub mod snapshot;
 pub mod system;
+pub mod visual;
 
 pub use events::*;
+pub use plugin::{add_forge_observe_systems, ForgeObservePlugin};
+pub use registry::*;
 pub use snapshot::*;
 pub use system::{PreviousObservation, init_observation, observation_update_system};
+pub use visual::*;

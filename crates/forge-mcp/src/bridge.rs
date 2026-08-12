@@ -262,21 +262,9 @@ pub enum EngineCommand {
     SetTimeScale {
         scale: f32,
     },
-    /// Drain gameplay events from the EventBuffer.
-    GetEvents {
-        since_tick: Option<u64>,
-    },
     /// Validate a .scene.ron file (or the live world if path is None).
     ValidateScene {
         path: Option<String>,
-    },
-
-    // ── Observation (FIX-A) ──
-    /// Return the current `Observation` snapshot as JSON.
-    Observe,
-    /// Return an `ObservationDiff` between the previous frame and now.
-    ObserveDiff {
-        since_tick: u64,
     },
 }
 

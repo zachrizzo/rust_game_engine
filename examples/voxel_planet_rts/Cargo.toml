@@ -1,0 +1,33 @@
+[package]
+name = "voxel_planet_rts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "voxel_planet_rts"
+path = "src/main.rs"
+
+[dependencies]
+forge-app.workspace = true
+forge-audio.workspace = true
+forge-core.workspace = true
+forge-ecs.workspace = true
+forge-gameplay.workspace = true
+forge-input.workspace = true
+forge-math.workspace = true
+forge-navigation.workspace = true
+forge-observe.workspace = true
+forge-renderer.workspace = true
+forge-scene.workspace = true
+forge-terrain.workspace = true
+forge-window.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -12,6 +12,7 @@ use crate::viewport_renderer::{RendererViewportMode, RendererViewportOutput, Vie
 use forge_ecs::{Entity, QueryState, World};
 use forge_math::Transform;
 use forge_render_backend::GpuContext;
+use forge_ui::HudState;
 
 /// Holds the render pipeline and associated GPU resources.
 ///
@@ -19,6 +20,28 @@ use forge_render_backend::GpuContext;
 /// state.  The actual rendering is now handled by [`FrameRenderer`].
 pub struct RenderPipelineState {
     pub frame_renderer: FrameRenderer,
+}
+
+/// Minimal egui-wgpu mount for game HUD resources.
+///
+/// The editor owns its own full egui integration. Runtime games only need a
+/// non-interactive overlay pass that paints [`HudState`] after the 3D frame.
+pub struct HudOverlayState {
+    ctx: egui::Context,
+    renderer: egui_wgpu::Renderer,
+}
+
+impl HudOverlayState {
+    fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+        Self {
+            ctx: egui::Context::default(),
+            renderer: egui_wgpu::Renderer::new(
+                device,
+                surface_format,
+                egui_wgpu::RendererOptions::default(),
+            ),
+        }
+    }
 }
 
 fn render_config_for_surface(
@@ -125,6 +148,98 @@ fn sync_viewport_renderer(
     surface_config
 }
 
+fn render_hud_overlay(
+    world: &mut World,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    output_view: &wgpu::TextureView,
+    surface_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) {
+    let Some(hud) = world.resource::<HudState>().cloned() else {
+        return;
+    };
+    if hud.elements.is_empty() && !hud.crosshair.enabled {
+        return;
+    }
+
+    // HUD coordinates are authored in logical pixels; the window runner
+    // publishes the OS scale factor as `UiScale` (1.0 when headless/absent).
+    let pixels_per_point = world
+        .resource::<forge_ui::UiScale>()
+        .map(|s| s.0)
+        .unwrap_or(1.0)
+        .max(0.1);
+
+    if !world.has_resource::<HudOverlayState>() {
+        world.insert_resource(HudOverlayState::new(device, surface_format));
+    }
+    let Some(overlay) = world.resource_mut::<HudOverlayState>() else {
+        return;
+    };
+
+    let mut raw_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                width as f32 / pixels_per_point,
+                height as f32 / pixels_per_point,
+            ),
+        )),
+        ..Default::default()
+    };
+    raw_input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(pixels_per_point);
+    let full_output = overlay.ctx.run(raw_input, |ctx| {
+        forge_ui::render_hud(ctx, &hud);
+    });
+    let primitives = overlay.ctx.tessellate(full_output.shapes, pixels_per_point);
+    if primitives.is_empty() && full_output.textures_delta.set.is_empty() {
+        return;
+    }
+
+    for (id, delta) in &full_output.textures_delta.set {
+        overlay.renderer.update_texture(device, queue, *id, delta);
+    }
+
+    let screen_descriptor = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [width, height],
+        pixels_per_point,
+    };
+    overlay
+        .renderer
+        .update_buffers(device, queue, encoder, &primitives, &screen_descriptor);
+
+    {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hud_overlay_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+        let mut pass = pass.forget_lifetime();
+        overlay
+            .renderer
+            .render(&mut pass, &primitives, &screen_descriptor);
+    }
+
+    for id in &full_output.textures_delta.free {
+        overlay.renderer.free_texture(id);
+    }
+}
+
 /// Main render system — called once per frame.
 pub fn render_system(world: &mut World) {
     let render_config = world
@@ -219,6 +334,14 @@ pub fn render_system(world: &mut World) {
         let gpu_ctx = world.resource::<GpuContext>().unwrap();
         (gpu_ctx.device.clone(), gpu_ctx.queue.clone())
     };
+    let (surface_format, width, height) = {
+        let gpu_ctx = world.resource::<GpuContext>().unwrap();
+        (
+            gpu_ctx.surface_format,
+            gpu_ctx.surface_config.width.max(1),
+            gpu_ctx.surface_config.height.max(1),
+        )
+    };
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("render_encoder"),
@@ -235,6 +358,16 @@ pub fn render_system(world: &mut World) {
         &color_view,
         &output.texture,
         world,
+    );
+    render_hud_overlay(
+        world,
+        &device,
+        &queue,
+        &mut encoder,
+        &color_view,
+        surface_format,
+        width,
+        height,
     );
     world.insert_resource(pipeline_state);
 

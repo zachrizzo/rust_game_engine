@@ -15,6 +15,7 @@ pub mod gpu_util;
 pub mod light;
 pub mod light_buffer;
 pub mod light_scene;
+pub mod material_registry;
 pub mod mesh;
 pub mod mesh_sdf;
 pub mod offscreen;
@@ -22,8 +23,8 @@ pub mod picking;
 pub mod plugin;
 pub mod render_system;
 pub mod renderer;
-pub mod screenshot;
 pub mod scene_history;
+pub mod screenshot;
 pub mod shadows;
 #[cfg(test)]
 pub(crate) mod test_utils;
@@ -33,7 +34,7 @@ pub mod viewport_renderer;
 
 pub use camera::{
     Camera, DEFAULT_CLEAR_COLOR, DEFAULT_FAR_PLANE, DEFAULT_NEAR_PLANE, Projection,
-    forward_from_yaw_pitch, projection_matrix, view_matrix,
+    forward_from_yaw_pitch, projection_matrix, rotation_from_yaw_pitch, view_matrix,
 };
 pub use editor_camera::{EditorCamera, Ray};
 pub use frame_graph::{RendererFrameGraph, RendererFrameGraphHandles, build_renderer_frame_graph};
@@ -57,6 +58,7 @@ pub use gpu_util::{
 pub use light::{AmbientLight, DirectionalLight, PointLight, SpotLight};
 pub use light_buffer::{GpuLight, LightBufferData, LightBufferHeader, MAX_LIGHTS};
 pub use light_scene::{build_light_buffer, build_light_scene, extract_ambient_light};
+pub use material_registry::{MaterialProperties, MaterialRegistry, builtin_material_properties};
 pub use mesh::{Mesh, MeshRenderer, Vertex, builtin_mesh, builtin_mesh_names};
 pub use mesh_sdf::{
     DEFAULT_SDF_RESOLUTION, MeshSdf, MeshSdfAtlasData, MeshSdfEntry, generate_mesh_sdf,
@@ -65,14 +67,14 @@ pub use offscreen::{
     OffscreenTarget, OffscreenTextureKind, OffscreenTextureSpec, build_offscreen_texture_specs,
 };
 pub use picking::{aabb_from_points, pick_entity};
-pub use plugin::RenderPlugin;
+pub use plugin::{RenderPlugin, register_renderer_observers};
 pub use render_system::RenderPipelineState;
-pub use screenshot::{ScreenshotError, TargetSize, capture_frame_to_png, encode_rgba_to_png_bytes};
 pub use renderer::{
     GlobalIlluminationConfig, LightingQuality, ReflectionConfig, RenderConfig, Renderer,
     RendererDebugView, RendererHdrFormat, RendererPipelineMode, RendererSettings, TracingBackend,
 };
 pub use scene_history::{RendererSceneHistory, TransformHistoryEntry};
+pub use screenshot::{ScreenshotError, TargetSize, capture_frame_to_png, encode_rgba_to_png_bytes};
 pub use shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowQuality};
 pub use texture_array::{GpuMaterialData, MaterialDesc, MaterialSurfaceFlags, build_material_data};
 pub use trace_scene::{

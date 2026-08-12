@@ -9,10 +9,13 @@ use crate::camera::{Camera, projection_matrix, view_matrix};
 use crate::gpu_mesh::{GpuMesh, GpuMeshStorage};
 use crate::gpu_util;
 use crate::light::DirectionalLight;
+use crate::material_registry::{MaterialProperties, MaterialRegistry};
 use crate::mesh::{MeshRenderer, Vertex};
+use crate::renderer::RendererSettings;
 use crate::shadows::{CascadedShadowMap, SHADOW_SHADER_SRC, ShadowConfig, ShadowPassUniforms};
 use forge_ecs::{QueryState, World};
 use forge_math::Transform;
+use forge_postprocess::{ToneMapOperator, ValidateConfig};
 use glam::{Mat4, Vec3};
 
 // ---------------------------------------------------------------------------
@@ -239,6 +242,7 @@ struct FrameUniforms {
     ambient: [f32; 4],
     light_view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
+    view: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -248,6 +252,27 @@ struct ObjectUniforms {
     normal_matrix: [[f32; 4]; 4],
     base_color: [f32; 4],
     material_params: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameEffects {
+    screen_space_reflections: bool,
+    screen_space_gi: bool,
+    temporal_aa: bool,
+}
+
+fn frame_effects(settings: &RendererSettings) -> FrameEffects {
+    let post_enabled = settings.post_process.enabled;
+    FrameEffects {
+        screen_space_reflections: post_enabled
+            && settings.reflections.enabled
+            && settings.reflections.screen_traces
+            && settings.post_process.ssr.enabled,
+        screen_space_gi: post_enabled
+            && settings.global_illumination.enabled
+            && settings.global_illumination.screen_traces,
+        temporal_aa: post_enabled && settings.post_process.taa.enabled,
+    }
 }
 
 #[repr(C)]
@@ -1735,6 +1760,13 @@ fn draw_gpu_mesh<'a>(pass: &mut wgpu::RenderPass<'a>, gpu_mesh: &'a GpuMesh) {
     pass.draw_indexed(0..gpu_mesh.num_indices, 0, 0..1);
 }
 
+fn material_properties(
+    registry: Option<&MaterialRegistry>,
+    material: Option<&str>,
+) -> MaterialProperties {
+    MaterialRegistry::resolve_from(registry, material)
+}
+
 /// Iterate draw calls, look up each mesh, create per-object bind group, and draw.
 ///
 /// This is the shared mesh loop used by both the shadow depth pass and the
@@ -1744,15 +1776,15 @@ fn draw_meshes<'a>(
     device: &wgpu::Device,
     object_bgl: &wgpu::BindGroupLayout,
     mesh_storage: &'a GpuMeshStorage,
-    draw_calls: &[(String, Mat4, [f32; 4])],
+    draw_calls: &[(String, Mat4, MaterialProperties)],
     object_bind_group_slot: u32,
 ) {
-    for (mesh_name, model, base_color) in draw_calls {
+    for (mesh_name, model, material) in draw_calls {
         let gpu_mesh = match mesh_storage.meshes.get(mesh_name.as_str()) {
             Some(m) => m,
             None => continue,
         };
-        let (_buf, obj_bg) = make_object_bind_group(device, object_bgl, model, *base_color);
+        let (_buf, obj_bg) = make_object_bind_group(device, object_bgl, model, *material);
         pass.set_bind_group(object_bind_group_slot, &obj_bg, &[]);
         draw_gpu_mesh(pass, gpu_mesh);
     }
@@ -1850,6 +1882,7 @@ impl FrameRenderer {
             ambient: [0.1, 0.1, 0.1, 1.0],
             light_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             prev_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            view: Mat4::IDENTITY.to_cols_array_2d(),
         };
 
         let frame_uniform_buffer =
@@ -1924,10 +1957,22 @@ impl FrameRenderer {
         _output_texture: &wgpu::Texture,
         world: &World,
     ) {
+        // Borrow rather than clone — this runs every frame and the settings
+        // struct nests every post-process/reflection/GI config.
+        let default_settings;
+        let renderer_settings = match world.resource::<RendererSettings>() {
+            Some(settings) => settings,
+            None => {
+                default_settings = RendererSettings::default();
+                &default_settings
+            }
+        };
+        let effects = frame_effects(renderer_settings);
+
         // ---------------------------------------------------------------
         // Gather camera
         // ---------------------------------------------------------------
-        let (view_proj, camera_pos, clear_color, proj_matrix) = {
+        let (view_proj, view_matrix, camera_pos, clear_color, proj_matrix) = {
             let mut query = QueryState::<(&Camera, &Transform)>::new(world);
             let results = query.collect(world);
             let (cam, cam_t) = match results.into_iter().find(|(c, _)| c.is_active) {
@@ -1937,7 +1982,7 @@ impl FrameRenderer {
             let aspect = self.hdr_rt.width as f32 / self.hdr_rt.height.max(1) as f32;
             let view = view_matrix(cam_t);
             let proj = projection_matrix(&cam.projection, aspect);
-            (proj * view, cam_t.translation, cam.clear_color, proj)
+            (proj * view, view, cam_t.translation, cam.clear_color, proj)
         };
 
         // ---------------------------------------------------------------
@@ -1987,6 +2032,7 @@ impl FrameRenderer {
             ambient: [0.15, 0.15, 0.2, 1.0],
             light_view_proj: light_view_proj_mat.to_cols_array_2d(),
             prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
+            view: view_matrix.to_cols_array_2d(),
         };
         gpu_util::write_uniform(queue, &self.frame_uniform_buffer, &frame_uniforms);
 
@@ -2040,11 +2086,16 @@ impl FrameRenderer {
         // ---------------------------------------------------------------
         // Collect draw calls from ECS
         // ---------------------------------------------------------------
-        let mut draw_calls: Vec<(String, Mat4, [f32; 4])> = Vec::new();
+        let material_registry = world.resource::<MaterialRegistry>();
+        let mut draw_calls: Vec<(String, Mat4, MaterialProperties)> = Vec::new();
         {
             let mut query = QueryState::<(&MeshRenderer, &Transform)>::new(world);
             query.for_each(world, |(mr, transform)| {
-                draw_calls.push((mr.mesh.clone(), transform.to_matrix(), [0.8, 0.8, 0.8, 1.0]));
+                draw_calls.push((
+                    mr.mesh.clone(),
+                    transform.to_matrix(),
+                    material_properties(material_registry, mr.material.as_deref()),
+                ));
             });
         }
 
@@ -2198,31 +2249,27 @@ impl FrameRenderer {
             );
         }
 
-        // ---------------------------------------------------------------
-        // Pass 2.5: Hi-Z depth mip chain
-        // ---------------------------------------------------------------
-        self.hiz
-            .generate(device, queue, encoder, &self.hdr_rt.depth_view);
+        let needs_screen_traces = effects.screen_space_reflections || effects.screen_space_gi;
+        if needs_screen_traces {
+            self.hiz
+                .generate(device, queue, encoder, &self.hdr_rt.depth_view);
+        }
 
-        // ---------------------------------------------------------------
-        // Pass 2.6: SSR compute trace + composite
-        // ---------------------------------------------------------------
-        {
-            // Update SSR params
+        if effects.screen_space_reflections {
+            let ssr = renderer_settings.post_process.ssr.clone().validated();
             let ssr_params = SsrParams {
                 inv_proj: proj_matrix.inverse().to_cols_array_2d(),
                 proj: proj_matrix.to_cols_array_2d(),
                 resolution: [self.hdr_rt.width as f32, self.hdr_rt.height as f32],
-                max_steps: 64,
-                max_distance: 100.0,
-                thickness: 0.1,
-                stride: 2.0,
-                roughness_threshold: 0.5,
+                max_steps: ssr.max_steps,
+                max_distance: ssr.max_distance,
+                thickness: ssr.thickness,
+                stride: ssr.stride,
+                roughness_threshold: ssr.roughness_threshold,
                 _pad: 0.0,
             };
             gpu_util::write_uniform(queue, &self.ssr.params_buffer, &ssr_params);
 
-            // SSR compute dispatch
             let ssr_bg = gpu_util::create_screen_trace_compute_bg(
                 device,
                 "ssr_compute_bg",
@@ -2244,10 +2291,7 @@ impl FrameRenderer {
                 &ssr_bg,
                 (wg_x, wg_y, 1),
             );
-        }
 
-        // SSR composite (additive blend onto HDR color)
-        {
             let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssr_composite_bg"),
                 layout: &self.ssr.composite_bgl,
@@ -2279,10 +2323,7 @@ impl FrameRenderer {
             );
         }
 
-        // ---------------------------------------------------------------
-        // Pass 2.8: SSGI compute trace + composite
-        // ---------------------------------------------------------------
-        {
+        if effects.screen_space_gi {
             let ssgi_params = SsgiParams {
                 inv_proj: proj_matrix.inverse().to_cols_array_2d(),
                 proj: proj_matrix.to_cols_array_2d(),
@@ -2318,10 +2359,7 @@ impl FrameRenderer {
                 &ssgi_bg,
                 (wg_x, wg_y, 1),
             );
-        }
 
-        // SSGI composite (additive blend onto HDR color)
-        {
             let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssgi_composite_bg"),
                 layout: &self.ssgi.composite_bgl,
@@ -2347,12 +2385,14 @@ impl FrameRenderer {
             );
         }
 
-        // ---------------------------------------------------------------
-        // Pass 3: TAA resolve (HDR → taa_output, blending with history)
-        // ---------------------------------------------------------------
-        {
+        let tonemap_input = if effects.temporal_aa {
+            let taa = renderer_settings.post_process.taa.clone().validated();
             let taa_params = TaaParams {
-                current_weight: 0.1,
+                current_weight: if self.taa.frame_index == 0 {
+                    1.0
+                } else {
+                    taa.current_weight
+                },
                 frame_index: self.taa.frame_index,
                 _pad0: 0,
                 _pad1: 0,
@@ -2390,33 +2430,42 @@ impl FrameRenderer {
                 &self.taa.pipeline,
                 &taa_bg,
             );
-        }
 
-        // Copy TAA output to history for next frame
-        encoder.copy_texture_to_texture(
-            gpu_util::texel_copy_mip0(&self.taa.output_tex),
-            gpu_util::texel_copy_mip0(&self.taa.history_tex),
-            wgpu::Extent3d {
-                width: self.taa.width,
-                height: self.taa.height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.taa.frame_index = (self.taa.frame_index + 1) % 256;
+            encoder.copy_texture_to_texture(
+                gpu_util::texel_copy_mip0(&self.taa.output_tex),
+                gpu_util::texel_copy_mip0(&self.taa.history_tex),
+                wgpu::Extent3d {
+                    width: self.taa.width,
+                    height: self.taa.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.taa.frame_index = self.taa.frame_index.wrapping_add(1);
+            &self.taa.output_view
+        } else {
+            self.taa.frame_index = 0;
+            &self.hdr_rt.color_view
+        };
 
         // ---------------------------------------------------------------
         // Pass 4: Tonemap resolve (TAA output HDR → LDR output)
         // ---------------------------------------------------------------
         {
+            let tonemap = renderer_settings.post_process.tonemap.clone().validated();
+            let tone_op = match tonemap.operator {
+                ToneMapOperator::AcesFilmic | ToneMapOperator::AgX => 0,
+                ToneMapOperator::Reinhard => 1,
+                ToneMapOperator::None => 2,
+            };
             let params = TonemapParams {
-                exposure: 1.0,
-                gamma: 2.2,
-                tone_op: 0, // ACES filmic
+                exposure: tonemap.exposure,
+                gamma: tonemap.gamma,
+                tone_op,
                 _pad: 0,
             };
             gpu_util::write_uniform(queue, &self.tonemap.params_buffer, &params);
 
-            let tonemap_bg = self.tonemap.make_bind_group(device, &self.taa.output_view);
+            let tonemap_bg = self.tonemap.make_bind_group(device, tonemap_input);
 
             gpu_util::fullscreen_color_pass(
                 encoder,
@@ -2558,14 +2607,14 @@ fn make_object_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     model: &Mat4,
-    base_color: [f32; 4],
+    material: MaterialProperties,
 ) -> (wgpu::Buffer, wgpu::BindGroup) {
     let normal_matrix = model.inverse().transpose();
     let obj = ObjectUniforms {
         model: model.to_cols_array_2d(),
         normal_matrix: normal_matrix.to_cols_array_2d(),
-        base_color,
-        material_params: [0.0, 0.5, 0.0, 0.0],
+        base_color: material.color,
+        material_params: material.material_params(),
     };
     let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("object_ub"),
@@ -2581,4 +2630,58 @@ fn make_object_bind_group(
         }],
     });
     (buf, bg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::{GlobalIlluminationConfig, ReflectionConfig};
+
+    #[test]
+    fn default_frame_effects_are_camera_stable() {
+        let effects = frame_effects(&RendererSettings::default());
+
+        assert!(!effects.screen_space_reflections);
+        assert!(!effects.screen_space_gi);
+        assert!(!effects.temporal_aa);
+    }
+
+    #[test]
+    fn frame_effects_are_driven_by_shared_renderer_settings() {
+        let mut settings = RendererSettings::default();
+        settings.reflections = ReflectionConfig {
+            enabled: true,
+            screen_traces: true,
+            ..Default::default()
+        };
+        settings.global_illumination = GlobalIlluminationConfig {
+            enabled: true,
+            screen_traces: true,
+            ..Default::default()
+        };
+        settings.post_process.ssr.enabled = true;
+        settings.post_process.taa.enabled = true;
+
+        let effects = frame_effects(&settings);
+
+        assert!(effects.screen_space_reflections);
+        assert!(effects.screen_space_gi);
+        assert!(effects.temporal_aa);
+    }
+
+    #[test]
+    fn postprocess_master_switch_disables_camera_space_effects() {
+        let mut settings = RendererSettings::default();
+        settings.post_process.enabled = false;
+        settings.reflections.enabled = true;
+        settings.global_illumination.enabled = true;
+        settings.post_process.ssr.enabled = true;
+        settings.post_process.taa.enabled = true;
+
+        let effects = frame_effects(&settings);
+
+        assert!(!effects.screen_space_reflections);
+        assert!(!effects.screen_space_gi);
+        assert!(!effects.temporal_aa);
+    }
 }

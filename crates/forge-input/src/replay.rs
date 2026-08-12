@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{KeyCode, RawInputEvent, InputState};
+use crate::{InputState, KeyCode, MouseButton, RawInputEvent};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // KeyCode string parsing helper
@@ -157,6 +157,21 @@ pub fn parse_key_code(s: &str) -> Option<KeyCode> {
     }
 }
 
+/// Parse a [`MouseButton`] from a string.
+pub fn parse_mouse_button(s: &str) -> Option<MouseButton> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "left" | "mouseleft" | "button0" | "0" => Some(MouseButton::Left),
+        "right" | "mouseright" | "button1" | "1" => Some(MouseButton::Right),
+        "middle" | "mousemiddle" | "button2" | "2" => Some(MouseButton::Middle),
+        "back" | "button3" | "3" => Some(MouseButton::Back),
+        "forward" | "button4" | "4" => Some(MouseButton::Forward),
+        other => other
+            .strip_prefix("other")
+            .and_then(|value| value.parse::<u16>().ok())
+            .map(MouseButton::Other),
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Data types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -169,14 +184,25 @@ pub fn parse_key_code(s: &str) -> Option<KeyCode> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InputFrame {
     /// Absolute frame index at which this record is applied.
+    #[serde(default)]
     pub frame: u32,
     /// Key codes (as strings) to press on this frame.
+    #[serde(default)]
     pub keys_down: Vec<String>,
     /// Key codes (as strings) to release on this frame.
+    #[serde(default)]
     pub keys_up: Vec<String>,
+    /// Mouse buttons (as strings) to press on this frame.
+    #[serde(default)]
+    pub mouse_down: Vec<String>,
+    /// Mouse buttons (as strings) to release on this frame.
+    #[serde(default)]
+    pub mouse_up: Vec<String>,
     /// Mouse X delta to inject on this frame.
+    #[serde(default)]
     pub mouse_dx: f32,
     /// Mouse Y delta to inject on this frame.
+    #[serde(default)]
     pub mouse_dy: f32,
 }
 
@@ -194,18 +220,25 @@ pub struct InputReplay {
 impl InputReplay {
     /// Load a replay from a RON file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path.as_ref())
-            .map_err(|e| format!("Failed to read replay file '{}': {e}", path.as_ref().display()))?;
-        ron::from_str::<Self>(&content)
-            .map_err(|e| format!("Failed to parse replay RON: {e}"))
+        let content = std::fs::read_to_string(path.as_ref()).map_err(|e| {
+            format!(
+                "Failed to read replay file '{}': {e}",
+                path.as_ref().display()
+            )
+        })?;
+        ron::from_str::<Self>(&content).map_err(|e| format!("Failed to parse replay RON: {e}"))
     }
 
     /// Save this replay to a RON file (pretty-printed).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), String> {
         let content = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| format!("Failed to serialise replay: {e}"))?;
-        std::fs::write(path.as_ref(), content)
-            .map_err(|e| format!("Failed to write replay file '{}': {e}", path.as_ref().display()))
+        std::fs::write(path.as_ref(), content).map_err(|e| {
+            format!(
+                "Failed to write replay file '{}': {e}",
+                path.as_ref().display()
+            )
+        })
     }
 
     /// Builder: hold a single key for `hold_frames` frames with no mouse input.
@@ -272,6 +305,16 @@ pub fn apply_input_replay_system(queue: &mut InputReplayQueue, state: &mut Input
                 state.process_event(&RawInputEvent::KeyReleased(key));
             }
         }
+        for button_name in &input_frame.mouse_down {
+            if let Some(button) = parse_mouse_button(button_name) {
+                state.process_event(&RawInputEvent::MousePressed(button));
+            }
+        }
+        for button_name in &input_frame.mouse_up {
+            if let Some(button) = parse_mouse_button(button_name) {
+                state.process_event(&RawInputEvent::MouseReleased(button));
+            }
+        }
         if input_frame.mouse_dx != 0.0 || input_frame.mouse_dy != 0.0 {
             state.process_event(&RawInputEvent::MouseDelta {
                 dx: input_frame.mouse_dx as f64,
@@ -313,26 +356,38 @@ mod tests {
 
         // Frame 0 → key pressed
         apply_input_replay_system(&mut queue, &mut state);
-        assert!(state.key_just_pressed(KeyCode::W), "W should be just-pressed on frame 0");
+        assert!(
+            state.key_just_pressed(KeyCode::W),
+            "W should be just-pressed on frame 0"
+        );
         assert_eq!(queue.current_frame, 1);
 
         // Frame 1 → still held, no new events
         state.begin_frame();
         apply_input_replay_system(&mut queue, &mut state);
-        assert!(state.key_pressed(KeyCode::W), "W should remain pressed on frame 1");
+        assert!(
+            state.key_pressed(KeyCode::W),
+            "W should remain pressed on frame 1"
+        );
         assert!(!state.key_just_pressed(KeyCode::W));
         assert_eq!(queue.current_frame, 2);
 
         // Frame 2 → still held
         state.begin_frame();
         apply_input_replay_system(&mut queue, &mut state);
-        assert!(state.key_pressed(KeyCode::W), "W should remain pressed on frame 2");
+        assert!(
+            state.key_pressed(KeyCode::W),
+            "W should remain pressed on frame 2"
+        );
         assert_eq!(queue.current_frame, 3);
 
         // Frame 3 → key released
         state.begin_frame();
         apply_input_replay_system(&mut queue, &mut state);
-        assert!(state.key_just_released(KeyCode::W), "W should be just-released on frame 3");
+        assert!(
+            state.key_just_released(KeyCode::W),
+            "W should be just-released on frame 3"
+        );
         assert_eq!(queue.current_frame, 4);
     }
 
@@ -351,6 +406,41 @@ mod tests {
     }
 
     #[test]
+    fn parse_mouse_button_accepts_common_names() {
+        assert_eq!(parse_mouse_button("Left"), Some(MouseButton::Left));
+        assert_eq!(parse_mouse_button("button1"), Some(MouseButton::Right));
+        assert_eq!(parse_mouse_button("Other8"), Some(MouseButton::Other(8)));
+    }
+
+    #[test]
+    fn apply_system_dispatches_mouse_buttons() {
+        let replay = InputReplay {
+            frames: vec![
+                InputFrame {
+                    frame: 0,
+                    mouse_down: vec!["Left".to_string()],
+                    ..Default::default()
+                },
+                InputFrame {
+                    frame: 1,
+                    mouse_up: vec!["Left".to_string()],
+                    ..Default::default()
+                },
+            ],
+        };
+        let mut queue = InputReplayQueue {
+            replay,
+            current_frame: 0,
+        };
+        let mut state = InputState::new();
+        apply_input_replay_system(&mut queue, &mut state);
+        assert!(state.mouse_just_pressed(MouseButton::Left));
+        state.begin_frame();
+        apply_input_replay_system(&mut queue, &mut state);
+        assert!(state.mouse_just_released(MouseButton::Left));
+    }
+
+    #[test]
     fn ron_round_trip() {
         let original = InputReplay {
             frames: vec![
@@ -360,6 +450,7 @@ mod tests {
                     keys_up: vec![],
                     mouse_dx: 0.0,
                     mouse_dy: 0.0,
+                    ..Default::default()
                 },
                 InputFrame {
                     frame: 30,
@@ -367,6 +458,7 @@ mod tests {
                     keys_up: vec!["W".to_string()],
                     mouse_dx: 1.5,
                     mouse_dy: -0.5,
+                    ..Default::default()
                 },
             ],
         };
@@ -434,9 +526,13 @@ mod tests {
                 keys_up: vec![],
                 mouse_dx: 10.0,
                 mouse_dy: -5.0,
+                ..Default::default()
             }],
         };
-        let mut queue = InputReplayQueue { replay, current_frame: 0 };
+        let mut queue = InputReplayQueue {
+            replay,
+            current_frame: 0,
+        };
         let mut state = InputState::new();
         apply_input_replay_system(&mut queue, &mut state);
         let (dx, dy) = state.mouse_delta();

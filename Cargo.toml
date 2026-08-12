@@ -29,12 +29,17 @@ members = [
     "crates/forge-mcp",
     "crates/forge-cli",
     "crates/forge-demo",
+    "games/forge_bladeguard",
+    "games/forge_voxel_knight",
     "examples/rts_demo",
+    "examples/voxel_planet_rts",
     "examples/tps_demo",
     "forge-editor-bin",
     "forge-mcp-stdio",
     "crates/forge-observe",
     "examples/fps_arena",
+    "examples/aoe_phase1",
+    "crates/forge-character",
 ]
 resolver = "2"
 exclude = ["examples/hello_cube"]
@@ -76,7 +81,8 @@ forge-ui = { path = "crates/forge-ui" }
 forge-editor = { path = "crates/forge-editor" }
 forge-mcp = { path = "crates/forge-mcp" }
 forge-cli = { path = "crates/forge-cli" }
-forge-observe = { path = "crates/forge-observe" }
+forge-observe    = { path = "crates/forge-observe" }
+forge-character  = { path = "crates/forge-character" }
 
 # Rendering
 wgpu = "27"

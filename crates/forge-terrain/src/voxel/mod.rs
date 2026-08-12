@@ -6,6 +6,7 @@ pub mod lod;
 pub mod meshing_blocky;
 pub mod meshing_marching_cubes;
 pub mod physics;
+pub mod runtime;
 pub mod settings;
 pub mod tree;
 pub mod world;
@@ -16,6 +17,11 @@ pub use distance_field::{
 };
 pub use physics::{
     VoxelPhysicsConfig, VoxelPhysicsProperties, VoxelPhysicsState, default_physics_for,
+};
+pub use runtime::{
+    ChunkGenSnapshot, VoxelEditRequest, VoxelEditResult, VoxelRaycastHit, VoxelRuntimeState,
+    VoxelSaveData, apply_voxel_edit, apply_voxel_edit_to_world, generate_chunk_from_snapshot,
+    load_seed_and_edits, raycast_voxels, save_seed_and_edits,
 };
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +46,7 @@ impl VoxelMaterialId {
     pub const BUSH_LEAVES: Self = Self(13);
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, Debug)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Voxel {
     pub material: VoxelMaterialId,
     pub density: f32,

@@ -1,11 +1,16 @@
 //! Forge Engine audio — Kira integration.
 //!
-//! Provides an `AudioManager` resource for playing sounds, a `SoundHandle`
-//! for controlling playback, and an `AudioPlugin` for the app builder.
+//! Provides `AudioPlayer` playback helpers, named sound-event resources, and
+//! an `AudioPlugin` for the app builder.
 
 pub mod playback;
+pub mod sound_events;
 
 pub use playback::{AudioError, AudioPlayer, AudioSource, HandleId, audio_system};
+pub use sound_events::{
+    ActiveSoundLoops, ProceduralEnvelope, ProceduralSound, ProceduralWaveform, SoundDefinition,
+    SoundEvent, SoundEventAction, SoundEventQueue, SoundLibrary, sound_event_system,
+};
 
 use forge_app::{App, Plugin};
 use kira::AudioManager as KiraManager;
@@ -18,9 +23,10 @@ pub use kira;
 
 // ── Resource ────────────────────────────────────────────────────────────────
 
-/// Wraps Kira's AudioManager as an ECS resource.
+/// Wraps Kira's AudioManager for use by [`AudioPlayer`].
 ///
-/// Insert via `AudioPlugin` or `App::insert_resource(AudioManager::new())`.
+/// Create with [`AudioManager::try_new`] and pass to [`AudioPlayer::new`] when
+/// constructing a player manually.
 pub struct AudioManager {
     inner: KiraManager<DefaultBackend>,
 }
@@ -49,14 +55,27 @@ impl AudioManager {
 
 // ── Plugin ───────────────────────────────────────────────────────────────────
 
-/// Plugin that inserts an `AudioManager` resource if audio is available.
+/// Plugin that registers audio systems and inserts an `AudioPlayer` if audio is available.
 pub struct AudioPlugin;
 
 impl Plugin for AudioPlugin {
     fn build(&self, app: &mut App) {
-        if let Some(mgr) = AudioManager::try_new() {
-            app.insert_resource(mgr);
+        if !app.world().has_resource::<SoundLibrary>() {
+            app.insert_resource(SoundLibrary::default());
         }
+        if !app.world().has_resource::<SoundEventQueue>() {
+            app.insert_resource(SoundEventQueue::default());
+        }
+        if !app.world().has_resource::<ActiveSoundLoops>() {
+            app.insert_resource(ActiveSoundLoops::default());
+        }
+
+        if let Some(mgr) = AudioManager::try_new() {
+            app.insert_resource(AudioPlayer::new(mgr));
+        }
+
+        app.add_system(audio_system);
+        app.add_system(sound_event_system);
     }
 }
 

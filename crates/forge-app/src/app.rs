@@ -42,6 +42,12 @@ impl App {
         world.insert_resource(AppStepRequest::default());
         // Insert the observation snapshot resource so AI agents can query game state.
         init_observation(&mut world);
+        // Install the general engine-wide observability layer by default: a
+        // component-state registry (Transform pre-registered), per-tick
+        // WorldObservation + diff snapshots, a visual-manifest registry, and the
+        // structured EventBuffer. Every game gets full headless observability for
+        // free; crates/games register their own components & manifests on top.
+        forge_observe::ForgeObservePlugin.build(&mut world);
 
         let mut schedule = Schedule::new();
         // Register the observation producer in POST_UPDATE so it runs after physics and gameplay.
@@ -49,6 +55,8 @@ impl App {
             forge_ecs::stage_label::POST_UPDATE,
             observation_update_system,
         );
+        // General world-observation producer, also in POST_UPDATE.
+        forge_observe::add_forge_observe_systems(&mut schedule);
 
         Self {
             world,

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-/// Typed gameplay events emitted by systems and consumed by AI agents
-/// via the MCP `forge_get_events(since_tick)` tool. Distinct from `tracing`
-/// log lines — these are structured and queryable.
+/// Typed gameplay events emitted by systems and consumed by AI agents via the
+/// CLI observability dump (`observe_dump` → `--observe`) and `EventBuffer::since_tick`.
+/// Distinct from `tracing` log lines — these are structured and queryable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GameplayEvent {
     Collision { tick: u64, a: u32, b: u32 },
@@ -15,6 +15,14 @@ pub enum GameplayEvent {
     Lose      { tick: u64 },
     SceneLoad { tick: u64, path: String },
     AssetReload { tick: u64, path: String },
+    /// Open-ended, structured event for game-specific telemetry the fixed
+    /// variants don't cover (e.g. combat hits with angle/impact, voxel edits,
+    /// orders). `kind` is a stable string discriminator; `data` is arbitrary JSON.
+    Detail {
+        tick: u64,
+        kind: String,
+        data: serde_json::Value,
+    },
 }
 
 impl GameplayEvent {
@@ -24,8 +32,27 @@ impl GameplayEvent {
             | Self::Death { tick, .. } | Self::Spawn { tick, .. }
             | Self::Despawn { tick, .. } | Self::Score { tick, .. }
             | Self::Win { tick } | Self::Lose { tick }
-            | Self::SceneLoad { tick, .. } | Self::AssetReload { tick, .. } => *tick,
+            | Self::SceneLoad { tick, .. } | Self::AssetReload { tick, .. }
+            | Self::Detail { tick, .. } => *tick,
         }
+    }
+}
+
+/// Emit a structured [`GameplayEvent::Detail`] into the world's [`EventBuffer`],
+/// stamping the current `SimulationTick`. No-op if no `EventBuffer` resource
+/// exists. This is the ergonomic entry point for gameplay systems producing
+/// agent-readable telemetry.
+pub fn emit(world: &mut forge_ecs::World, kind: &str, data: serde_json::Value) {
+    let tick = world
+        .resource::<forge_core::SimulationTick>()
+        .map(|t| t.0)
+        .unwrap_or(0);
+    if let Some(buf) = world.resource_mut::<EventBuffer>() {
+        buf.push(GameplayEvent::Detail {
+            tick,
+            kind: kind.to_string(),
+            data,
+        });
     }
 }
 

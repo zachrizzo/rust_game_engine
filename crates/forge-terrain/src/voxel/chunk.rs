@@ -1,8 +1,10 @@
 use super::Voxel;
+use serde::{Deserialize, Serialize};
 
 /// Legacy/default chunk resolution used by older call sites.
 pub const CHUNK_SIZE: usize = 16;
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoxelChunk {
     pub position: glam::IVec3,
     pub voxels: Vec<Voxel>,

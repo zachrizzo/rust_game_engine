@@ -1,16 +1,16 @@
 use std::collections::HashMap;
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use super::chunk::{ChunkMesh, VoxelChunk};
 use super::config::{MeshingMode, VoxelWorldConfig};
-use super::generation::{
-    chunk_world_origin, generate_chunk_with_resolution, replay_fill_region_edit,
-    replay_sculpt_sphere_edit, replay_set_voxel_edit,
-};
+use super::generation::generate_chunk_with_resolution;
+use super::runtime::apply_edit_log_to_chunk;
 use super::settings::{VoxelEditOp, VoxelWorldSettings};
 use super::{Voxel, VoxelMaterial, default_materials, world_to_chunk_local};
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoxelWorld {
     pub chunks: HashMap<glam::IVec3, VoxelChunk>,
     pub config: VoxelWorldConfig,
@@ -114,97 +114,12 @@ impl VoxelWorld {
         self.apply_edits(&settings.edits);
     }
 
-    fn material_id_by_name(&self, name: &str) -> super::VoxelMaterialId {
-        self.materials
-            .iter()
-            .find(|material| material.name.eq_ignore_ascii_case(name))
-            .map(|material| material.id)
-            .unwrap_or_else(|| match name.to_ascii_lowercase().as_str() {
-                "air" => super::VoxelMaterialId::AIR,
-                "stone" => super::VoxelMaterialId::STONE,
-                "dirt" => super::VoxelMaterialId::DIRT,
-                "grass" => super::VoxelMaterialId::GRASS,
-                "sand" => super::VoxelMaterialId::SAND,
-                "water" => super::VoxelMaterialId::WATER,
-                "iron ore" | "iron_ore" => super::VoxelMaterialId::IRON_ORE,
-                "gold ore" | "gold_ore" => super::VoxelMaterialId::GOLD_ORE,
-                "diamond" => super::VoxelMaterialId::DIAMOND,
-                "wood" => super::VoxelMaterialId::WOOD,
-                "leaves" => super::VoxelMaterialId::LEAVES,
-                "lava" => super::VoxelMaterialId::LAVA,
-                _ => super::VoxelMaterialId::STONE,
-            })
-    }
-
-    /// Iterate over all loaded chunks, passing each chunk and its world-space
-    /// origin to `f` along with the current resolution and voxel scale.
-    fn for_each_chunk_mut(&mut self, mut f: impl FnMut(&mut VoxelChunk, glam::Vec3, usize, f32)) {
-        let chunk_resolution = self.config.chunk_resolution();
-        let voxel_scale = self.config.effective_voxel_scale();
-        for (chunk_pos, chunk) in &mut self.chunks {
-            let origin = chunk_world_origin(*chunk_pos);
-            f(chunk, origin, chunk_resolution, voxel_scale);
-        }
-    }
-
     fn apply_edits(&mut self, edits: &[VoxelEditOp]) {
-        for edit in edits {
-            match edit {
-                VoxelEditOp::SetVoxel {
-                    pos,
-                    material,
-                    density,
-                } => {
-                    let material_id = self.material_id_by_name(material);
-                    let density = *density;
-                    let pos = *pos;
-                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
-                        replay_set_voxel_edit(chunk, origin, res, vs, pos, material_id, density);
-                    });
-                }
-                VoxelEditOp::FillRegion {
-                    min,
-                    max,
-                    material,
-                    density,
-                } => {
-                    let material_id = self.material_id_by_name(material);
-                    let (min, max, density) = (*min, *max, *density);
-                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
-                        replay_fill_region_edit(
-                            chunk,
-                            origin,
-                            res,
-                            vs,
-                            min,
-                            max,
-                            material_id,
-                            density,
-                        );
-                    });
-                }
-                VoxelEditOp::SculptSphere {
-                    center,
-                    radius,
-                    material,
-                    density,
-                } => {
-                    let material_id = self.material_id_by_name(material);
-                    let (center, radius, density) = (*center, *radius, *density);
-                    self.for_each_chunk_mut(|chunk, origin, res, vs| {
-                        replay_sculpt_sphere_edit(
-                            chunk,
-                            origin,
-                            res,
-                            vs,
-                            center,
-                            radius,
-                            material_id,
-                            density,
-                        );
-                    });
-                }
-            }
+        // One shared per-chunk replay path (also used when streaming chunks in
+        // at runtime) so full rebuilds and streamed chunks can never interpret
+        // the edit log differently.
+        for (chunk_pos, chunk) in &mut self.chunks {
+            apply_edit_log_to_chunk(chunk, *chunk_pos, &self.config, &self.materials, edits);
         }
     }
 

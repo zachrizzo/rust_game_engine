@@ -1,0 +1,67 @@
+{
+  "title": "Forge Voxel Knight",
+  "subtitle": "Procedural voxel knight survival",
+  "seed": 424242,
+  "world_radius": 2,
+  "voxel_size": 0.25,
+  "terrain": {
+    "height_amplitude": 0,
+    "tree_density": 0.02,
+    "cave_threshold": 1.1
+  },
+  "player": {
+    "spawn": [0.5, 16.0, 0.5],
+    "health": 120.0,
+    "stamina": 100.0,
+    "speed": 8.0
+  },
+  "materials": {
+    "vk_air": { "color": [0.0, 0.0, 0.0, 0.0], "roughness": 1.0 },
+    "vk_stone": { "color": [0.42, 0.46, 0.48, 1.0], "roughness": 0.82 },
+    "vk_dirt": { "color": [0.34, 0.21, 0.12, 1.0], "roughness": 0.92 },
+    "vk_grass": { "color": [0.14, 0.58, 0.22, 1.0], "roughness": 0.78 },
+    "vk_sand": { "color": [0.76, 0.68, 0.45, 1.0], "roughness": 0.86 },
+    "vk_water": { "color": [0.12, 0.35, 0.72, 0.72], "roughness": 0.18 },
+    "vk_iron_ore": { "color": [0.36, 0.42, 0.46, 1.0], "metallic": 0.25, "roughness": 0.42 },
+    "vk_gold_ore": { "color": [0.92, 0.68, 0.18, 1.0], "metallic": 0.35, "roughness": 0.35 },
+    "vk_diamond": { "color": [0.22, 0.92, 0.92, 1.0], "metallic": 0.10, "roughness": 0.22 },
+    "vk_wood": { "color": [0.42, 0.26, 0.12, 1.0], "roughness": 0.78 },
+    "vk_leaves": { "color": [0.08, 0.42, 0.16, 1.0], "roughness": 0.85 },
+    "vk_lava": { "color": [1.0, 0.25, 0.04, 1.0], "roughness": 0.2 },
+    "vk_player": { "color": [0.16, 0.32, 0.82, 1.0], "metallic": 0.08, "roughness": 0.52 },
+    "vk_ally": { "color": [0.08, 0.52, 0.74, 1.0], "metallic": 0.08, "roughness": 0.48 },
+    "vk_enemy": { "color": [0.78, 0.10, 0.08, 1.0], "metallic": 0.04, "roughness": 0.55 },
+    "vk_skin": { "color": [0.72, 0.54, 0.40, 1.0], "roughness": 0.70 },
+    "vk_sword": { "color": [0.80, 0.86, 0.88, 1.0], "metallic": 0.55, "roughness": 0.28 },
+    "vk_shield": { "color": [0.18, 0.20, 0.24, 1.0], "metallic": 0.24, "roughness": 0.42 },
+    "vk_bronze": { "color": [0.78, 0.58, 0.22, 1.0], "metallic": 0.55, "roughness": 0.34 },
+    "vk_red_crest": { "color": [0.74, 0.10, 0.08, 1.0], "roughness": 0.55 },
+    "vk_tunic_cream": { "color": [0.86, 0.80, 0.62, 1.0], "roughness": 0.80 },
+    "vk_leather": { "color": [0.40, 0.26, 0.14, 1.0], "roughness": 0.85 },
+    "vk_gladius": { "color": [0.82, 0.86, 0.88, 1.0], "metallic": 0.6, "roughness": 0.25 },
+    "vk_gold": { "color": [0.92, 0.74, 0.22, 1.0], "metallic": 0.5, "roughness": 0.3 },
+    "vk_roman_wall": { "color": [0.88, 0.83, 0.70, 1.0], "roughness": 0.85 },
+    "vk_roman_roof": { "color": [0.66, 0.20, 0.12, 1.0], "roughness": 0.70 },
+    "vk_steel": { "color": [0.62, 0.66, 0.72, 1.0], "metallic": 0.65, "roughness": 0.30 },
+    "vk_fur": { "color": [0.34, 0.24, 0.15, 1.0], "roughness": 0.95 },
+    "vk_fur_dark": { "color": [0.20, 0.14, 0.09, 1.0], "roughness": 0.96 },
+    "vk_bone": { "color": [0.86, 0.82, 0.68, 1.0], "roughness": 0.62 },
+    "vk_warpaint": { "color": [0.58, 0.10, 0.10, 1.0], "roughness": 0.6 },
+    "vk_axe": { "color": [0.52, 0.55, 0.58, 1.0], "metallic": 0.55, "roughness": 0.40 },
+    "vk_hair": { "color": [0.30, 0.18, 0.08, 1.0], "roughness": 0.85 },
+    "vk_eye": { "color": [0.10, 0.10, 0.12, 1.0], "roughness": 0.30 },
+    "vk_cloth_blue": { "color": [0.22, 0.34, 0.62, 1.0], "roughness": 0.80 },
+    "vk_slash": { "color": [0.86, 0.95, 1.0, 0.86], "roughness": 0.12 },
+    "vk_highlight": { "color": [1.0, 0.95, 0.18, 0.72], "roughness": 0.18 },
+    "vk_beacon": { "color": [0.22, 1.0, 0.62, 1.0], "roughness": 0.18 }
+  },
+  "allies": [
+    { "name": "Ari Shieldhand", "kind": "guardian", "position": [-3.0, 16.0, -2.0] },
+    { "name": "Mira Emberleaf", "kind": "scout", "position": [3.0, 16.0, -2.0] }
+  ],
+  "enemies": [
+    { "name": "Ash Raider", "kind": "raider", "position": [16.0, 16.0, 14.0] },
+    { "name": "Ash Duelist", "kind": "duelist", "position": [20.0, 16.0, 17.0] },
+    { "name": "Ember Brute", "kind": "brute", "position": [24.0, 16.0, 21.0] }
+  ]
+}

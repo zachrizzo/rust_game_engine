@@ -11,8 +11,12 @@ forge-render-backend = { workspace = true }
 forge-render-graph = { workspace = true }
 forge-shader = { workspace = true }
 forge-material = { workspace = true }
+forge-observe = { workspace = true }
 forge-postprocess = { workspace = true }
+forge-ui = { workspace = true }
 wgpu = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }

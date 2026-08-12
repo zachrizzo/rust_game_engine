@@ -8,6 +8,10 @@ path = "src/main.rs"
 [dependencies]
 forge-core = { workspace = true }
 forge-app = { workspace = true }
+forge-gameplay = { workspace = true }
+forge-math = { workspace = true }
+forge-navigation = { workspace = true }
+forge-observe = { workspace = true }
 forge-scene = { workspace = true }
 forge-renderer = { workspace = true }
 forge-window = { workspace = true }
@@ -19,3 +23,8 @@ clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+voxel_planet_rts = { path = "../../examples/voxel_planet_rts" }
+forge-bladeguard-game = { path = "../../games/forge_bladeguard" }
+forge-voxel-knight-game = { path = "../../games/forge_voxel_knight" }

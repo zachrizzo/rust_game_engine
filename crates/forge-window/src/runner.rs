@@ -6,10 +6,12 @@ use forge_input::state::RawInputEvent;
 use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
 use forge_ui::HudState;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes};
+use winit::window::{CursorGrabMode, Window, WindowAttributes};
 
 use crate::descriptor::WindowDescriptor;
 use crate::events::{WindowCloseRequested, WindowFocused, WindowResized};
@@ -69,6 +71,10 @@ impl forge_app::Runner for WinitRunner {
             window: None,
             hud: false,
             frame_counter: 0,
+            last_cursor_position: None,
+            last_cursor_visible: None,
+            use_cursor_delta_fallback: true,
+            raw_mouse_motion_seen: false,
         };
         event_loop.run_app(&mut handler).expect("Event loop failed");
         std::process::exit(0);
@@ -96,6 +102,10 @@ impl forge_app::Runner for WinitRunnerWithHud {
             window: None,
             hud: self.hud,
             frame_counter: 0,
+            last_cursor_position: None,
+            last_cursor_visible: None,
+            use_cursor_delta_fallback: true,
+            raw_mouse_motion_seen: false,
         };
         event_loop.run_app(&mut handler).expect("Event loop failed");
         std::process::exit(0);
@@ -110,6 +120,19 @@ struct WinitAppHandler {
     hud: bool,
     /// Frame counter used to gate the HUD log line.
     frame_counter: u32,
+    /// Last absolute cursor position. Used as a fallback for platforms/window
+    /// states where raw device mouse motion is unavailable.
+    last_cursor_position: Option<(f64, f64)>,
+    /// Last cursor mode applied to the OS window, so games can switch between
+    /// menu cursor and captured FPS look without hammering winit every frame.
+    last_cursor_visible: Option<bool>,
+    /// Disabled once raw device motion is observed, so we do not keep applying
+    /// both raw and cursor-derived deltas for the same mouse movement.
+    use_cursor_delta_fallback: bool,
+    /// True once any raw `DeviceEvent::MouseMotion` has arrived. On such
+    /// platforms the fallback must never be re-armed, or the same physical
+    /// motion would be applied twice (CursorMoved delta + raw delta).
+    raw_mouse_motion_seen: bool,
 }
 
 /// Render the current `HudState` to a one-line tracing message.
@@ -181,10 +204,16 @@ impl ApplicationHandler for WinitAppHandler {
                 .expect("Failed to create window"),
         );
 
-        window.set_cursor_visible(desc.cursor_visible);
+        apply_cursor_mode(&window, desc.cursor_visible);
+        self.last_cursor_visible = Some(desc.cursor_visible);
 
         let state = WindowState::new(Arc::clone(&window));
         self.app.world_mut().insert_resource(state);
+        // Publish the HiDPI scale so the renderer's HUD overlay can paint
+        // logical-pixel coordinates correctly on retina displays.
+        self.app
+            .world_mut()
+            .insert_resource(forge_ui::UiScale(window.scale_factor() as f32));
 
         // Register window events.
         self.app.world_mut().add_event::<WindowResized>();
@@ -227,12 +256,26 @@ impl ApplicationHandler for WinitAppHandler {
                 });
             }
             WindowEvent::Focused(focused) => {
+                // The cursor moves freely while we are unfocused; a delta
+                // computed against the pre-blur position would snap the camera.
+                self.last_cursor_position = None;
                 // Releasing all held buttons on focus-lost prevents the classic
                 // "hold W, alt-tab, release, return → W is still pressed" bug.
                 // OS key-up events only reach us while we have focus.
                 if !focused {
                     if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
                         input.release_all();
+                    }
+                } else {
+                    let desc = self
+                        .app
+                        .world()
+                        .resource::<WindowDescriptor>()
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(window) = &self.window {
+                        apply_cursor_mode(window, desc.cursor_visible);
+                        self.last_cursor_visible = Some(desc.cursor_visible);
                     }
                 }
                 self.app.world_mut().send_event(WindowFocused { focused });
@@ -241,6 +284,9 @@ impl ApplicationHandler for WinitAppHandler {
                 if let Some(state) = self.app.world_mut().resource_mut::<WindowState>() {
                     state.update_scale_factor(scale_factor);
                 }
+                self.app
+                    .world_mut()
+                    .insert_resource(forge_ui::UiScale(scale_factor as f32));
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
@@ -270,7 +316,17 @@ impl ApplicationHandler for WinitAppHandler {
                         x: position.x,
                         y: position.y,
                     });
+                    if self.use_cursor_delta_fallback
+                        && let Some((last_x, last_y)) = self.last_cursor_position
+                    {
+                        let dx = position.x - last_x;
+                        let dy = position.y - last_y;
+                        if dx != 0.0 || dy != 0.0 {
+                            input.process_event(&RawInputEvent::MouseDelta { dx, dy });
+                        }
+                    }
                 }
+                self.last_cursor_position = Some((position.x, position.y));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
@@ -283,6 +339,25 @@ impl ApplicationHandler for WinitAppHandler {
             }
             WindowEvent::RedrawRequested => {
                 self.app.update();
+                if let Some(window) = &self.window {
+                    let cursor_visible = self
+                        .app
+                        .world()
+                        .resource::<WindowDescriptor>()
+                        .map(|desc| desc.cursor_visible)
+                        .unwrap_or(true);
+                    if self.last_cursor_visible != Some(cursor_visible) {
+                        apply_cursor_mode(window, cursor_visible);
+                        self.last_cursor_visible = Some(cursor_visible);
+                        // Re-arm the fallback only on platforms that have never
+                        // delivered raw motion; elsewhere it would double-apply
+                        // every move until the next raw event. Grabbing or
+                        // releasing the cursor can also warp it, so the stored
+                        // position is stale either way.
+                        self.use_cursor_delta_fallback = !self.raw_mouse_motion_seen;
+                        self.last_cursor_position = None;
+                    }
+                }
 
                 // ── HUD log-line mount ──────────────────────────────────
                 // Interim stand-in for a real egui-wgpu HUD: emit a compact
@@ -316,11 +391,48 @@ impl ApplicationHandler for WinitAppHandler {
         }
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && let Some(input) = self.app.world_mut().resource_mut::<InputState>()
+        {
+            self.raw_mouse_motion_seen = true;
+            self.use_cursor_delta_fallback = false;
+            input.process_event(&RawInputEvent::MouseDelta {
+                dx: delta.0,
+                dy: delta.1,
+            });
+        }
+    }
+
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         // Request a redraw to drive continuous rendering.
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+fn apply_cursor_mode(window: &Window, cursor_visible: bool) {
+    window.set_cursor_visible(cursor_visible);
+    if cursor_visible {
+        if let Err(error) = window.set_cursor_grab(CursorGrabMode::None) {
+            tracing::debug!(?error, "failed to release cursor grab");
+        }
+        return;
+    }
+
+    if window.set_cursor_grab(CursorGrabMode::Locked).is_err()
+        && let Err(error) = window.set_cursor_grab(CursorGrabMode::Confined)
+    {
+        tracing::warn!(
+            ?error,
+            "failed to grab cursor for hidden-cursor game window"
+        );
     }
 }
 

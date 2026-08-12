@@ -28,7 +28,9 @@ struct SsrParams {
 @group(0) @binding(5) var linear_sampler: sampler;
 
 fn reconstruct_view_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
-    let ndc = vec4(uv * 2.0 - 1.0, depth, 1.0);
+    // NDC y is up while texture v is down, so uv -> ndc must flip Y
+    // (the inverse of project_to_screen below).
+    let ndc = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let view = params.inv_proj * ndc;
     return view.xyz / view.w;
 }
@@ -53,7 +55,7 @@ fn ssr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Read normal and roughness
     let nr = textureLoad(normal_roughness_tex, texel, 0);
-    let normal = nr.xyz;
+    let normal = normalize(nr.xyz * 2.0 - 1.0);
     let roughness = nr.w;
 
     // Skip rough surfaces
@@ -102,7 +104,10 @@ fn ssr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let ray_view = reconstruct_view_pos(ray_pos.xy / params.resolution, ray_pos.z);
 
-        if ray_view.z > sample_view.z && ray_view.z - sample_view.z < params.thickness {
+        // View space is right-handed (visible z negative, farther = more
+        // negative): the ray has passed behind the surface when its z is
+        // *smaller* than the depth-buffer sample's.
+        if ray_view.z < sample_view.z && sample_view.z - ray_view.z < params.thickness {
             hit = true;
             hit_uv = ray_pos.xy / params.resolution;
             break;

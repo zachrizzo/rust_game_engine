@@ -1,8 +1,25 @@
 //! Physics plugin for Forge Engine.
 
 use forge_ecs::World;
+use forge_observe::ObserveRegistry;
 
 use crate::physics_world::PhysicsWorld;
+
+/// Register all physics `Component + Serialize` types into an [`ObserveRegistry`].
+///
+/// Called automatically by [`PhysicsPlugin::build`] when an `ObserveRegistry`
+/// resource is present.  Extracted as a free function so tests can exercise the
+/// registration list without a full physics world.
+pub fn register_physics_observers(reg: &mut ObserveRegistry) {
+    reg.register::<crate::components::RigidBody>("RigidBody");
+    reg.register::<crate::components::Collider>("Collider");
+    reg.register::<crate::components::Velocity>("Velocity");
+    reg.register::<crate::components::ExternalForce>("ExternalForce");
+    reg.register::<crate::components::ExternalImpulse>("ExternalImpulse");
+    reg.register::<crate::character_controller::CharacterController>("CharacterController");
+    reg.register::<crate::spawn_point::SpawnPoint>("SpawnPoint");
+    reg.register::<crate::player::Player>("Player");
+}
 
 /// Plugin that initializes physics resources and registers physics systems.
 pub struct PhysicsPlugin;
@@ -12,6 +29,13 @@ impl PhysicsPlugin {
     pub fn build(&self, world: &mut World) {
         if !world.has_resource::<PhysicsWorld>() {
             world.insert_resource(PhysicsWorld::with_default_gravity());
+        }
+
+        // Register physics components into ObserveRegistry so every game that
+        // uses PhysicsPlugin gets RigidBody/Collider/Velocity etc. tracked
+        // automatically without any per-game registration boilerplate.
+        if let Some(reg) = world.resource_mut::<ObserveRegistry>() {
+            register_physics_observers(reg);
         }
     }
 

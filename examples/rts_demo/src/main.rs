@@ -24,8 +24,8 @@ use forge_ecs::{QueryState, World, stage_label};
 use forge_gameplay::{
     CommandQueue, SelectionSet,
     controllers::rts::{
-        RtsCameraController, RtsDragSelect, RtsSelectionGroups, RtsUnit,
-        rts_camera_system, rts_command_system, rts_pathfind_system, rts_selection_system,
+        RtsCameraController, RtsDragSelect, RtsSelectionGroups, RtsUnit, rts_camera_system,
+        rts_command_system, rts_pathfind_system, rts_selection_system,
     },
     selection::Selectable,
 };
@@ -34,8 +34,7 @@ use forge_math::Transform;
 use forge_navigation::{NavAgent, WalkGrid};
 use forge_renderer::{
     AmbientLight, Camera, DirectionalLight, GameCameraMode, GameCameraState, MeshRenderer,
-    Projection, RenderPlugin, game_camera_system,
-    game_camera::TopDownParams,
+    Projection, RenderPlugin, game_camera::TopDownParams, game_camera_system,
 };
 use forge_window::{WindowDescriptor, WindowMode, WinitRunner};
 use glam::{Quat, Vec3};
@@ -134,22 +133,23 @@ fn input_update_system(world: &mut World) {
 /// renderer knows where to position the top-down camera.
 fn sync_rts_camera_state(world: &mut World) {
     // Read the first RtsCameraController we find.
-    let cam_data: Option<(Vec3, f32, f32)> = {
+    let cam_data: Option<(Vec3, f32, f32, f32)> = {
         let mut q = QueryState::<&RtsCameraController>::new(world);
         let mut result = None;
         q.for_each(world, |ctrl| {
-            result = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw));
+            result = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw, ctrl.pitch));
         });
         result
     };
 
-    if let Some((pivot, altitude, yaw)) = cam_data {
+    if let Some((pivot, altitude, yaw, pitch)) = cam_data {
         if let Some(state) = world.resource_mut::<GameCameraState>() {
             state.active = true;
             state.mode = GameCameraMode::TopDown;
             state.top_down.pivot = pivot;
             state.top_down.height = altitude;
             state.top_down.yaw = yaw;
+            state.top_down.pitch = pitch;
         }
     }
 }
@@ -219,8 +219,11 @@ fn setup_world(world: &mut World) {
         pivot: Vec3::new(25.0, 0.0, 25.0),
         altitude: 40.0,
         yaw: 0.0,
+        pitch: -std::f32::consts::FRAC_PI_4,
         pan_speed: 20.0,
         zoom_speed: 4.0,
+        target_altitude: None,
+        zoom_smoothing: 14.0,
         zoom_min: 5.0,
         zoom_max: 120.0,
         rotate_speed: 1.5,

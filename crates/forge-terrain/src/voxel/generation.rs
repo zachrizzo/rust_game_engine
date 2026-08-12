@@ -78,21 +78,6 @@ fn world_to_local_index(
     }
 }
 
-/// Convert a 3D world-space point to local voxel indices for all three axes.
-/// Returns `None` if any axis falls outside the chunk bounds.
-#[inline]
-fn world_to_local_3d(
-    world: glam::Vec3,
-    origin: glam::Vec3,
-    voxel_scale: f32,
-    resolution: usize,
-) -> Option<(usize, usize, usize)> {
-    let lx = world_to_local_index(world.x, origin.x, voxel_scale, resolution)?;
-    let ly = world_to_local_index(world.y, origin.y, voxel_scale, resolution)?;
-    let lz = world_to_local_index(world.z, origin.z, voxel_scale, resolution)?;
-    Some((lx, ly, lz))
-}
-
 /// Convert a world-space coordinate to a local voxel index, clamped to
 /// `[0, resolution - 1]`. Used by tree stamping and similar systems that
 /// need to intersect an AABB with the chunk grid.
@@ -519,7 +504,24 @@ pub fn generate_chunk_with_resolution(
     chunk
 }
 
-/// Replay helper for a single voxel edit in world-space coordinates.
+fn chunk_base_voxel_coord(chunk_origin_world: glam::Vec3, resolution: usize) -> glam::IVec3 {
+    glam::IVec3::new(
+        (chunk_origin_world.x / DEFAULT_CHUNK_WORLD_SPAN).round() as i32 * resolution as i32,
+        (chunk_origin_world.y / DEFAULT_CHUNK_WORLD_SPAN).round() as i32 * resolution as i32,
+        (chunk_origin_world.z / DEFAULT_CHUNK_WORLD_SPAN).round() as i32 * resolution as i32,
+    )
+}
+
+fn voxel_to_local_index(coord: i32, base: i32, resolution: usize) -> Option<usize> {
+    let local = coord - base;
+    if local >= 0 && (local as usize) < resolution {
+        Some(local as usize)
+    } else {
+        None
+    }
+}
+
+/// Replay helper for a single voxel edit in world voxel-grid coordinates.
 pub fn replay_set_voxel_edit(
     chunk: &mut VoxelChunk,
     chunk_origin_world: glam::Vec3,
@@ -529,12 +531,15 @@ pub fn replay_set_voxel_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let (resolution, voxel_scale) =
-        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
-    let world_pos = glam::Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
-    let Some((lx, ly, lz)) =
-        world_to_local_3d(world_pos, chunk_origin_world, voxel_scale, resolution)
-    else {
+    let (resolution, _) = ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let base = chunk_base_voxel_coord(chunk_origin_world, resolution);
+    let Some(lx) = voxel_to_local_index(pos[0], base.x, resolution) else {
+        return;
+    };
+    let Some(ly) = voxel_to_local_index(pos[1], base.y, resolution) else {
+        return;
+    };
+    let Some(lz) = voxel_to_local_index(pos[2], base.z, resolution) else {
         return;
     };
 
@@ -549,7 +554,7 @@ pub fn replay_set_voxel_edit(
     );
 }
 
-/// Replay helper for a fill-region edit in world-space coordinates.
+/// Replay helper for a fill-region edit in world voxel-grid coordinates.
 pub fn replay_fill_region_edit(
     chunk: &mut VoxelChunk,
     chunk_origin_world: glam::Vec3,
@@ -560,28 +565,28 @@ pub fn replay_fill_region_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let (resolution, voxel_scale) =
-        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let (resolution, _) = ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
     let density = clamp01(density);
-    let min_x = min[0].min(max[0]) as f32;
-    let min_y = min[1].min(max[1]) as f32;
-    let min_z = min[2].min(max[2]) as f32;
-    let max_x = min[0].max(max[0]) as f32;
-    let max_y = min[1].max(max[1]) as f32;
-    let max_z = min[2].max(max[2]) as f32;
+    let base = chunk_base_voxel_coord(chunk_origin_world, resolution);
+    let min_x = min[0].min(max[0]);
+    let min_y = min[1].min(max[1]);
+    let min_z = min[2].min(max[2]);
+    let max_x = min[0].max(max[0]);
+    let max_y = min[1].max(max[1]);
+    let max_z = min[2].max(max[2]);
 
     for lx in 0..resolution {
-        let world_x = local_to_world(chunk_origin_world.x, lx, voxel_scale);
+        let world_x = base.x + lx as i32;
         if world_x < min_x || world_x > max_x {
             continue;
         }
         for ly in 0..resolution {
-            let world_y = local_to_world(chunk_origin_world.y, ly, voxel_scale);
+            let world_y = base.y + ly as i32;
             if world_y < min_y || world_y > max_y {
                 continue;
             }
             for lz in 0..resolution {
-                let world_z = local_to_world(chunk_origin_world.z, lz, voxel_scale);
+                let world_z = base.z + lz as i32;
                 if world_z < min_z || world_z > max_z {
                     continue;
                 }
@@ -591,7 +596,7 @@ pub fn replay_fill_region_edit(
     }
 }
 
-/// Replay helper for a sculpt-sphere edit in world-space coordinates.
+/// Replay helper for a sculpt-sphere edit in world voxel-grid coordinates.
 pub fn replay_sculpt_sphere_edit(
     chunk: &mut VoxelChunk,
     chunk_origin_world: glam::Vec3,
@@ -602,18 +607,18 @@ pub fn replay_sculpt_sphere_edit(
     material: VoxelMaterialId,
     density: f32,
 ) {
-    let (resolution, voxel_scale) =
-        ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let (resolution, _) = ChunkParams::new(chunk_resolution, effective_voxel_scale).into_parts();
+    let base = chunk_base_voxel_coord(chunk_origin_world, resolution);
     let radius = radius.max(0.0);
     let radius_sq = radius * radius;
     let density = clamp01(density);
 
     for lx in 0..resolution {
-        let world_x = local_to_world(chunk_origin_world.x, lx, voxel_scale);
+        let world_x = (base.x + lx as i32) as f32;
         for ly in 0..resolution {
-            let world_y = local_to_world(chunk_origin_world.y, ly, voxel_scale);
+            let world_y = (base.y + ly as i32) as f32;
             for lz in 0..resolution {
-                let world_z = local_to_world(chunk_origin_world.z, lz, voxel_scale);
+                let world_z = (base.z + lz as i32) as f32;
                 let dx = world_x - center[0];
                 let dy = world_y - center[1];
                 let dz = world_z - center[2];
@@ -784,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn test_replay_set_voxel_edit_sets_world_position() {
+    fn test_replay_set_voxel_edit_sets_voxel_grid_position() {
         let mut chunk = VoxelChunk::new(glam::IVec3::ZERO);
         replay_set_voxel_edit(
             &mut chunk,
@@ -798,6 +803,41 @@ mod tests {
         let v = chunk.get_voxel(2, 3, 4);
         assert_eq!(v.material, VoxelMaterialId::DIRT);
         assert!((v.density - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_replay_set_voxel_edit_uses_voxel_grid_at_non_unit_scale() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 64);
+        replay_set_voxel_edit(
+            &mut chunk,
+            chunk_world_origin(glam::IVec3::ZERO),
+            64,
+            0.25,
+            [2, 0, 0],
+            VoxelMaterialId::DIRT,
+            1.0,
+        );
+
+        assert_eq!(chunk.get_voxel(2, 0, 0).material, VoxelMaterialId::DIRT);
+        assert!(chunk.get_voxel(8, 0, 0).is_air());
+    }
+
+    #[test]
+    fn test_replay_fill_region_uses_voxel_grid_at_non_unit_scale() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 2);
+        replay_fill_region_edit(
+            &mut chunk,
+            chunk_world_origin(glam::IVec3::ZERO),
+            2,
+            8.0,
+            [1, 0, 0],
+            [1, 0, 0],
+            VoxelMaterialId::DIRT,
+            1.0,
+        );
+
+        assert_eq!(chunk.get_voxel(1, 0, 0).material, VoxelMaterialId::DIRT);
+        assert!(chunk.get_voxel(0, 0, 0).is_air());
     }
 
     #[test]
@@ -826,5 +866,23 @@ mod tests {
             }
         }
         assert!(found, "expected sculpt sphere to write at least one voxel");
+    }
+
+    #[test]
+    fn test_replay_sculpt_sphere_uses_voxel_grid_at_non_unit_scale() {
+        let mut chunk = VoxelChunk::with_resolution(glam::IVec3::ZERO, 2);
+        replay_sculpt_sphere_edit(
+            &mut chunk,
+            chunk_world_origin(glam::IVec3::ZERO),
+            2,
+            8.0,
+            [1.0, 0.0, 0.0],
+            0.1,
+            VoxelMaterialId::STONE,
+            1.0,
+        );
+
+        assert_eq!(chunk.get_voxel(1, 0, 0).material, VoxelMaterialId::STONE);
+        assert!(chunk.get_voxel(0, 0, 0).is_air());
     }
 }

@@ -8,6 +8,7 @@ struct FrameUniforms {
     ambient: vec4<f32>,
     light_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
 };
 
 struct ObjectUniforms {
@@ -128,8 +129,8 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
 
     // Fog: fade distant objects to sky horizon color
     let dist = length(frame.camera_pos.xyz - in.world_pos);
-    let fog_factor = 1.0 - exp(-dist * 0.005);
-    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    let fog_factor = 1.0 - exp(-dist * 0.0015);
+    let fog_color = vec3<f32>(0.32, 0.38, 0.48);
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
     // Motion vectors: difference in screen UV between current and previous frame
@@ -139,7 +140,8 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
 
     var out: FragmentOutput;
     out.color = vec4<f32>(color, object.base_color.a);
-    out.normal_roughness = vec4<f32>(N * 0.5 + 0.5, roughness);
+    let view_normal = normalize((frame.view * vec4<f32>(N, 0.0)).xyz);
+    out.normal_roughness = vec4<f32>(view_normal * 0.5 + 0.5, roughness);
     out.motion = motion;
     return out;
 }

@@ -1,0 +1,18 @@
+[package]
+name = "forge-character"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+forge-renderer = { workspace = true }
+forge-observe  = { workspace = true }
+forge-ecs      = { workspace = true }
+forge-math     = { workspace = true }
+serde          = { workspace = true, features = ["derive"] }
+serde_json     = { workspace = true }
+ron            = { workspace = true }
+glam           = { workspace = true }
+image          = { workspace = true }
+tracing        = { workspace = true }
+thiserror      = { workspace = true }

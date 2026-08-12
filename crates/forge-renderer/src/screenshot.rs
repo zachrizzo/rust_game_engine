@@ -27,7 +27,9 @@ use thiserror::Error;
 /// Errors that can occur during screenshot capture.
 #[derive(Debug, Error)]
 pub enum ScreenshotError {
-    #[error("Source texture format {0:?} is not supported for readback (expected Rgba16Float or Rgba8Unorm/Bgra8Unorm)")]
+    #[error(
+        "Source texture format {0:?} is not supported for readback (expected Rgba16Float or Rgba8Unorm/Bgra8Unorm)"
+    )]
     UnsupportedFormat(wgpu::TextureFormat),
 
     #[error("Buffer mapping failed: {0}")]
@@ -90,12 +92,8 @@ pub fn capture_frame_to_png(
     // Bytes-per-pixel in the source format.
     let (bpp, is_f16, is_bgr) = match format {
         wgpu::TextureFormat::Rgba16Float => (8u32, true, false),
-        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
-            (4, false, false)
-        }
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
-            (4, false, true)
-        }
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => (4, false, false),
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => (4, false, true),
         _ => return Err(ScreenshotError::UnsupportedFormat(format)),
     };
 
@@ -205,9 +203,8 @@ pub fn capture_frame_to_png(
     staging.unmap();
 
     // Build ImageBuffer and resize.
-    let src_img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-        ImageBuffer::from_raw(src_w, src_h, rgba8)
-            .expect("pixel buffer size mismatch — should never happen");
+    let src_img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(src_w, src_h, rgba8)
+        .expect("pixel buffer size mismatch — should never happen");
 
     let final_img = if target_size.width == src_w && target_size.height == src_h {
         src_img
@@ -312,8 +309,8 @@ mod tests {
             .take((width * height * 4) as usize)
             .collect();
 
-        let png_bytes = encode_rgba_to_png_bytes(&rgba, width, height)
-            .expect("PNG encoding should succeed");
+        let png_bytes =
+            encode_rgba_to_png_bytes(&rgba, width, height).expect("PNG encoding should succeed");
 
         // PNG magic bytes: 0x89 0x50 0x4E 0x47 (\x89PNG)
         assert!(

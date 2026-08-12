@@ -72,8 +72,10 @@ pub(super) fn execute_list_assets(asset_type: Option<String>) -> EngineResponse 
 /// using `encode_rgba_to_png_bytes` — a pure-CPU helper that requires no wgpu
 /// device.  The response includes `headless: true` so callers can distinguish
 /// it from a real frame capture.  The placeholder is deterministic and stable
-/// across runs, which is fine because in headless mode the agent uses
-/// `forge_observe` for state-of-truth; screenshots are only a secondary check.
+/// across runs, which is fine because in headless mode the agent uses the
+/// observation dump (`forge_observe::observe_dump`, exposed via the CLI's
+/// `--observe` / ai-serve channel) for state-of-truth; screenshots are only a
+/// secondary check.
 ///
 /// Why the placeholder rather than spinning up an offscreen wgpu device?
 /// Initialising a headless wgpu adapter on macOS/CI is unreliable (Metal /

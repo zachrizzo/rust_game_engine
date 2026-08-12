@@ -411,8 +411,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = lo + ambient_color;
 
     let fog_dist = length(frame.camera_pos.xyz - in.world_pos);
-    let fog_factor = 1.0 - exp(-fog_dist * 0.005);
-    let fog_color = vec3<f32>(0.5, 0.6, 0.8);
+    let fog_factor = 1.0 - exp(-fog_dist * 0.0015);
+    let fog_color = vec3<f32>(0.32, 0.38, 0.48);
     color = mix(color, fog_color, clamp(fog_factor, 0.0, 1.0));
 
     return vec4<f32>(color, 1.0);

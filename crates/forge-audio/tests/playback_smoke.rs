@@ -40,32 +40,9 @@ fn sine_wav_bytes(duration_ms: u32, freq_hz: f32) -> Vec<u8> {
         samples.push((v * i16::MAX as f32 * 0.3) as i16);
     }
 
-    let data_size = (samples.len() * 2) as u32;
-    let mut buf = Vec::with_capacity(44 + samples.len() * 2);
-
-    // RIFF chunk descriptor
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&(36 + data_size).to_le_bytes()); // ChunkSize
-    buf.extend_from_slice(b"WAVE");
-
-    // fmt sub-chunk
-    buf.extend_from_slice(b"fmt ");
-    buf.extend_from_slice(&16u32.to_le_bytes()); // Subchunk1Size (PCM)
-    buf.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat (1 = PCM)
-    buf.extend_from_slice(&1u16.to_le_bytes()); // NumChannels (mono)
-    buf.extend_from_slice(&sample_rate.to_le_bytes()); // SampleRate
-    buf.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // ByteRate
-    buf.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign
-    buf.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
-
-    // data sub-chunk
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&data_size.to_le_bytes());
-    for s in &samples {
-        buf.extend_from_slice(&s.to_le_bytes());
-    }
-
-    buf
+    // Encode through the production WAV encoder so this test exercises the
+    // same byte layout the engine ships.
+    forge_audio::sound_events::mono_pcm_wav_bytes(&samples, sample_rate)
 }
 
 /// Write the WAV bytes to a temp file and return the path.
@@ -161,7 +138,10 @@ fn looping_bytes_start_and_stop() {
 
     // Brief pause to let kira finish the stop tween.
     std::thread::sleep(Duration::from_millis(20));
-    eprintln!("looping_bytes_start_and_stop: PASSED (handle id = {:?})", handle);
+    eprintln!(
+        "looping_bytes_start_and_stop: PASSED (handle id = {:?})",
+        handle
+    );
 }
 
 /// Stopping a handle that does not exist must return `HandleNotFound`, not panic.
@@ -208,5 +188,8 @@ fn sine_wav_generator_produces_valid_header() {
     let data_size = u32::from_le_bytes(bytes[40..44].try_into().unwrap());
     assert_eq!(data_size, 8820, "unexpected data chunk size");
 
-    eprintln!("sine_wav_generator_produces_valid_header: PASSED ({} bytes)", bytes.len());
+    eprintln!(
+        "sine_wav_generator_produces_valid_header: PASSED ({} bytes)",
+        bytes.len()
+    );
 }

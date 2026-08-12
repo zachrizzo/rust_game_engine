@@ -4,6 +4,24 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
+# =============================================================================
+# DEPENDENCY CYCLE WARNING — READ BEFORE ADDING DEPS
+# =============================================================================
+# forge-app depends on forge-observe. Several higher-level crates depend on
+# forge-app (forge-renderer, forge-physics, forge-scene, forge-window, ...).
+# Therefore forge-observe MUST NOT depend on any of:
+#
+#   - forge-renderer   (forge-app → forge-observe → forge-renderer → forge-app)
+#   - forge-physics    (forge-app → forge-observe → forge-physics  → forge-app)
+#   - forge-scene      (forge-app → forge-observe → forge-scene    → … → forge-app)
+#   - forge-window, forge-audio, forge-cli, forge-demo, forge-gameplay,
+#     forge-terrain, forge-asset, or anything that pulls them in transitively.
+#
+# Adding any of these will break the workspace build with a cargo cycle error.
+# If you need types from those crates here, invert the dependency: define a
+# trait or plain-data struct in forge-observe (or forge-core) and have the
+# higher-level crate implement/produce it.
+# =============================================================================
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

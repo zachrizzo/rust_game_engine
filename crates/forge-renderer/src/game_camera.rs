@@ -111,14 +111,6 @@ impl Default for GameCameraState {
     }
 }
 
-/// Set the transform's rotation to face along `look_dir`, treating NEG_Z as the
-/// default forward direction.  Does nothing if `look_dir` is near-zero.
-fn set_look_rotation(transform: &mut Transform, look_dir: glam::Vec3) {
-    if look_dir.length_squared() > 0.0 {
-        transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, look_dir);
-    }
-}
-
 /// Resolved camera placement derived from a [`GameCameraState`].
 ///
 /// First-person, third-person, and top-down all reduce to the same shape:
@@ -198,7 +190,6 @@ pub fn game_camera_system(world: &mut World) {
     }
 
     let placement = compute_camera_placement(&state);
-    let look_dir = (placement.focus - placement.eye).normalize_or_zero();
 
     let mut query = QueryState::<(&mut Transform, &Camera)>::new(world);
     let mut found = false;
@@ -208,7 +199,7 @@ pub fn game_camera_system(world: &mut World) {
         }
         found = true;
         transform.translation = placement.eye;
-        set_look_rotation(transform, look_dir);
+        transform.rotation = crate::camera::rotation_from_yaw_pitch(placement.yaw, placement.pitch);
     });
 
     if !found && !WARNED_NO_ACTIVE_CAMERA.swap(true, Ordering::Relaxed) {
@@ -331,6 +322,26 @@ mod tests {
         assert!((transform.translation.y - (pivot.y + 40.0)).abs() < 1e-3);
         assert!((transform.translation.x - pivot.x).abs() < 1e-3);
         assert!((transform.translation.z - pivot.z).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_rotation_does_not_roll_at_reverse_yaw() {
+        let mut world = World::new();
+        let entity = spawn_active_camera(&mut world);
+
+        world.insert_resource(GameCameraState {
+            active: true,
+            mode: GameCameraMode::FirstPerson,
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: 0.0,
+            ..Default::default()
+        });
+
+        game_camera_system(&mut world);
+
+        let transform = world.get::<Transform>(entity).unwrap();
+        assert!((transform.forward() - glam::Vec3::Z).length() < 1e-5);
+        assert!(transform.up().dot(glam::Vec3::Y) > 0.999);
     }
 
     #[test]

@@ -1,0 +1,394 @@
+{
+  "title": "FORGE BLADEGUARD",
+  "subtitle": "FIRST-PERSON KNIGHT SWORD ARENA",
+  "objective": {
+    "hud": "CLEAR THE KEEP",
+    "briefing": "Shield-brothers fight beside you. Footmen flank, duelists circle, champions break lines.",
+    "running_status": "CLEAR THE KEEP",
+    "victory_status": "VICTORY - KEEP SECURED",
+    "defeat_status": "DEFEAT - BANNER FALLEN"
+  },
+  "materials": {
+    "fps_floor_base": { "color": [0.13, 0.16, 0.15, 1.0], "roughness": 0.82 },
+    "fps_wall": { "color": [0.34, 0.35, 0.36, 1.0], "roughness": 0.68 },
+    "fps_cover_wood": { "color": [0.46, 0.31, 0.16, 1.0], "roughness": 0.74 },
+    "fps_cover_stone": { "color": [0.24, 0.26, 0.27, 1.0], "roughness": 0.86 },
+    "fps_cover_ore": { "color": [0.18, 0.36, 0.45, 1.0], "metallic": 0.18, "roughness": 0.46 },
+    "fps_crate_block": { "color": [0.52, 0.32, 0.15, 1.0], "roughness": 0.72 },
+    "fps_ore_block": { "color": [0.10, 0.58, 0.72, 1.0], "metallic": 0.22, "roughness": 0.38 },
+    "fps_player_sword": { "color": [0.82, 0.88, 0.90, 1.0], "metallic": 0.74, "roughness": 0.24 },
+    "fps_player_guard": { "color": [0.64, 0.46, 0.20, 1.0], "metallic": 0.58, "roughness": 0.30 },
+    "fps_player_slash": { "color": [0.70, 0.94, 1.0, 0.92], "roughness": 0.18 },
+    "fps_enemy_footman": { "color": [0.82, 0.10, 0.06, 1.0], "roughness": 0.52 },
+    "fps_enemy_duelist": { "color": [0.96, 0.40, 0.08, 1.0], "roughness": 0.44 },
+    "fps_enemy_champion": { "color": [0.48, 0.04, 0.04, 1.0], "metallic": 0.20, "roughness": 0.36 },
+    "fps_ally_vanguard": { "color": [0.05, 0.36, 0.86, 1.0], "roughness": 0.48 },
+    "fps_ally_medic": { "color": [0.05, 0.62, 0.52, 1.0], "roughness": 0.42 },
+    "fps_ally_guardian": { "color": [0.04, 0.18, 0.60, 1.0], "metallic": 0.16, "roughness": 0.40 },
+    "fps_ally_heal": { "color": [0.22, 1.0, 0.56, 0.88], "roughness": 0.20 },
+    "fps_pickup_health": { "color": [0.04, 0.86, 0.24, 1.0], "roughness": 0.26 },
+    "fps_pickup_stamina": { "color": [0.96, 0.78, 0.12, 1.0], "roughness": 0.24 },
+    "fps_goal": { "color": [0.03, 0.68, 1.0, 1.0], "metallic": 0.12, "roughness": 0.28 },
+    "fps_hit_marker": { "color": [1.0, 0.92, 0.12, 1.0], "roughness": 0.16 }
+  },
+  "sounds": {
+    "sword_swing": { "clip": "assets/sounds/bladeguard/sword_swing.wav", "volume": 0.62 },
+    "sword_hit": { "clip": "assets/sounds/bladeguard/sword_hit.wav", "volume": 0.70 },
+    "enemy_swing": { "clip": "assets/sounds/bladeguard/enemy_swing.wav", "volume": 0.52 },
+    "ally_swing": { "clip": "assets/sounds/bladeguard/ally_swing.wav", "volume": 0.50 },
+    "player_hurt": { "clip": "assets/sounds/bladeguard/player_hurt.wav", "volume": 0.74 },
+    "pickup_health": { "clip": "assets/sounds/bladeguard/pickup_health.wav", "volume": 0.58 },
+    "pickup_stamina": { "clip": "assets/sounds/bladeguard/pickup_stamina.wav", "volume": 0.56 },
+    "block_break": { "clip": "assets/sounds/bladeguard/block_break.wav", "volume": 0.68 },
+    "enemy_down": { "clip": "assets/sounds/bladeguard/enemy_down.wav", "volume": 0.64 },
+    "ally_down": { "clip": "assets/sounds/bladeguard/ally_down.wav", "volume": 0.70 },
+    "heal": { "clip": "assets/sounds/bladeguard/heal.wav", "volume": 0.48 },
+    "victory": { "clip": "assets/sounds/bladeguard/victory.wav", "volume": 0.78 },
+    "defeat": { "clip": "assets/sounds/bladeguard/defeat.wav", "volume": 0.76 }
+  },
+  "player": {
+    "name": "Player",
+    "position": [-15.0, 0.0, -14.0],
+    "yaw": 0.45,
+    "health": 150.0,
+    "move_speed": 8.0,
+    "jump_force": 8.5,
+    "sprint_multiplier": 1.45,
+    "eye_height": 1.55,
+    "mouse_sensitivity": 0.0024
+  },
+  "map": {
+    "name": "Keep Arena",
+    "floor": {
+      "name": "Floor",
+      "center": [0.0, -0.5, 0.0],
+      "size": [82.0, 1.0, 82.0],
+      "material": "fps_floor_base"
+    },
+    "static_boxes": [
+      {
+        "name": "Wall 1",
+        "center": [0.0, 2.0, -41.0],
+        "size": [82.0, 5.0, 1.0],
+        "material": "fps_wall"
+      },
+      {
+        "name": "Wall 2",
+        "center": [0.0, 2.0, 41.0],
+        "size": [82.0, 5.0, 1.0],
+        "material": "fps_wall"
+      },
+      {
+        "name": "Wall 3",
+        "center": [-41.0, 2.0, 0.0],
+        "size": [1.0, 5.0, 82.0],
+        "material": "fps_wall"
+      },
+      {
+        "name": "Wall 4",
+        "center": [41.0, 2.0, 0.0],
+        "size": [1.0, 5.0, 82.0],
+        "material": "fps_wall"
+      },
+      {
+        "name": "Cover 1",
+        "center": [-6.0, 0.75, -6.0],
+        "size": [5.0, 1.5, 1.2],
+        "material": "fps_cover_wood"
+      },
+      {
+        "name": "Cover 2",
+        "center": [6.0, 0.75, -3.0],
+        "size": [1.2, 1.5, 5.0],
+        "material": "fps_cover_stone"
+      },
+      {
+        "name": "Cover 3",
+        "center": [-2.0, 0.75, 7.0],
+        "size": [6.0, 1.5, 1.2],
+        "material": "fps_cover_wood"
+      },
+      {
+        "name": "Cover 4",
+        "center": [10.5, 0.75, 8.5],
+        "size": [1.5, 1.5, 4.5],
+        "material": "fps_cover_stone"
+      },
+      {
+        "name": "Cover 5",
+        "center": [-13.0, 1.1, 8.5],
+        "size": [3.5, 2.2, 3.5],
+        "material": "fps_cover_ore"
+      },
+      {
+        "name": "Cover 6",
+        "center": [20.0, 0.75, -22.0],
+        "size": [8.0, 1.5, 1.2],
+        "material": "fps_cover_stone"
+      },
+      {
+        "name": "Cover 7",
+        "center": [-24.0, 0.75, -18.0],
+        "size": [1.2, 1.5, 8.0],
+        "material": "fps_cover_wood"
+      },
+      {
+        "name": "Cover 8",
+        "center": [24.0, 0.75, 21.0],
+        "size": [7.0, 1.5, 1.2],
+        "material": "fps_cover_ore"
+      },
+      {
+        "name": "Cover 9",
+        "center": [-27.0, 0.75, 24.0],
+        "size": [1.2, 1.5, 7.0],
+        "material": "fps_cover_stone"
+      },
+      {
+        "name": "Cover 10",
+        "center": [0.0, 1.0, -29.0],
+        "size": [5.0, 2.0, 5.0],
+        "material": "fps_cover_wood"
+      }
+    ],
+    "extraction_beacon": {
+      "name": "Extraction Beacon",
+      "position": [17.5, 0.2, 17.5],
+      "scale": [1.0, 0.25, 1.0],
+      "mesh": "cylinder",
+      "material": "fps_goal"
+    },
+    "destructible_blocks": [
+      {
+        "name": "Oak Crate A",
+        "kind": "Crate",
+        "position": [-10.5, 0.55, -4.0],
+        "health": 65.0,
+        "drop": { "kind": "Stamina", "amount": 8 }
+      },
+      {
+        "name": "Oak Crate B",
+        "kind": "Crate",
+        "position": [3.5, 0.55, 5.5],
+        "health": 65.0,
+        "drop": { "kind": "Health", "amount": 18 }
+      },
+      {
+        "name": "Copper Ore",
+        "kind": "Ore",
+        "position": [12.5, 0.55, -1.0],
+        "health": 90.0,
+        "drop": { "kind": "Stamina", "amount": 10 }
+      },
+      {
+        "name": "Grass Block A",
+        "kind": "Grass",
+        "position": [-4.0, 0.55, 13.0],
+        "health": 55.0,
+        "drop": null
+      },
+      {
+        "name": "Stone Block A",
+        "kind": "Stone",
+        "position": [16.0, 0.55, 9.5],
+        "health": 85.0,
+        "drop": null
+      },
+      {
+        "name": "Dirt Block A",
+        "kind": "Dirt",
+        "position": [-15.0, 0.55, -9.0],
+        "health": 50.0,
+        "drop": null
+      },
+      {
+        "name": "Oak Crate C",
+        "kind": "Crate",
+        "position": [26.0, 0.55, -24.0],
+        "health": 65.0,
+        "drop": { "kind": "Stamina", "amount": 8 }
+      },
+      {
+        "name": "Oak Crate D",
+        "kind": "Crate",
+        "position": [-26.0, 0.55, 22.0],
+        "health": 65.0,
+        "drop": { "kind": "Health", "amount": 16 }
+      },
+      {
+        "name": "Deep Ore",
+        "kind": "Ore",
+        "position": [-30.0, 0.55, -30.0],
+        "health": 90.0,
+        "drop": { "kind": "Stamina", "amount": 12 }
+      },
+      {
+        "name": "Stone Block B",
+        "kind": "Stone",
+        "position": [30.0, 0.55, 27.0],
+        "health": 85.0,
+        "drop": null
+      },
+      {
+        "name": "Grass Block B",
+        "kind": "Grass",
+        "position": [5.0, 0.55, -31.0],
+        "health": 55.0,
+        "drop": null
+      },
+      {
+        "name": "Dirt Block B",
+        "kind": "Dirt",
+        "position": [-33.0, 0.55, 4.0],
+        "health": 50.0,
+        "drop": null
+      }
+    ]
+  },
+  "allies": [
+    {
+      "name": "Blue Vanguard",
+      "kind": "Vanguard",
+      "position": [-12.5, 0.85, -12.0]
+    },
+    {
+      "name": "Blue Cleric",
+      "kind": "Cleric",
+      "position": [-16.5, 0.85, -10.0]
+    },
+    {
+      "name": "Blue Guardian",
+      "kind": "Guardian",
+      "position": [-10.0, 1.0, -16.0]
+    }
+  ],
+  "waves": [
+    {
+      "name": "Keep Guards",
+      "index": 1,
+      "enemies": [
+        {
+          "name": "Footman A",
+          "kind": "Footman",
+          "position": [4.0, 0.85, -13.0]
+        },
+        {
+          "name": "Footman B",
+          "kind": "Footman",
+          "position": [13.0, 0.85, -7.0]
+        },
+        {
+          "name": "Footman C",
+          "kind": "Footman",
+          "position": [-3.0, 0.85, 2.0]
+        },
+        {
+          "name": "Footman D",
+          "kind": "Footman",
+          "position": [7.5, 0.85, 10.0]
+        },
+        {
+          "name": "Footman E",
+          "kind": "Footman",
+          "position": [25.0, 0.85, -30.0]
+        },
+        {
+          "name": "Footman F",
+          "kind": "Footman",
+          "position": [-29.0, 0.85, 26.0]
+        },
+        {
+          "name": "Duelist A",
+          "kind": "Duelist",
+          "position": [-14.5, 0.85, -1.5]
+        },
+        {
+          "name": "Duelist B",
+          "kind": "Duelist",
+          "position": [2.0, 0.85, 15.5]
+        },
+        {
+          "name": "Duelist C",
+          "kind": "Duelist",
+          "position": [28.0, 0.85, 4.0]
+        },
+        {
+          "name": "Duelist D",
+          "kind": "Duelist",
+          "position": [-24.0, 0.85, -25.0]
+        },
+        {
+          "name": "Duelist E",
+          "kind": "Duelist",
+          "position": [8.0, 0.85, 31.0]
+        },
+        {
+          "name": "Champion A",
+          "kind": "Champion",
+          "position": [-12.0, 1.05, 12.5]
+        },
+        {
+          "name": "Champion B",
+          "kind": "Champion",
+          "position": [15.0, 1.05, 15.0]
+        },
+        {
+          "name": "Champion C",
+          "kind": "Champion",
+          "position": [32.0, 1.05, 28.0]
+        }
+      ]
+    }
+  ],
+  "pickups": [
+    {
+      "name": "Health Pack",
+      "kind": "Health",
+      "position": [-15.0, 0.35, 4.0],
+      "amount": 35,
+      "material": "fps_pickup_health"
+    },
+    {
+      "name": "Stamina Cache A",
+      "kind": "Stamina",
+      "position": [1.0, 0.35, -16.0],
+      "amount": 18,
+      "material": "fps_pickup_stamina"
+    },
+    {
+      "name": "Stamina Cache B",
+      "kind": "Stamina",
+      "position": [14.0, 0.35, 4.5],
+      "amount": 18,
+      "material": "fps_pickup_stamina"
+    },
+    {
+      "name": "Forward Med Kit",
+      "kind": "Health",
+      "position": [25.0, 0.35, -17.0],
+      "amount": 35,
+      "material": "fps_pickup_health"
+    },
+    {
+      "name": "North Stamina Cache",
+      "kind": "Stamina",
+      "position": [-28.0, 0.35, -27.0],
+      "amount": 24,
+      "material": "fps_pickup_stamina"
+    },
+    {
+      "name": "South Stamina Cache",
+      "kind": "Stamina",
+      "position": [28.0, 0.35, 25.0],
+      "amount": 24,
+      "material": "fps_pickup_stamina"
+    },
+    {
+      "name": "Squad Med Kit",
+      "kind": "Health",
+      "position": [-23.0, 0.35, 23.0],
+      "amount": 35,
+      "material": "fps_pickup_health"
+    }
+  ]
+}

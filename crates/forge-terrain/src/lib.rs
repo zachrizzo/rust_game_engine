@@ -20,6 +20,11 @@ pub use voxel::{
         TerrainDistanceFieldBuilder, TerrainDistanceFieldChunk, TerrainDistanceFieldSample,
         TerrainDistanceFieldVolume,
     },
+    runtime::{
+        ChunkGenSnapshot, VoxelEditRequest, VoxelEditResult, VoxelRaycastHit, VoxelRuntimeState,
+        VoxelSaveData, apply_voxel_edit, apply_voxel_edit_to_world, generate_chunk_from_snapshot,
+        load_seed_and_edits, raycast_voxels, save_seed_and_edits,
+    },
     settings::{VOXEL_WORLD_ENTITY_NAME, VoxelEditOp, VoxelWorldSettings},
     world::VoxelWorld,
 };

@@ -40,10 +40,20 @@ pub struct RtsCameraController {
     pub altitude: f32,
     /// Yaw around the world Y axis (radians).
     pub yaw: f32,
+    /// Downward pitch in radians. `-PI/2` is straight down.
+    #[serde(default = "default_camera_pitch")]
+    pub pitch: f32,
     /// Pan speed in world-units / second.
     pub pan_speed: f32,
     /// Zoom speed in world-units per scroll tick.
     pub zoom_speed: f32,
+    /// Smoothed zoom destination. Initialized from `altitude` on first update.
+    #[serde(default)]
+    pub target_altitude: Option<f32>,
+    /// Exponential smoothing rate for zoom movement. Higher values settle faster;
+    /// zero disables smoothing.
+    #[serde(default = "default_zoom_smoothing")]
+    pub zoom_smoothing: f32,
     /// Minimum altitude.
     pub zoom_min: f32,
     /// Maximum altitude.
@@ -54,14 +64,25 @@ pub struct RtsCameraController {
 
 impl Component for RtsCameraController {}
 
+fn default_zoom_smoothing() -> f32 {
+    14.0
+}
+
+fn default_camera_pitch() -> f32 {
+    -std::f32::consts::FRAC_PI_4
+}
+
 impl Default for RtsCameraController {
     fn default() -> Self {
         Self {
             pivot: Vec3::ZERO,
             altitude: 40.0,
             yaw: 0.0,
+            pitch: default_camera_pitch(),
             pan_speed: 20.0,
             zoom_speed: 4.0,
+            target_altitude: None,
+            zoom_smoothing: default_zoom_smoothing(),
             zoom_min: 5.0,
             zoom_max: 120.0,
             rotate_speed: 1.5,
@@ -138,15 +159,13 @@ pub fn unproject_to_ground(
     pivot: Vec3,
     altitude: f32,
     yaw: f32,
+    pitch: f32,
     screen_ndc: Vec2,
     fov_y_rad: f32,
     ground_y: f32,
 ) -> Vec3 {
     // Camera eye position (yaw rotated around pivot):
-    // Looking straight down at pitch=-PI/4 gives a 45° tilt, but for the
-    // pick math we use the simplified model that the cursor maps linearly
-    // to ground-plane coordinates scaled by altitude.
-    let pitch = -std::f32::consts::FRAC_PI_4; // fixed 45° tilt
+    // Looking straight down at pitch=-PI/2 gives a flat top-down view.
 
     // Forward vector from yaw + pitch.
     let (sy, cy) = yaw.sin_cos();
@@ -161,7 +180,8 @@ pub fn unproject_to_ground(
     // Compute the ray direction from the eye through the NDC point.
     let half_height = (fov_y_rad * 0.5).tan();
     let half_width = half_height; // assume aspect ≈ 1 for the pick approximation
-    let ray_dir = (forward + right * screen_ndc.x * half_width * 2.0
+    let ray_dir = (forward
+        + right * screen_ndc.x * half_width * 2.0
         + cam_up * screen_ndc.y * half_height * 2.0)
         .normalize();
 
@@ -199,7 +219,16 @@ pub fn rts_camera_system(world: &mut World) {
         let rotate_cw = input.key_pressed(KeyCode::E);
         let rotate_ccw = input.key_pressed(KeyCode::Q);
 
-        (dt, pan_n, pan_s, pan_e, pan_w, scroll_y as f32, rotate_cw, rotate_ccw)
+        (
+            dt,
+            pan_n,
+            pan_s,
+            pan_e,
+            pan_w,
+            scroll_y as f32,
+            rotate_cw,
+            rotate_ccw,
+        )
     };
 
     let entities: Vec<Entity> = {
@@ -223,18 +252,46 @@ pub fn rts_camera_system(world: &mut World) {
             let zoom_max = ctrl.zoom_max;
 
             // Pan
-            if pan_n { ctrl.pivot += fwd * pan_speed * dt; }
-            if pan_s { ctrl.pivot -= fwd * pan_speed * dt; }
-            if pan_e { ctrl.pivot += right * pan_speed * dt; }
-            if pan_w { ctrl.pivot -= right * pan_speed * dt; }
+            if pan_n {
+                ctrl.pivot += fwd * pan_speed * dt;
+            }
+            if pan_s {
+                ctrl.pivot -= fwd * pan_speed * dt;
+            }
+            if pan_e {
+                ctrl.pivot += right * pan_speed * dt;
+            }
+            if pan_w {
+                ctrl.pivot -= right * pan_speed * dt;
+            }
 
             // Zoom (scroll up = zoom in = lower altitude)
-            ctrl.altitude = (ctrl.altitude - zoom_delta * zoom_speed)
+            let mut target = ctrl
+                .target_altitude
+                .unwrap_or(ctrl.altitude)
                 .clamp(zoom_min, zoom_max);
+            if zoom_delta.abs() > f32::EPSILON {
+                target = (target - zoom_delta * zoom_speed).clamp(zoom_min, zoom_max);
+            }
+            ctrl.target_altitude = Some(target);
+
+            if ctrl.zoom_smoothing <= 0.0 {
+                ctrl.altitude = target;
+            } else {
+                let alpha = 1.0 - (-ctrl.zoom_smoothing * dt).exp();
+                ctrl.altitude += (target - ctrl.altitude) * alpha.clamp(0.0, 1.0);
+                if (target - ctrl.altitude).abs() < 0.01 {
+                    ctrl.altitude = target;
+                }
+            }
 
             // Rotate
-            if rotate_cw  { ctrl.yaw += rotate_speed * dt; }
-            if rotate_ccw { ctrl.yaw -= rotate_speed * dt; }
+            if rotate_cw {
+                ctrl.yaw += rotate_speed * dt;
+            }
+            if rotate_ccw {
+                ctrl.yaw -= rotate_speed * dt;
+            }
         }
     }
 }
@@ -245,8 +302,16 @@ pub fn rts_camera_system(world: &mut World) {
 /// and `RtsSelectionGroups` resources exist in the world.
 pub fn rts_selection_system(world: &mut World) {
     // ── snapshot input ─────────────────────────────────────────────────────
-    let (lmb_just_pressed, lmb_just_released, lmb_pressed, shift_held, ctrl_held,
-         group_store, group_recall, mouse_pos) = {
+    let (
+        lmb_just_pressed,
+        lmb_just_released,
+        lmb_pressed,
+        shift_held,
+        ctrl_held,
+        group_store,
+        group_recall,
+        mouse_pos,
+    ) = {
         let input = match world.resource::<InputState>() {
             Some(i) => i,
             None => return,
@@ -255,19 +320,24 @@ pub fn rts_selection_system(world: &mut World) {
             return;
         }
 
-        let lmb_jp  = input.mouse_just_pressed(MouseButton::Left);
-        let lmb_jr  = input.mouse_just_released(MouseButton::Left);
-        let lmb_p   = input.mouse_pressed(MouseButton::Left);
-        let shift   = input.key_pressed(KeyCode::ShiftLeft)
-                   || input.key_pressed(KeyCode::ShiftRight);
-        let ctrl    = input.key_pressed(KeyCode::ControlLeft)
-                   || input.key_pressed(KeyCode::ControlRight);
+        let lmb_jp = input.mouse_just_pressed(MouseButton::Left);
+        let lmb_jr = input.mouse_just_released(MouseButton::Left);
+        let lmb_p = input.mouse_pressed(MouseButton::Left);
+        let shift = input.key_pressed(KeyCode::ShiftLeft) || input.key_pressed(KeyCode::ShiftRight);
+        let ctrl =
+            input.key_pressed(KeyCode::ControlLeft) || input.key_pressed(KeyCode::ControlRight);
 
         // Check 1-9 group recall / store (Ctrl+N stores, N recalls).
         let number_keys = [
-            KeyCode::Key1, KeyCode::Key2, KeyCode::Key3,
-            KeyCode::Key4, KeyCode::Key5, KeyCode::Key6,
-            KeyCode::Key7, KeyCode::Key8, KeyCode::Key9,
+            KeyCode::Key1,
+            KeyCode::Key2,
+            KeyCode::Key3,
+            KeyCode::Key4,
+            KeyCode::Key5,
+            KeyCode::Key6,
+            KeyCode::Key7,
+            KeyCode::Key8,
+            KeyCode::Key9,
         ];
         let mut group_store_idx: Option<usize> = None;
         let mut group_recall_idx: Option<usize> = None;
@@ -282,7 +352,16 @@ pub fn rts_selection_system(world: &mut World) {
         }
 
         let (mx, my) = input.mouse_position();
-        (lmb_jp, lmb_jr, lmb_p, shift, ctrl, group_store_idx, group_recall_idx, Vec2::new(mx as f32, my as f32))
+        (
+            lmb_jp,
+            lmb_jr,
+            lmb_p,
+            shift,
+            ctrl,
+            group_store_idx,
+            group_recall_idx,
+            Vec2::new(mx as f32, my as f32),
+        )
     };
 
     // ── group store ────────────────────────────────────────────────────────
@@ -304,7 +383,11 @@ pub fn rts_selection_system(world: &mut World) {
             .resource::<RtsSelectionGroups>()
             .and_then(|g| g.recall(idx).cloned());
         if let Some(entities) = recalled {
-            debug!("RTS: recalled selection group {} ({} entities)", idx, entities.len());
+            debug!(
+                "RTS: recalled selection group {} ({} entities)",
+                idx,
+                entities.len()
+            );
             // Deselect old, select recalled.
             let old: Vec<Entity> = world
                 .resource::<SelectionSet>()
@@ -325,13 +408,13 @@ pub fn rts_selection_system(world: &mut World) {
 
     // ── get camera state for unprojection ──────────────────────────────────
     // We need a camera pivot / altitude / yaw. Look for a RtsCameraController.
-    let (pivot, altitude, yaw) = {
+    let (pivot, altitude, yaw, pitch) = {
         let mut q = QueryState::<&RtsCameraController>::new(world);
         let mut cam = None;
         q.for_each(world, |ctrl| {
-            cam = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw));
+            cam = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw, ctrl.pitch));
         });
-        cam.unwrap_or((Vec3::ZERO, 40.0, 0.0))
+        cam.unwrap_or((Vec3::ZERO, 40.0, 0.0, default_camera_pitch()))
     };
 
     // ── drag-select anchor ─────────────────────────────────────────────────
@@ -343,9 +426,7 @@ pub fn rts_selection_system(world: &mut World) {
 
     // ── drag-select release: box selection ────────────────────────────────
     if lmb_just_released {
-        let anchor = world
-            .resource::<RtsDragSelect>()
-            .and_then(|d| d.anchor);
+        let anchor = world.resource::<RtsDragSelect>().and_then(|d| d.anchor);
 
         if let Some(anchor) = anchor {
             let drag_dist = (mouse_pos - anchor).length();
@@ -371,7 +452,8 @@ pub fn rts_selection_system(world: &mut World) {
                     .into_iter()
                     .filter(|(_, world_pos, _)| {
                         // Invert the unproject: world → screen approximate position.
-                        let screen = world_to_screen_approx(*world_pos, pivot, altitude, yaw);
+                        let screen =
+                            world_to_screen_approx(*world_pos, pivot, altitude, yaw, pitch);
                         screen.x >= screen_min.x
                             && screen.x <= screen_max.x
                             && screen.y >= screen_min.y
@@ -399,7 +481,9 @@ pub fn rts_selection_system(world: &mut World) {
                 }
                 if let Some(set) = world.resource_mut::<SelectionSet>() {
                     if shift_held {
-                        for e in selected { set.add(e); }
+                        for e in selected {
+                            set.add(e);
+                        }
                     } else {
                         set.replace(selected.iter().copied());
                     }
@@ -407,7 +491,10 @@ pub fn rts_selection_system(world: &mut World) {
             } else {
                 // Single click pick: find nearest Selectable within radius.
                 let click_world = unproject_to_ground(
-                    pivot, altitude, yaw,
+                    pivot,
+                    altitude,
+                    yaw,
+                    pitch,
                     screen_to_ndc(mouse_pos),
                     60.0_f32.to_radians(),
                     0.0,
@@ -425,8 +512,13 @@ pub fn rts_selection_system(world: &mut World) {
                 let picked = candidates
                     .into_iter()
                     .filter_map(|(e, pos, radius)| {
-                        let dist = Vec3::new(click_world.x - pos.x, 0.0, click_world.z - pos.z).length();
-                        if dist <= radius { Some((e, dist)) } else { None }
+                        let dist =
+                            Vec3::new(click_world.x - pos.x, 0.0, click_world.z - pos.z).length();
+                        if dist <= radius {
+                            Some((e, dist))
+                        } else {
+                            None
+                        }
                     })
                     .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
                     .map(|(e, _)| e);
@@ -492,19 +584,20 @@ pub fn rts_command_system(world: &mut World) {
         return;
     }
 
-    let (pivot, altitude, yaw) = {
+    let (pivot, altitude, yaw, pitch) = {
         let mut q = QueryState::<&RtsCameraController>::new(world);
         let mut cam = None;
         q.for_each(world, |ctrl| {
-            cam = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw));
+            cam = Some((ctrl.pivot, ctrl.altitude, ctrl.yaw, ctrl.pitch));
         });
-        cam.unwrap_or((Vec3::ZERO, 40.0, 0.0))
+        cam.unwrap_or((Vec3::ZERO, 40.0, 0.0, default_camera_pitch()))
     };
 
     let target = unproject_to_ground(
         pivot,
         altitude,
         yaw,
+        pitch,
         screen_to_ndc(mouse_pos),
         60.0_f32.to_radians(),
         0.0,
@@ -519,7 +612,11 @@ pub fn rts_command_system(world: &mut World) {
         return;
     }
 
-    debug!("RTS: move command to {:?} for {} units", target, selected.len());
+    debug!(
+        "RTS: move command to {:?} for {} units",
+        target,
+        selected.len()
+    );
 
     // Formation: arrange units in a grid of spacing 2.0 around the target.
     let count = selected.len() as i32;
@@ -638,18 +735,20 @@ pub fn rts_pathfind_system(world: &mut World) {
 /// actual viewport size through a resource.
 fn screen_to_ndc(screen_pos: Vec2) -> Vec2 {
     // Assume 1280×720 if no viewport info available.
-    Vec2::new(
-        screen_pos.x / 1280.0 - 0.5,
-        0.5 - screen_pos.y / 720.0,
-    )
+    Vec2::new(screen_pos.x / 1280.0 - 0.5, 0.5 - screen_pos.y / 720.0)
 }
 
 /// Approximate world → screen projection for box-select filtering.
 ///
 /// Maps a world position to pixel coordinates on a 1280×720 viewport using
 /// the same fixed-geometry camera as `unproject_to_ground`.
-fn world_to_screen_approx(world_pos: Vec3, pivot: Vec3, altitude: f32, yaw: f32) -> Vec2 {
-    let pitch = -std::f32::consts::FRAC_PI_4;
+fn world_to_screen_approx(
+    world_pos: Vec3,
+    pivot: Vec3,
+    altitude: f32,
+    yaw: f32,
+    pitch: f32,
+) -> Vec2 {
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
     let forward = Vec3::new(cy * cp, sp, sy * cp);
@@ -672,10 +771,7 @@ fn world_to_screen_approx(world_pos: Vec3, pivot: Vec3, altitude: f32, yaw: f32)
     let ndc_y = to_point.dot(cam_up) / (z_cam * half_h * 2.0);
 
     // Convert NDC in [-0.5, 0.5] back to pixels on 1280×720.
-    Vec2::new(
-        (ndc_x + 0.5) * 1280.0,
-        (0.5 - ndc_y) * 720.0,
-    )
+    Vec2::new((ndc_x + 0.5) * 1280.0, (0.5 - ndc_y) * 720.0)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -717,7 +813,10 @@ mod tests {
         {
             let input = world.resource_mut::<InputState>().unwrap();
             input.process_event(&RawInputEvent::MousePressed(MouseButton::Left));
-            input.process_event(&RawInputEvent::MouseMoved { x: px as f64, y: py as f64 });
+            input.process_event(&RawInputEvent::MouseMoved {
+                x: px as f64,
+                y: py as f64,
+            });
         }
         rts_selection_system(world);
         {
@@ -734,7 +833,10 @@ mod tests {
             let input = world.resource_mut::<InputState>().unwrap();
             input.process_event(&RawInputEvent::KeyPressed(KeyCode::ShiftLeft));
             input.process_event(&RawInputEvent::MousePressed(MouseButton::Left));
-            input.process_event(&RawInputEvent::MouseMoved { x: px as f64, y: py as f64 });
+            input.process_event(&RawInputEvent::MouseMoved {
+                x: px as f64,
+                y: py as f64,
+            });
         }
         rts_selection_system(world);
         {
@@ -752,6 +854,43 @@ mod tests {
         rts_selection_system(&mut world);
         rts_command_system(&mut world);
         rts_pathfind_system(&mut world);
+    }
+
+    #[test]
+    fn scroll_zoom_eases_toward_target_altitude() {
+        let mut world = World::new();
+        world.insert_resource(InputState::new());
+        let camera = world.spawn(RtsCameraController {
+            altitude: 40.0,
+            target_altitude: None,
+            zoom_speed: 4.0,
+            zoom_smoothing: 14.0,
+            ..RtsCameraController::default()
+        });
+
+        {
+            let input = world.resource_mut::<InputState>().unwrap();
+            input.process_event(&RawInputEvent::MouseScroll { dx: 0.0, dy: 1.0 });
+        }
+        rts_camera_system(&mut world);
+
+        let first_altitude = world.get::<RtsCameraController>(camera).unwrap().altitude;
+        let target_altitude = world
+            .get::<RtsCameraController>(camera)
+            .unwrap()
+            .target_altitude
+            .unwrap();
+        assert!((target_altitude - 36.0).abs() < 0.001);
+        assert!(first_altitude < 40.0);
+        assert!(first_altitude > target_altitude);
+
+        world.resource_mut::<InputState>().unwrap().begin_frame();
+        for _ in 0..60 {
+            rts_camera_system(&mut world);
+        }
+
+        let settled_altitude = world.get::<RtsCameraController>(camera).unwrap().altitude;
+        assert!((settled_altitude - target_altitude).abs() < 0.05);
     }
 
     #[test]
@@ -866,23 +1005,39 @@ mod tests {
         let pivot = Vec3::ZERO;
         let altitude = 40.0;
         let yaw = 0.0;
+        let pitch = default_camera_pitch();
 
-        let screen_a = world_to_screen_approx(Vec3::new(1.0, 0.0, 0.0), pivot, altitude, yaw);
-        let screen_b = world_to_screen_approx(Vec3::new(5.0, 0.0, 5.0), pivot, altitude, yaw);
-        let screen_c = world_to_screen_approx(Vec3::new(-10.0, 0.0, -10.0), pivot, altitude, yaw);
+        let screen_a =
+            world_to_screen_approx(Vec3::new(1.0, 0.0, 0.0), pivot, altitude, yaw, pitch);
+        let screen_b =
+            world_to_screen_approx(Vec3::new(5.0, 0.0, 5.0), pivot, altitude, yaw, pitch);
+        let screen_c =
+            world_to_screen_approx(Vec3::new(-10.0, 0.0, -10.0), pivot, altitude, yaw, pitch);
 
         // Build a box that contains a and b but not c.
         let min_ab = screen_a.min(screen_b) - Vec2::splat(10.0);
         let max_ab = screen_a.max(screen_b) + Vec2::splat(10.0);
 
-        assert!(screen_c.x < min_ab.x || screen_c.x > max_ab.x
-             || screen_c.y < min_ab.y || screen_c.y > max_ab.y,
-            "c should be outside the box: screen_c={:?} box=[{:?}, {:?}]", screen_c, min_ab, max_ab);
+        assert!(
+            screen_c.x < min_ab.x
+                || screen_c.x > max_ab.x
+                || screen_c.y < min_ab.y
+                || screen_c.y > max_ab.y,
+            "c should be outside the box: screen_c={:?} box=[{:?}, {:?}]",
+            screen_c,
+            min_ab,
+            max_ab
+        );
 
-        let candidates = [(a, Vec3::new(1.0, 0.0, 0.0)), (b, Vec3::new(5.0, 0.0, 5.0)), (c, Vec3::new(-10.0, 0.0, -10.0))];
-        let selected: Vec<Entity> = candidates.iter()
+        let candidates = [
+            (a, Vec3::new(1.0, 0.0, 0.0)),
+            (b, Vec3::new(5.0, 0.0, 5.0)),
+            (c, Vec3::new(-10.0, 0.0, -10.0)),
+        ];
+        let selected: Vec<Entity> = candidates
+            .iter()
             .filter(|(_, wp)| {
-                let s = world_to_screen_approx(*wp, pivot, altitude, yaw);
+                let s = world_to_screen_approx(*wp, pivot, altitude, yaw, pitch);
                 s.x >= min_ab.x && s.x <= max_ab.x && s.y >= min_ab.y && s.y <= max_ab.y
             })
             .map(|(e, _)| *e)
@@ -977,7 +1132,8 @@ mod tests {
         assert!(
             new_pos.x > initial_pos.x,
             "unit should have moved in +X direction: {:?} -> {:?}",
-            initial_pos, new_pos
+            initial_pos,
+            new_pos
         );
     }
 }

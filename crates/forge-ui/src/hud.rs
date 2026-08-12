@@ -5,6 +5,21 @@
 
 use serde::{Deserialize, Serialize};
 
+/// HiDPI scale factor (pixels per logical point) used to render the HUD.
+///
+/// Inserted and kept up to date by the window runner from the OS scale factor;
+/// read by the renderer's HUD overlay pass so HUD coordinates authored in
+/// logical pixels render at the right size and position on HiDPI displays.
+/// Treated as `1.0` when absent.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct UiScale(pub f32);
+
+impl Default for UiScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// A fixed-position text label.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HudText {

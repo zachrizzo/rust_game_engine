@@ -40,7 +40,14 @@ pub fn register_hud_api(engine: &mut Engine, state: &Arc<RwLock<HudState>>) {
             "set_text",
             move |id: &str, text: &str, x: f64, y: f64, size: f64| {
                 if let Ok(mut s) = state_clone.write() {
-                    s.set_text(id, text, x as f32, y as f32, size as f32, [255, 255, 255, 255]);
+                    s.set_text(
+                        id,
+                        text,
+                        x as f32,
+                        y as f32,
+                        size as f32,
+                        [255, 255, 255, 255],
+                    );
                 }
                 Ok(())
             },

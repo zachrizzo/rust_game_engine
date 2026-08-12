@@ -1,0 +1,32 @@
+[package]
+name = "forge-bladeguard-game"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "forge_bladeguard_game"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-bladeguard"
+path = "src/main.rs"
+
+[dependencies]
+forge-app = { workspace = true }
+forge-window = { workspace = true }
+forge-renderer = { workspace = true }
+forge-physics = { workspace = true }
+forge-gameplay = { workspace = true }
+forge-input = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-core = { workspace = true }
+forge-audio = { workspace = true }
+forge-observe = { workspace = true }
+forge-scene = { workspace = true }
+forge-ui = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

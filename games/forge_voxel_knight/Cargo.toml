@@ -1,0 +1,35 @@
+[package]
+name = "forge-voxel-knight-game"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "forge_voxel_knight_game"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-voxel-knight"
+path = "src/main.rs"
+
+[dependencies]
+forge-app = { workspace = true }
+forge-window = { workspace = true }
+forge-renderer = { workspace = true }
+forge-terrain = { workspace = true }
+forge-physics = { workspace = true }
+forge-input = { workspace = true }
+forge-ecs = { workspace = true }
+forge-math = { workspace = true }
+forge-core = { workspace = true }
+forge-audio = { workspace = true }
+forge-observe = { workspace = true }
+forge-scene = { workspace = true }
+forge-ui = { workspace = true }
+forge-gameplay = { workspace = true }
+forge-navigation = { workspace = true }
+forge-character = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -7,7 +7,7 @@ use kira::Tween;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracing::{error, warn};
+use tracing::{debug, warn};
 
 use crate::AudioManager;
 
@@ -255,9 +255,7 @@ pub fn audio_system(world: &mut forge_ecs::World) {
         // Dispatch to AudioPlayer if it's available.
         if let Some(player) = world.resource_mut::<AudioPlayer>() {
             let result = if looping {
-                player
-                    .play_looping(&clip, volume)
-                    .map(|_| ())
+                player.play_looping(&clip, volume).map(|_| ())
             } else {
                 player.play_one_shot(&clip, volume)
             };
@@ -265,7 +263,10 @@ pub fn audio_system(world: &mut forge_ecs::World) {
                 warn!("audio_system: failed to play '{}': {}", clip, e);
             }
         } else {
-            error!("audio_system: AudioPlayer resource not present, cannot play '{}'", clip);
+            debug!(
+                "audio_system: AudioPlayer resource not present; dropping '{}'",
+                clip
+            );
         }
     }
 }

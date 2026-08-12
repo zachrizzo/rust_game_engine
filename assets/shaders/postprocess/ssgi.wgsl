@@ -33,7 +33,9 @@ struct SsgiParams {
 const PI: f32 = 3.14159265359;
 
 fn reconstruct_view_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
-    let ndc = vec4(uv * 2.0 - 1.0, depth, 1.0);
+    // NDC y is up while texture v is down, so uv -> ndc must flip Y
+    // (the inverse of project_to_screen below).
+    let ndc = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let view = params.inv_proj * ndc;
     return view.xyz / view.w;
 }
@@ -67,7 +69,7 @@ fn ssgi_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Read normal
     let nr = textureLoad(normal_roughness_tex, texel, 0);
-    let normal = nr.xyz;
+    let normal = normalize(nr.xyz * 2.0 - 1.0);
 
     // Read depth
     let depth = textureLoad(depth_tex, texel, 0).r;
@@ -116,7 +118,9 @@ fn ssgi_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sample_view = reconstruct_view_pos(ray_pos.xy / params.resolution, sample_depth);
             let ray_view = reconstruct_view_pos(ray_pos.xy / params.resolution, ray_pos.z);
 
-            if ray_view.z > sample_view.z && ray_view.z - sample_view.z < params.thickness {
+            // Right-handed view space: ray passes behind the surface when its
+            // z is smaller (more negative) than the depth sample's.
+            if ray_view.z < sample_view.z && sample_view.z - ray_view.z < params.thickness {
                 let hit_uv = ray_pos.xy / params.resolution;
                 hit_color = textureSampleLevel(color_tex, linear_sampler, hit_uv, 0.0).rgb;
 
