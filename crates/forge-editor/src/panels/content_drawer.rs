@@ -243,6 +243,18 @@ pub struct ContentDrawer {
     /// Whether the new-folder input row is visible.
     creating_folder: bool,
     new_folder_name: String,
+
+    // ── Deferred actions ───────────────────────────────────────────────────
+    /// When set, open this `.rhai` file in the script editor.
+    pub open_script_path: Option<PathBuf>,
+    /// When set, open this scene file.
+    pub open_scene_path: Option<PathBuf>,
+    /// When set, create a new script in this directory.
+    pub new_script_dir: Option<PathBuf>,
+    /// When set, open this script path in an external editor (VS Code / $EDITOR).
+    pub open_external_script_path: Option<PathBuf>,
+    /// When set, open this asset path in a new OS window / external viewer.
+    pub open_external_asset_path: Option<PathBuf>,
 }
 
 impl Default for ContentDrawer {
@@ -271,6 +283,11 @@ impl Default for ContentDrawer {
             renaming: None,
             creating_folder: false,
             new_folder_name: String::new(),
+            open_script_path: None,
+            open_scene_path: None,
+            new_script_dir: None,
+            open_external_script_path: None,
+            open_external_asset_path: None,
         }
     }
 }

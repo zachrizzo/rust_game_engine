@@ -1,6 +1,7 @@
 //! Undo/redo system with the EditorCommand trait.
 
 use forge_ecs::World;
+use forge_math::Transform;
 
 /// A reversible editor command that can be applied and undone.
 pub trait EditorCommand: Send + Sync + 'static {
@@ -12,6 +13,48 @@ pub trait EditorCommand: Send + Sync + 'static {
 
     /// Reverse the command.
     fn undo(&mut self, world: &mut World);
+}
+
+/// An undo/redo command that changes an entity's Transform.
+pub struct TransformCommand {
+    pub entity: forge_ecs::Entity,
+    pub old_transform: Transform,
+    pub new_transform: Transform,
+    description: &'static str,
+}
+
+impl TransformCommand {
+    pub fn new(
+        entity: forge_ecs::Entity,
+        old_transform: Transform,
+        new_transform: Transform,
+    ) -> Self {
+        Self { entity, old_transform, new_transform, description: "Move entity" }
+    }
+
+    /// Override the description string (builder style).
+    pub fn with_description(mut self, desc: &'static str) -> Self {
+        self.description = desc;
+        self
+    }
+}
+
+impl EditorCommand for TransformCommand {
+    fn description(&self) -> &str {
+        self.description
+    }
+
+    fn execute(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.new_transform.clone();
+        }
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.old_transform.clone();
+        }
+    }
 }
 
 /// Stores a history of executed commands for undo/redo.
@@ -104,6 +147,19 @@ impl UndoStack {
     /// Returns the number of commands in the redo history.
     pub fn redo_count(&self) -> usize {
         self.redo_stack.len()
+    }
+
+    /// Push a command that has already been applied (no re-execution).
+    ///
+    /// Use this when the action has already taken effect (e.g., the gizmo
+    /// already moved the entity) and you only need undo/redo support.
+    pub fn push_executed(&mut self, command: Box<dyn EditorCommand>) {
+        tracing::debug!("Push executed: {}", command.description());
+        self.undo_stack.push(command);
+        self.redo_stack.clear();
+        if self.undo_stack.len() > self.max_history {
+            self.undo_stack.remove(0);
+        }
     }
 
     /// Clears all undo/redo history.

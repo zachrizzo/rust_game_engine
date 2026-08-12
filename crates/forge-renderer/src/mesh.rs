@@ -152,6 +152,151 @@ impl Mesh {
 
         Self { vertices, indices }
     }
+
+    /// Generate a cylinder with the given radius, height, and number of radial segments.
+    pub fn cylinder(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let half_h = height / 2.0;
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let step = 2.0 * std::f32::consts::PI / segments as f32;
+
+        // Side faces
+        for i in 0..=segments {
+            let angle = i as f32 * step;
+            let (s, c) = angle.sin_cos();
+            let nx = c;
+            let nz = s;
+            vertices.push(Vertex { position: [c * radius, -half_h, s * radius], normal: [nx, 0.0, nz], uv: [i as f32 / segments as f32, 1.0] });
+            vertices.push(Vertex { position: [c * radius,  half_h, s * radius], normal: [nx, 0.0, nz], uv: [i as f32 / segments as f32, 0.0] });
+        }
+        for i in 0..segments {
+            let b = i * 2;
+            indices.extend_from_slice(&[b, b + 1, b + 2, b + 1, b + 3, b + 2]);
+        }
+
+        // Top cap
+        let top_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, half_h, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5] });
+        let top_ring_start = vertices.len() as u32;
+        for i in 0..segments {
+            let angle = i as f32 * step;
+            let (s, c) = angle.sin_cos();
+            vertices.push(Vertex { position: [c * radius, half_h, s * radius], normal: [0.0, 1.0, 0.0], uv: [c * 0.5 + 0.5, s * 0.5 + 0.5] });
+        }
+        for i in 0..segments {
+            indices.push(top_center);
+            indices.push(top_ring_start + i);
+            indices.push(top_ring_start + (i + 1) % segments);
+        }
+
+        // Bottom cap
+        let bot_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half_h, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let bot_ring_start = vertices.len() as u32;
+        for i in 0..segments {
+            let angle = i as f32 * step;
+            let (s, c) = angle.sin_cos();
+            vertices.push(Vertex { position: [c * radius, -half_h, s * radius], normal: [0.0, -1.0, 0.0], uv: [c * 0.5 + 0.5, s * 0.5 + 0.5] });
+        }
+        for i in 0..segments {
+            indices.push(bot_center);
+            indices.push(bot_ring_start + (i + 1) % segments);
+            indices.push(bot_ring_start + i);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a cone with the given base radius, height, and number of radial segments.
+    pub fn cone(radius: f32, height: f32, segments: u32) -> Self {
+        let segments = segments.max(3);
+        let step = 2.0 * std::f32::consts::PI / segments as f32;
+        let half_h = height / 2.0;
+        let slope = (radius / height).atan();
+        let ny = slope.sin();
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        // Apex
+        let apex = 0u32;
+        vertices.push(Vertex { position: [0.0, half_h, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.0] });
+
+        // Side ring
+        let side_start = vertices.len() as u32;
+        for i in 0..segments {
+            let angle = i as f32 * step;
+            let (s, c) = angle.sin_cos();
+            let nx = c * (1.0 - ny * ny).sqrt();
+            let nz = s * (1.0 - ny * ny).sqrt();
+            vertices.push(Vertex { position: [c * radius, -half_h, s * radius], normal: [nx, ny, nz], uv: [i as f32 / segments as f32, 1.0] });
+        }
+        for i in 0..segments {
+            indices.push(apex);
+            indices.push(side_start + i);
+            indices.push(side_start + (i + 1) % segments);
+        }
+
+        // Base cap
+        let base_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half_h, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let base_start = vertices.len() as u32;
+        for i in 0..segments {
+            let angle = i as f32 * step;
+            let (s, c) = angle.sin_cos();
+            vertices.push(Vertex { position: [c * radius, -half_h, s * radius], normal: [0.0, -1.0, 0.0], uv: [c * 0.5 + 0.5, s * 0.5 + 0.5] });
+        }
+        for i in 0..segments {
+            indices.push(base_center);
+            indices.push(base_start + (i + 1) % segments);
+            indices.push(base_start + i);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a torus with the given major radius, minor (tube) radius, and segment counts.
+    pub fn torus(major_radius: f32, minor_radius: f32, major_segments: u32, minor_segments: u32) -> Self {
+        let major_segments = major_segments.max(3);
+        let minor_segments = minor_segments.max(3);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+
+        for j in 0..=major_segments {
+            let phi = 2.0 * std::f32::consts::PI * j as f32 / major_segments as f32;
+            let (sp, cp) = phi.sin_cos();
+
+            for i in 0..=minor_segments {
+                let theta = 2.0 * std::f32::consts::PI * i as f32 / minor_segments as f32;
+                let (st, ct) = theta.sin_cos();
+
+                let x = (major_radius + minor_radius * ct) * cp;
+                let y = minor_radius * st;
+                let z = (major_radius + minor_radius * ct) * sp;
+
+                let nx = ct * cp;
+                let ny = st;
+                let nz = ct * sp;
+
+                vertices.push(Vertex {
+                    position: [x, y, z],
+                    normal: [nx, ny, nz],
+                    uv: [i as f32 / minor_segments as f32, j as f32 / major_segments as f32],
+                });
+            }
+        }
+
+        let ring = minor_segments + 1;
+        for j in 0..major_segments {
+            for i in 0..minor_segments {
+                let a = j * ring + i;
+                let b = (j + 1) * ring + i;
+                indices.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
+            }
+        }
+
+        Self { vertices, indices }
+    }
 }
 
 /// MeshRenderer component — attaches a mesh and material to an entity for rendering.

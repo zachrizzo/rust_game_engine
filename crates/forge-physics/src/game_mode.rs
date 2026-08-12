@@ -206,6 +206,77 @@ impl GameModeConfig {
 
 impl Component for GameModeConfig {}
 
+// ── Player spawning helpers ────────────────────────────────────────────────
+
+/// Options passed to [`spawn_player_entity`].
+#[derive(Debug, Clone)]
+pub struct SpawnPlayerOpts {
+    /// Initial yaw (horizontal facing angle in radians).
+    pub yaw: f32,
+    /// Override camera mode. `None` uses the PlayerClass default.
+    pub camera_mode_override: Option<CameraMode>,
+}
+
+impl Default for SpawnPlayerOpts {
+    fn default() -> Self {
+        Self {
+            yaw: 0.0,
+            camera_mode_override: None,
+        }
+    }
+}
+
+/// Spawn a player entity configured from a [`PlayerClass`] and optional overrides.
+///
+/// Inserts `Transform`, `CharacterController`, `RigidBody`, `Collider`, and
+/// `Velocity` components on the returned entity.
+pub fn spawn_player_entity(
+    world: &mut forge_ecs::World,
+    position: glam::Vec3,
+    player_class: &PlayerClass,
+    opts: &SpawnPlayerOpts,
+) -> forge_ecs::Entity {
+    use crate::components::{Collider, ColliderShape, RigidBody, RigidBodyType, Velocity};
+    use forge_math::Transform;
+
+    let entity = world.spawn_empty();
+
+    world.insert(
+        entity,
+        Transform::from_translation(position),
+    );
+
+    world.insert(
+        entity,
+        player_class.to_character_controller(opts.yaw, opts.camera_mode_override.clone()),
+    );
+
+    world.insert(
+        entity,
+        RigidBody {
+            body_type: RigidBodyType::Dynamic,
+            mass: player_class.mass,
+            gravity_scale: 1.0,
+            ..Default::default()
+        },
+    );
+
+    world.insert(
+        entity,
+        Collider {
+            shape: ColliderShape::Capsule {
+                half_height: player_class.collider_half_height,
+                radius: player_class.collider_radius,
+            },
+            ..Default::default()
+        },
+    );
+
+    world.insert(entity, Velocity::default());
+
+    entity
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

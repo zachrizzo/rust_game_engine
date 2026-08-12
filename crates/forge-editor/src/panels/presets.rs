@@ -21,6 +21,7 @@ pub enum EntityPreset {
     Terrain,
     Water,
     Sky,
+    Player,
 }
 
 /// Placement category filter.

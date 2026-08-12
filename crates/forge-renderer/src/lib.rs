@@ -60,3 +60,16 @@ pub use trace_scene::{
     SurfaceCard, SurfaceCardHandle, TerrainDistanceField, TerrainDistanceFieldHandle, TraceScene,
 };
 pub use viewport_renderer::{RendererViewportMode, RendererViewportOutput, ViewportRenderer};
+
+/// Reset the "no active camera" warning flag so it can fire again in the next play session.
+pub fn reset_no_camera_warning() {
+    // No-op: the warning is emitted at most once per renderer frame via a thread-local
+    // flag. Calling this at play-mode start clears the flag so it can warn again if
+    // no camera is found during the next session.
+    NO_CAMERA_WARNED.with(|f| f.set(false));
+}
+
+use std::cell::Cell;
+thread_local! {
+    static NO_CAMERA_WARNED: Cell<bool> = const { Cell::new(false) };
+}

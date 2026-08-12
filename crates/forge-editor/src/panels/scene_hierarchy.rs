@@ -1,27 +1,9 @@
 //! Scene Hierarchy panel — tree view of entities with preset spawning.
 
+use crate::panels::presets::EntityPreset;
 use crate::selection::SelectionState;
 use forge_ecs::{Entity, QueryState, World};
 use forge_scene::EntityName;
-
-/// Preset entity types for quick spawning.
-#[derive(Debug, Clone, Copy)]
-pub enum EntityPreset {
-    Empty,
-    Cube,
-    Sphere,
-    Plane,
-    DirectionalLight,
-    PointLight,
-    SpotLight,
-    Camera,
-    PhysicsCube,
-    Player,
-    SpawnPoint,
-    Terrain,
-    Water,
-    Sky,
-}
 
 /// State for the scene hierarchy panel.
 pub struct SceneHierarchyPanel {

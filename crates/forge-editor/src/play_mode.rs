@@ -15,6 +15,10 @@ pub struct PlayModeState {
     saved_scene_ron: Option<String>,
     /// Entity spawned as the player character during play mode.
     pub player_entity: Option<forge_ecs::Entity>,
+    /// True once the player entity has been spawned in this play session.
+    pub spawned_player: bool,
+    /// The camera entity used during play mode.
+    pub camera_entity: Option<forge_ecs::Entity>,
 }
 
 impl PlayModeState {
@@ -23,6 +27,8 @@ impl PlayModeState {
             mode: PlayMode::Editing,
             saved_scene_ron: None,
             player_entity: None,
+            spawned_player: false,
+            camera_entity: None,
         }
     }
 
@@ -85,6 +91,8 @@ impl PlayModeState {
         }
         self.saved_scene_ron = None;
         self.player_entity = None;
+        self.spawned_player = false;
+        self.camera_entity = None;
         self.mode = PlayMode::Editing;
     }
 

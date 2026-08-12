@@ -27,5 +27,6 @@ forge-postprocess = { workspace = true }
 forge-render-backend = { workspace = true }
 forge-terrain = { workspace = true }
 forge-mcp = { workspace = true }
+clap = { workspace = true }
 serde_json = { workspace = true }
 pollster = "0.4"
