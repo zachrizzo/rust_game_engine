@@ -28,4 +28,5 @@ forge-render-backend = { workspace = true }
 forge-terrain = { workspace = true }
 forge-mcp = { workspace = true }
 serde_json = { workspace = true }
+clap = { workspace = true }
 pollster = "0.4"

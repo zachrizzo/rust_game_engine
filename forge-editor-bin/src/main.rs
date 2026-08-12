@@ -5785,7 +5785,10 @@ impl App {
                         state.player_position = pos;
                         state.yaw = yaw;
                         state.pitch = pitch;
-                        state.mode = mode.into();
+                        state.mode = match mode {
+                            forge_physics::CameraMode::FirstPerson => forge_renderer::GameCameraMode::FirstPerson,
+                            forge_physics::CameraMode::ThirdPerson => forge_renderer::GameCameraMode::ThirdPerson,
+                        };
                         state.eye_height = eye_h;
                         state.distance = dist;
                         state.height_offset = height_off;

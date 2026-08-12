@@ -9,6 +9,8 @@ pub struct LayoutConfig {
     pub outliner_height_frac: f32,
     pub output_log_expanded: bool,
     pub content_drawer_open: bool,
+    pub content_drawer_height: f32,
+    pub output_log_height: f32,
 }
 
 impl Default for LayoutConfig {
@@ -18,6 +20,8 @@ impl Default for LayoutConfig {
             outliner_height_frac: 0.35,
             output_log_expanded: false,
             content_drawer_open: false,
+            content_drawer_height: 260.0,
+            output_log_height: 180.0,
         }
     }
 }

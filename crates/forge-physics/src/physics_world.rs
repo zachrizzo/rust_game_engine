@@ -18,6 +18,9 @@ fn from_rapier_vec(v: rapier3d::math::Vector) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
 }
 
+/// Default gravity vector (Earth-like downward gravity).
+pub const DEFAULT_GRAVITY: glam::Vec3 = glam::Vec3::new(0.0, -9.81, 0.0);
+
 /// Result of a raycast query.
 #[derive(Debug, Clone)]
 pub struct RaycastHit {

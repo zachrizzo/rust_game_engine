@@ -1,6 +1,53 @@
 //! Undo/redo system with the EditorCommand trait.
 
 use forge_ecs::World;
+use forge_math::Transform;
+
+/// Reversible command that stores the old and new transforms for an entity.
+pub struct TransformCommand {
+    entity: forge_ecs::Entity,
+    old_transform: Transform,
+    new_transform: Transform,
+    description: String,
+}
+
+impl TransformCommand {
+    pub fn new(
+        entity: forge_ecs::Entity,
+        old_transform: Transform,
+        new_transform: Transform,
+    ) -> Self {
+        Self {
+            entity,
+            old_transform,
+            new_transform,
+            description: "Transform entity".to_string(),
+        }
+    }
+
+    pub fn with_description(mut self, desc: &str) -> Self {
+        self.description = desc.to_string();
+        self
+    }
+}
+
+impl EditorCommand for TransformCommand {
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn execute(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.new_transform.clone();
+        }
+    }
+
+    fn undo(&mut self, world: &mut World) {
+        if let Some(t) = world.get_mut::<Transform>(self.entity) {
+            *t = self.old_transform.clone();
+        }
+    }
+}
 
 /// A reversible editor command that can be applied and undone.
 pub trait EditorCommand: Send + Sync + 'static {
@@ -94,6 +141,18 @@ impl UndoStack {
     /// Returns the description of the next command to redo, if any.
     pub fn redo_description(&self) -> Option<&str> {
         self.redo_stack.last().map(|c| c.description())
+    }
+
+    /// Push an already-executed command onto the undo stack without re-running it.
+    ///
+    /// Use this when you have manually applied a change and just want it to be
+    /// undoable (e.g. gizmo drag where the transform is applied incrementally).
+    pub fn push_executed(&mut self, command: Box<dyn EditorCommand>) {
+        self.undo_stack.push(command);
+        self.redo_stack.clear();
+        if self.undo_stack.len() > self.max_history {
+            self.undo_stack.remove(0);
+        }
     }
 
     /// Returns the number of commands in the undo history.

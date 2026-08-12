@@ -640,6 +640,25 @@ impl EditorApp {
                 world.insert(e, forge_physics::Collider::default());
                 e
             }
+            EntityPreset::Player => {
+                let e = world.spawn(EntityName("Player".into()));
+                world.insert(
+                    e,
+                    Transform::from_translation(forge_math::Vec3::new(0.0, 2.0, 0.0)),
+                );
+                world.insert(e, MeshRenderer::new("capsule"));
+                world.insert(e, forge_physics::CharacterController::default());
+                world.insert(
+                    e,
+                    forge_physics::RigidBody {
+                        body_type: forge_physics::RigidBodyType::Dynamic,
+                        mass: 80.0,
+                        ..Default::default()
+                    },
+                );
+                world.insert(e, forge_physics::Collider::default());
+                e
+            }
             EntityPreset::SpawnPoint => {
                 let e = world.spawn(EntityName("Player Start".into()));
                 world.insert(

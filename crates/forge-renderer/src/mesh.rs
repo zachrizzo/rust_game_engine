@@ -275,6 +275,145 @@ impl Mesh {
 
         Self { vertices, indices }
     }
+
+    /// Generate a cylinder aligned along the Y axis.
+    pub fn cylinder(radius: f32, height: f32, segments: u32) -> Self {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let half_h = height / 2.0;
+        let n = segments.max(3);
+
+        // Side vertices (top + bottom ring)
+        for i in 0..=n {
+            let angle = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let x = angle.cos() * radius;
+            let z = angle.sin() * radius;
+            let nx = angle.cos();
+            let nz = angle.sin();
+            let u = i as f32 / n as f32;
+            vertices.push(Vertex { position: [x, -half_h, z], normal: [nx, 0.0, nz], uv: [u, 1.0] });
+            vertices.push(Vertex { position: [x,  half_h, z], normal: [nx, 0.0, nz], uv: [u, 0.0] });
+        }
+        // Side quads
+        for i in 0..n {
+            let b = i * 2;
+            indices.extend_from_slice(&[b, b+2, b+3, b, b+3, b+1]);
+        }
+
+        // Cap centers
+        let bot_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half_h, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let top_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0,  half_h, 0.0], normal: [0.0,  1.0, 0.0], uv: [0.5, 0.5] });
+
+        let cap_start = vertices.len() as u32;
+        for i in 0..n {
+            let angle = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let x = angle.cos() * radius;
+            let z = angle.sin() * radius;
+            let u = x * 0.5 + 0.5;
+            let v = z * 0.5 + 0.5;
+            vertices.push(Vertex { position: [x, -half_h, z], normal: [0.0, -1.0, 0.0], uv: [u, v] });
+            vertices.push(Vertex { position: [x,  half_h, z], normal: [0.0,  1.0, 0.0], uv: [u, v] });
+        }
+        for i in 0..n {
+            let a = cap_start + i * 2;
+            let b = cap_start + ((i + 1) % n) * 2;
+            indices.extend_from_slice(&[bot_center, b, a]);
+            indices.extend_from_slice(&[top_center, a+1, b+1]);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a cone aligned along the Y axis (apex at +Y).
+    pub fn cone(radius: f32, height: f32, segments: u32) -> Self {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let n = segments.max(3);
+        let half_h = height / 2.0;
+
+        // Apex
+        let apex = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, half_h, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.0] });
+
+        // Base ring
+        let base_start = vertices.len() as u32;
+        for i in 0..n {
+            let angle = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let x = angle.cos() * radius;
+            let z = angle.sin() * radius;
+            let slope_len = (radius * radius + height * height).sqrt();
+            let nx = x / slope_len;
+            let ny = radius / slope_len;
+            let nz = z / slope_len;
+            vertices.push(Vertex { position: [x, -half_h, z], normal: [nx, ny, nz], uv: [i as f32 / n as f32, 1.0] });
+        }
+        // Side triangles
+        for i in 0..n {
+            let a = base_start + i;
+            let b = base_start + (i + 1) % n;
+            indices.extend_from_slice(&[apex, a, b]);
+        }
+
+        // Base cap
+        let base_center = vertices.len() as u32;
+        vertices.push(Vertex { position: [0.0, -half_h, 0.0], normal: [0.0, -1.0, 0.0], uv: [0.5, 0.5] });
+        let cap_start = vertices.len() as u32;
+        for i in 0..n {
+            let angle = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let x = angle.cos() * radius;
+            let z = angle.sin() * radius;
+            vertices.push(Vertex { position: [x, -half_h, z], normal: [0.0, -1.0, 0.0], uv: [x*0.5+0.5, z*0.5+0.5] });
+        }
+        for i in 0..n {
+            let a = cap_start + i;
+            let b = cap_start + (i + 1) % n;
+            indices.extend_from_slice(&[base_center, b, a]);
+        }
+
+        Self { vertices, indices }
+    }
+
+    /// Generate a torus (donut) around the Y axis.
+    pub fn torus(major_radius: f32, minor_radius: f32, major_segments: u32, minor_segments: u32) -> Self {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let ms = major_segments.max(3);
+        let ns = minor_segments.max(3);
+
+        for i in 0..ms {
+            let u = i as f32 / ms as f32;
+            let phi = u * std::f32::consts::TAU;
+            let cos_phi = phi.cos();
+            let sin_phi = phi.sin();
+            for j in 0..ns {
+                let v = j as f32 / ns as f32;
+                let theta = v * std::f32::consts::TAU;
+                let cos_theta = theta.cos();
+                let sin_theta = theta.sin();
+                let x = (major_radius + minor_radius * cos_theta) * cos_phi;
+                let y = minor_radius * sin_theta;
+                let z = (major_radius + minor_radius * cos_theta) * sin_phi;
+                let nx = cos_theta * cos_phi;
+                let ny = sin_theta;
+                let nz = cos_theta * sin_phi;
+                vertices.push(Vertex { position: [x, y, z], normal: [nx, ny, nz], uv: [u, v] });
+            }
+        }
+
+        for i in 0..ms {
+            for j in 0..ns {
+                let a = (i * ns + j) as u32;
+                let b = (i * ns + (j + 1) % ns) as u32;
+                let c = ((i + 1) % ms * ns + j) as u32;
+                let d = ((i + 1) % ms * ns + (j + 1) % ns) as u32;
+                indices.extend_from_slice(&[a, b, d, a, d, c]);
+            }
+        }
+
+        Self { vertices, indices }
+    }
 }
 
 impl MeshRenderer {

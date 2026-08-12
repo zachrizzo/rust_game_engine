@@ -9,6 +9,7 @@ pub mod components;
 pub mod game_mode;
 pub mod physics_world;
 pub mod plugin;
+pub mod spawn_player;
 pub mod spawn_point;
 pub mod systems;
 
@@ -20,5 +21,6 @@ pub use components::{
 pub use game_mode::{GameModeConfig, PlayerClass, SpawnBehavior};
 pub use physics_world::{PhysicsWorld, RaycastHit};
 pub use plugin::PhysicsPlugin;
+pub use spawn_player::{SpawnPlayerOpts, spawn_player_entity};
 pub use spawn_point::SpawnPoint;
 pub use systems::{PhysicsActive, physics_update_system};

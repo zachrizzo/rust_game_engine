@@ -16,6 +16,7 @@ pub mod hot_reload;
 pub mod layout;
 pub mod panels;
 pub mod play_mode;
+pub mod script_graph;
 pub mod selection;
 pub mod theme;
 pub mod widgets;

@@ -17,6 +17,7 @@ pub enum EntityPreset {
     SpotLight,
     Camera,
     PhysicsCube,
+    Player,
     SpawnPoint,
     Terrain,
     Water,

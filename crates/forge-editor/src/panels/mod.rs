@@ -2,6 +2,7 @@
 
 pub mod content_drawer;
 pub mod details_panel;
+pub mod helpers;
 pub mod script_editor;
 pub mod landscape_panel;
 pub mod mode_bar;

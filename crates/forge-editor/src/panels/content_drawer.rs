@@ -243,6 +243,17 @@ pub struct ContentDrawer {
     /// Whether the new-folder input row is visible.
     creating_folder: bool,
     new_folder_name: String,
+
+    /// Script path to open in the script editor (consumed by editor_app).
+    pub open_script_path: Option<PathBuf>,
+    /// Scene path to load (consumed by editor_app).
+    pub open_scene_path: Option<PathBuf>,
+    /// Directory in which to create a new script (consumed by editor_app).
+    pub new_script_dir: Option<PathBuf>,
+    /// External script path to open with the OS editor (consumed by main).
+    pub open_external_script_path: Option<PathBuf>,
+    /// External asset path to open with the OS viewer (consumed by main).
+    pub open_external_asset_path: Option<PathBuf>,
 }
 
 impl Default for ContentDrawer {
@@ -271,6 +282,11 @@ impl Default for ContentDrawer {
             renaming: None,
             creating_folder: false,
             new_folder_name: String::new(),
+            open_script_path: None,
+            open_scene_path: None,
+            new_script_dir: None,
+            open_external_script_path: None,
+            open_external_asset_path: None,
         }
     }
 }

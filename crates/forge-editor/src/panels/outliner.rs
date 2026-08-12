@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::panels::scene_hierarchy::EntityPreset;
+use crate::panels::presets::EntityPreset;
 use crate::selection::SelectionState;
 use crate::theme;
 use forge_ecs::{Entity, QueryState, World};
