@@ -201,6 +201,28 @@ pub fn character_controller_system(world: &mut World) {
         if let Some(transform) = world.get_mut::<Transform>(entity) {
             transform.rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, forward);
         }
+
+        // Write GameCameraState so the renderer camera system knows where to place the camera.
+        let cam_state = {
+            let position = world
+                .get::<Transform>(entity)
+                .map(|t| t.translation)
+                .unwrap_or(glam::Vec3::ZERO);
+            let controller = world.get::<CharacterController>(entity);
+            controller.map(|c| forge_renderer::GameCameraState {
+                active: true,
+                mode: c.camera_mode.clone().into(),
+                player_position: position,
+                yaw: c.yaw,
+                pitch: c.pitch,
+                eye_height: c.eye_height,
+                distance: c.camera_distance,
+                height_offset: c.camera_height_offset,
+            })
+        };
+        if let Some(state) = cam_state {
+            world.insert_resource(state);
+        }
     }
 }
 

@@ -50,6 +50,8 @@ pub struct WindowDescriptor {
     pub decorations: bool,
     /// Whether the cursor is visible.
     pub cursor_visible: bool,
+    /// Whether the cursor is grabbed/locked (for FPS mouse look).
+    pub cursor_locked: bool,
     /// Presentation mode (vsync).
     pub present_mode: PresentMode,
     /// Window mode (windowed / fullscreen).
@@ -65,6 +67,7 @@ impl Default for WindowDescriptor {
             resizable: true,
             decorations: true,
             cursor_visible: true,
+            cursor_locked: false,
             present_mode: PresentMode::default(),
             mode: WindowMode::default(),
         }

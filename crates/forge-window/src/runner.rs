@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use forge_input::state::RawInputEvent;
-use forge_input::{InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
+use forge_input::{InputMap, InputState, KeyCode as ForgeKeyCode, MouseButton as ForgeMouseButton};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton as WinitMouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton as WinitMouseButton, MouseScrollDelta,
+    WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode as WinitKeyCode, PhysicalKey};
-use winit::window::{Window, WindowAttributes};
+use winit::window::{CursorGrabMode, Window, WindowAttributes};
 
 use crate::descriptor::WindowDescriptor;
 use crate::events::{WindowCloseRequested, WindowFocused, WindowResized};
@@ -69,6 +72,14 @@ impl ApplicationHandler for WinitAppHandler {
         );
 
         window.set_cursor_visible(desc.cursor_visible);
+
+        // Lock cursor for FPS-style mouse look if the window descriptor requests it.
+        if desc.cursor_locked {
+            window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                .ok();
+        }
 
         let state = WindowState::new(Arc::clone(&window));
         self.app.world_mut().insert_resource(state);
@@ -161,6 +172,24 @@ impl ApplicationHandler for WinitAppHandler {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Advance input state: JustPressed→Pressed, JustReleased→Released, clear deltas.
+                if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                    input.begin_frame();
+                }
+                // Re-evaluate action/axis values from the updated input state.
+                {
+                    let input_snapshot = self
+                        .app
+                        .world()
+                        .resource::<InputState>()
+                        .map(|i| i.clone());
+                    if let Some(input) = input_snapshot {
+                        if let Some(map) = self.app.world_mut().resource_mut::<InputMap>() {
+                            map.update(&input);
+                        }
+                    }
+                }
+
                 self.app.update();
 
                 if self.app.should_exit() {
@@ -173,6 +202,19 @@ impl ApplicationHandler for WinitAppHandler {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if let Some(input) = self.app.world_mut().resource_mut::<InputState>() {
+                input.process_event(&RawInputEvent::MouseDelta { dx, dy });
+            }
         }
     }
 

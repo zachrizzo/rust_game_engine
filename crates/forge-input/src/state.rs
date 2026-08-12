@@ -55,6 +55,7 @@ pub enum RawInputEvent {
 /// Call [`InputState::begin_frame`] at the start of each frame to advance
 /// `JustPressed` -> `Pressed` and `JustReleased` -> `Released`.
 /// Then feed events via [`InputState::process_event`].
+#[derive(Clone)]
 pub struct InputState {
     keys: FxHashMap<KeyCode, ButtonState>,
     mouse_buttons: FxHashMap<MouseButton, ButtonState>,
