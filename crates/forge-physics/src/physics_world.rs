@@ -8,6 +8,10 @@ use rapier3d::prelude::*;
 
 use crate::components::{Collider, ColliderShape, RigidBody, RigidBodyType as ForgeBodyType};
 
+/// Earth-gravity constant used by [`PhysicsWorld::with_default_gravity`] and
+/// [`crate::game_mode::GameModeConfig`].
+pub const DEFAULT_GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
+
 /// Convert our glam Vec3 to rapier's Vector type.
 fn to_rapier_vec(v: Vec3) -> rapier3d::math::Vector {
     rapier3d::math::Vector::new(v.x, v.y, v.z)

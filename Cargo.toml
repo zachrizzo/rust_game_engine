@@ -26,6 +26,7 @@ members = [
     "crates/forge-editor",
     "crates/forge-mcp",
     "crates/forge-cli",
+    "crates/forge-game-demo",
     "forge-editor-bin",
 ]
 resolver = "2"
